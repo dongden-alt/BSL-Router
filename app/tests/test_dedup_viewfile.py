@@ -127,14 +127,14 @@ def test_view_file_calls_but_all_distinct_kept():
 # ─── 2. Duplicates stripped, first kept ──────────────────────────────────────
 
 def test_two_duplicates_same_path():
-    """calls [A, A, A] -> only first A kept, 2 pairs removed."""
+    """calls [A, A, A] with identical output -> only first A kept, 2 pairs removed."""
     req = _req(
         _model_turn(_fc("/tmp/a.txt")),
-        _user_turn(_fr(result="A1")),
+        _user_turn(_fr(result="A_SAME")),
         _model_turn(_fc("/tmp/a.txt")),
-        _user_turn(_fr(result="A2")),
+        _user_turn(_fr(result="A_SAME")),
         _model_turn(_fc("/tmp/a.txt")),
-        _user_turn(_fr(result="A3")),
+        _user_turn(_fr(result="A_SAME")),
         tools=_tools_decl(),
     )
     out, stats = dedup_viewfile_pairs(copy.deepcopy(req))
@@ -147,6 +147,50 @@ def test_two_duplicates_same_path():
            if isinstance(p, dict) and "functionResponse" in p]
     assert len(fcs) == 1
     assert len(frs) == 1
+
+
+def test_changed_and_retried_view_file_results_are_preserved():
+    """External file edits (rev 1 -> rev 2) and retries after transient read errors
+    MUST be preserved; only semantically identical non-error reads collapse."""
+    # Case 1: retry after transient read error -> both error & recovered alpha survive
+    retry_req = _req(
+        _model_turn(_fc("/tmp/a.txt")),
+        _user_turn({"functionResponse": {"name": "view_file", "response": {"output": "transient read error"}}}),
+        _model_turn(_fc("/tmp/a.txt")),
+        _user_turn({"functionResponse": {"name": "view_file", "response": {"output": "alpha"}}}),
+        _model_turn(_fc("/tmp/a.txt")),
+        _user_turn({"functionResponse": {"name": "view_file", "response": {"output": "alpha"}}}),
+        tools=_tools_decl(),
+    )
+    retry_out, retry_stats = dedup_viewfile_pairs(copy.deepcopy(retry_req))
+    assert retry_stats["duplicates_removed"] == 1
+    kept_retry = [
+        p["functionResponse"]["response"]["output"]
+        for c in retry_out["contents"]
+        for p in c.get("parts", [])
+        if isinstance(p, dict) and "functionResponse" in p
+    ]
+    assert kept_retry == ["transient read error", "alpha"]
+
+    # Case 2: external modification (rev 1 -> rev 2 without tool edit) -> both survive
+    ext_req = _req(
+        _model_turn(_fc("/tmp/a.txt")),
+        _user_turn(_fr(result="rev 1")),
+        _model_turn(_fc("/tmp/a.txt")),
+        _user_turn(_fr(result="rev 2")),
+        _model_turn(_fc("/tmp/a.txt")),
+        _user_turn(_fr(result="rev 2")),
+        tools=_tools_decl(),
+    )
+    ext_out, ext_stats = dedup_viewfile_pairs(copy.deepcopy(ext_req))
+    assert ext_stats["duplicates_removed"] == 1
+    kept_ext = [
+        p["functionResponse"]["response"]["result"]
+        for c in ext_out["contents"]
+        for p in c.get("parts", [])
+        if isinstance(p, dict) and "functionResponse" in p
+    ]
+    assert kept_ext == ["rev 1", "rev 2"]
 
 
 def test_mixed_paths_first_occurrence_kept():
@@ -326,9 +370,9 @@ def test_end_to_end_no_orphan_tool_call_ids():
     """The integration smoke: dedup then convert; no orphan tool_call_id."""
     req = _req(
         _model_turn(_fc("/tmp/a.txt")),
-        _user_turn(_fr(result="A1")),
+        _user_turn(_fr(result="A_SAME")),
         _model_turn(_fc("/tmp/a.txt")),   # dup
-        _user_turn(_fr(result="A2")),
+        _user_turn(_fr(result="A_SAME")),
         _model_turn(_fc("/tmp/b.txt")),
         _user_turn(_fr(result="B")),
         tools=_tools_decl(),
@@ -346,11 +390,11 @@ def test_end_to_end_three_duplicates_no_orphans():
     """Stress: [A,A,A] deduped -> 1 kept, adapter emits exactly 1 view_file id."""
     req = _req(
         _model_turn(_fc("/tmp/x.txt")),
-        _user_turn(_fr(result="1")),
+        _user_turn(_fr(result="SAME_X")),
         _model_turn(_fc("/tmp/x.txt")),
-        _user_turn(_fr(result="2")),
+        _user_turn(_fr(result="SAME_X")),
         _model_turn(_fc("/tmp/x.txt")),
-        _user_turn(_fr(result="3")),
+        _user_turn(_fr(result="SAME_X")),
         tools=_tools_decl(),
     )
     out, stats = dedup_viewfile_pairs(copy.deepcopy(req))

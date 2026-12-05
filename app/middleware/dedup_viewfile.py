@@ -38,9 +38,10 @@ FAIL-OPEN
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
-from typing import Any, Dict, List, Tuple
+from typing import Any, Dict, List, Optional, Set, Tuple
 
 __all__ = ["dedup_viewfile_pairs"]
 
@@ -73,10 +74,18 @@ _SHELL_EXEC_TOOLS = frozenset({
 
 _READONLY_SHELL_CMD_RE = re.compile(
     r"^(?:[\w:\\/.-]*[\\/])?(?:rg|grep|egrep|fgrep|findstr|select-string|sls|get-childitem|gci|get-content|gc|ls|dir|cat|head|tail|wc|pwd|which|where|stat|file|find|fd)(?:\.exe)?\b"
-    r"|^(?:[\w:\\/.-]*[\\/])?git(?:\.exe)?\s+(?:-C\s+\S+\s+)*(?:status|diff|log|show|branch\s+(?:-a|-v|--list|$)|rev-parse|blame|ls-files|grep)\b",
+    r"|^(?:[\w:\\/.-]*[\\/])?git(?:\.exe)?\s+(?:-C\s+\S+\s+)*(?:(?:status|diff|log|show|rev-parse|blame|ls-files|grep)\b|branch(?:\s+(?:-a|--all|-r|--remotes|-v|-vv|--list))*\s*$)",
     re.IGNORECASE,
 )
-_SHELL_MUTATE_META_RE = re.compile(r"[><;`&\r\n]|\$\(|\|\||&&")
+_SHELL_MUTATE_META_RE = re.compile(r"[|><;`&()\r\n]|\$\(")
+_DESTRUCTIVE_FIND_OR_OUTPUT_RE = re.compile(
+    r"(?:^|\s)--output(?:=|\s)|^(?:[\w:\\/.-]*[\\/])?(?:find|fd)(?:\.exe)?\b[\s\S]*?(?:^|\s)(?:-(?:delete|exec|execdir|ok|okdir|fprint\w*|fls|x)|--exec(?:-batch)?)\b",
+    re.IGNORECASE,
+)
+_VIEW_FILE_ERROR_TEXT_RE = re.compile(
+    r"^(?:\s*(?:error\b|encountered error in tool execution:|failed to read\b|cannot read\b|enoent\b|eacces\b|eperm\b|permission denied\b|file (?:does not exist|not found)\b))|\btransient read error\b",
+    re.IGNORECASE,
+)
 
 # Argument keys on the view_file functionCall. The Antigravity IDE tool carries
 # the target path under `AbsolutePath`. Optional line-range bounds are carried
@@ -135,7 +144,7 @@ def _is_provably_readonly_shell_call(fc: Dict[str, Any]) -> bool:
         if isinstance(val, str) and val.strip():
             cmd = val.strip()
             break
-    if not cmd or _SHELL_MUTATE_META_RE.search(cmd):
+    if not cmd or _SHELL_MUTATE_META_RE.search(cmd) or _DESTRUCTIVE_FIND_OR_OUTPUT_RE.search(cmd):
         return False
     return bool(_READONLY_SHELL_CMD_RE.match(cmd))
 
@@ -281,30 +290,60 @@ def _est_bytes(part: Dict[str, Any]) -> int:
         return 0
 
 
+def _classify_and_digest_response(fr: Dict[str, Any]) -> Tuple[bool, str]:
+    """Return ``(is_error, sha256_hex)`` for a completed view_file response.
+
+    Deduplication MUST compare completed ``(functionCall, functionResponse)``
+    pairs and collapse ONLY semantically identical non-error responses so that:
+      - a failed read followed by a successful retry keeps the successful read,
+      - an external file edit (outside tracked tool calls) producing changed
+        content keeps the updated read, and
+      - identical redundant reads collapse deterministically without mutating
+        prior prefix turns.
+    """
+    resp = fr.get("response")
+    if not isinstance(resp, dict):
+        raw_ser = json.dumps(resp, sort_keys=True, ensure_ascii=False, default=str)
+        return True, hashlib.sha256(raw_ser.encode("utf-8")).hexdigest()
+
+    if (
+        bool(resp.get("isError"))
+        or bool(resp.get("is_error"))
+        or resp.get("error") not in (None, "", False)
+        or str(resp.get("status") or "").strip().lower() in ("error", "failed", "failure")
+    ):
+        err_ser = json.dumps(resp, sort_keys=True, ensure_ascii=False, default=str)
+        return True, hashlib.sha256(err_ser.encode("utf-8")).hexdigest()
+
+    primary_text = ""
+    for key in ("output", "result", "content"):
+        val = resp.get(key)
+        if isinstance(val, str):
+            primary_text = val
+            break
+    if primary_text and len(primary_text) <= 600 and _VIEW_FILE_ERROR_TEXT_RE.search(primary_text):
+        err_ser = json.dumps(resp, sort_keys=True, ensure_ascii=False, default=str)
+        return True, hashlib.sha256(err_ser.encode("utf-8")).hexdigest()
+
+    canonical = json.dumps(resp, sort_keys=True, ensure_ascii=False, default=str)
+    return False, hashlib.sha256(canonical.encode("utf-8")).hexdigest()
+
+
 def dedup_viewfile_pairs(
     gemini_request: Dict[str, Any]
 ) -> Tuple[Dict[str, Any], Dict[str, Any]]:
     """Strip duplicate view_file tool pairs from a Gemini request's contents.
 
-    Walks `contents` in order, part by part, tracking seen normalized
-    AbsolutePath values from view_file functionCall parts. The first occurrence
-    of a (path, range) is kept and recorded; any later occurrence of the SAME
-    (path, range) marks BOTH the functionCall part and its matching
-    functionResponse part for atomic removal.
+    Pairs each ``view_file`` ``functionCall`` with its FIFO-matched
+    ``functionResponse`` first, then walks ``contents`` in chronological order.
+    A later ``view_file`` pair for the same ``(canonical_path, range)`` is
+    removed ONLY when:
+      1. No mutating file tool or non-read-only shell command intervened, AND
+      2. Both the baseline read and the candidate read succeeded (non-error), AND
+      3. Their ``functionResponse.response`` payloads have identical digests.
 
-    Request-local and stateless: each inbound request gets an independent
-    seen-path set. No session state is retained.
-
-    Args:
-        gemini_request: A Gemini (Cloud Code) request dict with a ``contents``
-            array. Operates on the same traversal as
-            ``gemini_request_to_openai``.
-
-    Returns:
-        ``(modified_request, stats_dict)`` where stats_dict has keys
-        ``duplicates_removed``, ``bytes_saved_est``, ``paths_seen``. On any
-        exception the ORIGINAL request is returned unchanged with zeroed stats
-        (fail-open).
+    Changed observations (external edits, retries after transient read errors)
+    are always preserved and update the baseline digest for subsequent reads.
     """
     try:
         if not isinstance(gemini_request, dict):
@@ -314,10 +353,6 @@ def dedup_viewfile_pairs(
         if not isinstance(contents, list) or not contents:
             return gemini_request, _zero_stats()
 
-        # Fast pre-check: if the request declares no tools, there can be no
-        # functionCall/functionResponse parts to dedup. (Kept is a soft check —
-        # a malformed request with raw parts but no tools array still fails open
-        # safely below.)
         tools = gemini_request.get("tools")
         if tools is None and not any(
             isinstance(c, dict) and any(
@@ -328,21 +363,115 @@ def dedup_viewfile_pairs(
         ):
             return gemini_request, _zero_stats()
 
-        # seen tracks the first occurrence of each (path, range) we KEEP.
-        seen: set = set()
-        paths_seen = 0
+        # Pass 1: Build exact FIFO pairing between view_file functionCall and
+        # view_file functionResponse coordinates (mirrors gemini.py L407-513).
+        unmatched_calls: List[Tuple[int, int]] = []
+        call_to_resp: Dict[Tuple[int, int], Tuple[int, int, Dict[str, Any]]] = {}
+        for c_idx, content in enumerate(contents):
+            if not isinstance(content, dict):
+                continue
+            parts = content.get("parts")
+            if not isinstance(parts, list):
+                continue
+            for p_idx, part in enumerate(parts):
+                if not isinstance(part, dict):
+                    continue
+                if "functionCall" in part:
+                    fc = part.get("functionCall") or {}
+                    name = fc.get("name") if isinstance(fc, dict) else None
+                    if isinstance(fc, dict) and _is_view_file_call(name):
+                        unmatched_calls.append((c_idx, p_idx))
+                elif "functionResponse" in part:
+                    fr = part.get("functionResponse") or {}
+                    rname = _response_name(fr).lower()
+                    if _is_view_file_call(rname) and unmatched_calls:
+                        call_coord = unmatched_calls.pop(0)
+                        call_to_resp[call_coord] = (c_idx, p_idx, fr)
 
-        # pending_view_calls mirrors gemini.py's exact FIFO pairing for EVERY
-        # view_file functionCall (True = kept, False = dropped). Tracking BOTH
-        # kept and dropped calls prevents a dropped 2nd call in a parallel batch
-        # [kept_a, dropped_b] from stealing the response of kept_a!
-        pending_view_calls: List[bool] = []
-
+        # Pass 2: Evaluate chronological state & mark ONLY semantically identical
+        # non-error duplicate pairs for atomic removal.
+        seen: Dict[Tuple[str, Any], str] = {}
+        distinct_keys_seen: Set[Tuple[str, Any]] = set()
+        drop_coords: Set[Tuple[int, int]] = set()
         duplicates_removed = 0
         bytes_saved_est = 0
 
+        for c_idx, content in enumerate(contents):
+            if not isinstance(content, dict):
+                continue
+            parts = content.get("parts")
+            if not isinstance(parts, list):
+                continue
+            for p_idx, part in enumerate(parts):
+                if not isinstance(part, dict) or "functionCall" not in part:
+                    continue
+                fc = part.get("functionCall") or {}
+                name = fc.get("name") if isinstance(fc, dict) else None
+                if not isinstance(fc, dict):
+                    continue
+
+                if _is_mutating_file_call(name):
+                    mutated_cmp = {
+                        _canonical_cmp_path(mp)
+                        for mp in _extract_mutated_paths(fc)
+                        if mp
+                    }
+                    if mutated_cmp:
+                        seen = {
+                            k: v
+                            for k, v in seen.items()
+                            if k[0] not in mutated_cmp
+                        }
+                    else:
+                        seen.clear()
+                    continue
+
+                if _is_shell_exec_call(name):
+                    if not _is_provably_readonly_shell_call(fc):
+                        seen.clear()
+                    continue
+
+                if _is_view_file_call(name):
+                    raw_path = _extract_path(fc)
+                    cmp_path = _canonical_cmp_path(raw_path)
+                    rkey = _range_key(fc)
+                    dedup_key: Optional[Tuple[str, Any]] = (cmp_path, rkey) if cmp_path else None
+                    if dedup_key is not None:
+                        distinct_keys_seen.add(dedup_key)
+
+                    matched = call_to_resp.get((c_idx, p_idx))
+                    if matched is None or dedup_key is None:
+                        continue
+
+                    rc_idx, rp_idx, fr = matched
+                    is_err, resp_digest = _classify_and_digest_response(fr)
+                    if is_err:
+                        # Never cache errors, and clear any prior digest so a
+                        # subsequent recovery read is always preserved.
+                        seen.pop(dedup_key, None)
+                        continue
+
+                    if seen.get(dedup_key) == resp_digest:
+                        drop_coords.add((c_idx, p_idx))
+                        drop_coords.add((rc_idx, rp_idx))
+                        duplicates_removed += 1
+                        bytes_saved_est += _est_bytes(part)
+                        resp_part = contents[rc_idx]["parts"][rp_idx]
+                        if isinstance(resp_part, dict):
+                            bytes_saved_est += _est_bytes(resp_part)
+                    else:
+                        seen[dedup_key] = resp_digest
+
+        paths_seen = len(distinct_keys_seen)
+        if duplicates_removed == 0:
+            return gemini_request, {
+                "duplicates_removed": 0,
+                "bytes_saved_est": 0,
+                "paths_seen": paths_seen,
+            }
+
         new_contents: list = []
-        for content in contents:
+        for c_idx, content in enumerate(contents):
             if not isinstance(content, dict):
                 new_contents.append(content)
                 continue
@@ -350,98 +479,15 @@ def dedup_viewfile_pairs(
             if not isinstance(parts, list):
                 new_contents.append(content)
                 continue
-
-            new_parts: list = []
-            for part in parts:
-                if not isinstance(part, dict):
-                    new_parts.append(part)
-                    continue
-
-                # ── functionCall half ───────────────────────────────────────
-                if "functionCall" in part:
-                    fc = part.get("functionCall") or {}
-                    name = fc.get("name") if isinstance(fc, dict) else None
-                    if isinstance(fc, dict) and _is_mutating_file_call(name):
-                        # RC-2: File mutation invalidates all prior seen (path, range)
-                        # keys for the mutated file (or all keys fail-safe if path
-                        # extraction fails) so post-edit reads are preserved.
-                        mutated_cmp = {
-                            _canonical_cmp_path(mp)
-                            for mp in _extract_mutated_paths(fc)
-                            if mp
-                        }
-                        if mutated_cmp:
-                            seen = {
-                                entry
-                                for entry in seen
-                                if _canonical_cmp_path(entry[0]) not in mutated_cmp
-                            }
-                        else:
-                            seen.clear()
-                        new_parts.append(part)
-                        continue
-                    if isinstance(fc, dict) and _is_shell_exec_call(name):
-                        # Non-read-only shell commands (scripts, git checkout/apply, redirects)
-                        # can mutate workspace files; invalidate cached reads conservatively.
-                        if not _is_provably_readonly_shell_call(fc):
-                            seen.clear()
-                        new_parts.append(part)
-                        continue
-                    if isinstance(fc, dict) and _is_view_file_call(name):
-                        path = _extract_path(fc)
-                        rkey = _range_key(fc)
-                        dedup_key = (path, rkey) if path else None
-                        if dedup_key is not None and dedup_key in seen:
-                            # Duplicate read of a path already in-window.
-                            # Enqueue False on the view_file FIFO so ONLY its
-                            # positional matching functionResponse is dropped.
-                            pending_view_calls.append(False)
-                            duplicates_removed += 1
-                            bytes_saved_est += _est_bytes(part)
-                            # Do NOT append this part -> dropped.
-                            continue
-                        # First occurrence (or unkeyable): KEEP and record.
-                        pending_view_calls.append(True)
-                        if dedup_key is not None:
-                            seen.add(dedup_key)
-                            paths_seen += 1
-                    new_parts.append(part)
-                    continue
-
-                # ── functionResponse half ───────────────────────────────────
-                if "functionResponse" in part:
-                    fr = part.get("functionResponse") or {}
-                    rname = _response_name(fr).lower()
-                    if _is_view_file_call(rname) and pending_view_calls:
-                        keep_response = pending_view_calls.pop(0)
-                        if not keep_response:
-                            bytes_saved_est += _est_bytes(part)
-                            # Do NOT append -> dropped (paired removal complete).
-                            continue
-                    # No pending call matched (orphan) or matched a KEPT call:
-                    # keep verbatim.
-                    new_parts.append(part)
-                    continue
-
-                # Any other part type (text, inlineData, fileData, thought):
-                # keep verbatim.
-                new_parts.append(part)
-
-            # Drop the content entry only if it became empty after part removal.
+            new_parts = [
+                part
+                for p_idx, part in enumerate(parts)
+                if (c_idx, p_idx) not in drop_coords
+            ]
             if new_parts:
                 rebuilt_content = dict(content)
                 rebuilt_content["parts"] = new_parts
                 new_contents.append(rebuilt_content)
-            # else: content had every part removed -> drop the whole entry.
-
-        if duplicates_removed == 0:
-            # No mutation occurred; return the original object unchanged so we
-            # never replace a request with a structurally-equal copy.
-            return gemini_request, {
-                "duplicates_removed": 0,
-                "bytes_saved_est": 0,
-                "paths_seen": paths_seen,
-            }
 
         rebuilt = dict(gemini_request)
         rebuilt["contents"] = new_contents

@@ -227,9 +227,9 @@ def test_rc2_dedup_viewfile_preserves_post_edit_reads_and_dedups_re_reads():
             # Post-edit read MUST be preserved!
             {"role": "model", "parts": [_vf_call("D:\\Projects\\app.py")]},
             {"role": "user", "parts": [_vf_resp("v2_updated")]},
-            # Redundant 2nd post-edit read with NO intervening edit -> stripped!
+            # Redundant 2nd post-edit read with identical content & NO intervening edit -> stripped!
             {"role": "model", "parts": [_vf_call("D:\\Projects\\app.py")]},
-            {"role": "user", "parts": [_vf_resp("v2_dup")]},
+            {"role": "user", "parts": [_vf_resp("v2_updated")]},
         ],
     }
     out, stats = dedup_viewfile_pairs(copy.deepcopy(req))
@@ -271,9 +271,9 @@ def test_rc2_dedup_viewfile_invalidates_on_apply_patch_only_for_patched_file():
                 ],
             },
             {"role": "user", "parts": [_tool_resp("apply_patch", "patched")]},
-            # a.py was mutated -> kept; b.py was untouched -> deduped!
+            # a.py was mutated -> kept; b.py was untouched with identical content -> deduped!
             {"role": "model", "parts": [_vf_call("/tmp/a.py"), _vf_call("/tmp/b.py")]},
-            {"role": "user", "parts": [_vf_resp("a2"), _vf_resp("b_dup")]},
+            {"role": "user", "parts": [_vf_resp("a2"), _vf_resp("b1")]},
         ],
     }
     out, stats = dedup_viewfile_pairs(copy.deepcopy(req))
@@ -298,9 +298,9 @@ def test_rc2_dedup_viewfile_invalidates_on_mutating_shell_but_keeps_readonly_she
             # Pure read-only shell command -> does NOT invalidate seen
             {"role": "model", "parts": [_tool_call("run_command", {"CommandLine": "git status"})]},
             {"role": "user", "parts": [_tool_resp("run_command", "clean")]},
-            # Redundant read after RO shell -> deduped
+            # Redundant identical read after RO shell -> deduped
             {"role": "model", "parts": [_vf_call("/tmp/app.py")]},
-            {"role": "user", "parts": [_vf_resp("v1_dup")]},
+            {"role": "user", "parts": [_vf_resp("v1")]},
             # Potentially mutating shell command -> invalidates seen
             {"role": "model", "parts": [_tool_call("run_command", {"CommandLine": "python scripts/fix.py"})]},
             {"role": "user", "parts": [_tool_resp("run_command", "updated")]},
@@ -641,7 +641,7 @@ def test_v7_wire_e2e_gemini_chat_completions_dedup_viewfile_with_edit_and_shell(
                 {"role": "model", "parts": [_vf_call("D:/repo/app.py")]},
                 {"role": "user", "parts": [_vf_resp("v1_initial_content")]},
                 {"role": "model", "parts": [_vf_call("D:/repo/app.py")]},
-                {"role": "user", "parts": [_vf_resp("v1_duplicate_should_be_stripped")]},
+                {"role": "user", "parts": [_vf_resp("v1_initial_content")]},
                 {"role": "model", "parts": [{"functionCall": {"name": "edit_file", "args": {"Path": "D:/repo/app.py"}}}]},
                 {"role": "user", "parts": [{"functionResponse": {"name": "edit_file", "response": {"ok": True}}}]},
                 {"role": "model", "parts": [_vf_call("D:/repo/app.py")]},
@@ -650,6 +650,16 @@ def test_v7_wire_e2e_gemini_chat_completions_dedup_viewfile_with_edit_and_shell(
                 {"role": "user", "parts": [{"functionResponse": {"name": "run_command", "response": {"stdout": "rewrote app.py"}}}]},
                 {"role": "model", "parts": [_vf_call("D:/repo/app.py")]},
                 {"role": "user", "parts": [_vf_resp("v3_after_shell_must_survive")]},
+                # Retry after transient read error on cfg.py -> BOTH error and recovered read MUST survive on wire!
+                {"role": "model", "parts": [_vf_call("D:/repo/cfg.py")]},
+                {"role": "user", "parts": [_vf_resp("transient read error")]},
+                {"role": "model", "parts": [_vf_call("D:/repo/cfg.py")]},
+                {"role": "user", "parts": [_vf_resp("v4_retry_recovered_cfg")]},
+                # External modification on ext.py (no tool edit) -> updated content MUST survive on wire!
+                {"role": "model", "parts": [_vf_call("D:/repo/ext.py")]},
+                {"role": "user", "parts": [_vf_resp("v5_ext_rev1")]},
+                {"role": "model", "parts": [_vf_call("D:/repo/ext.py")]},
+                {"role": "user", "parts": [_vf_resp("v5_ext_rev2_updated")]},
             ],
         },
     }
@@ -685,10 +695,11 @@ def test_v7_wire_e2e_gemini_chat_completions_dedup_viewfile_with_edit_and_shell(
     asyncio.run(_run())
     assert len(client.payloads) == 1
     wire_str = client.raw_bodies[0].decode("utf-8")
-    assert "v1_initial_content" in wire_str
-    assert "v1_duplicate_should_be_stripped" not in wire_str, "Pre-edit duplicate leaked onto wire!"
+    assert wire_str.count("v1_initial_content") == 1, "Pre-edit identical duplicate leaked onto wire!"
     assert "v2_after_edit_must_survive" in wire_str, "Post-edit fresh read was wrongly stripped on wire!"
     assert "v3_after_shell_must_survive" in wire_str, "Post-shell fresh read was wrongly stripped on wire!"
+    assert "v4_retry_recovered_cfg" in wire_str, "Recovered retry read after transient error was dropped on wire!"
+    assert "v5_ext_rev1" in wire_str and "v5_ext_rev2_updated" in wire_str, "External file change was dropped on wire!"
 
     wire_msgs = client.payloads[0]["messages"]
     tc_ids = [
