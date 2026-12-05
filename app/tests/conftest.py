@@ -33,6 +33,7 @@ state from another, and no test inherits in-flight registry state either. Module
 `test_capture_log_rotation.py`) still monkeypatch on top of this — their patch
 is applied later and therefore wins.
 """
+import atexit
 import os
 import shutil
 import sys
@@ -64,6 +65,7 @@ sys.path.insert(0, _REPO_ROOT)
 # ---------------------------------------------------------------------------
 _TEST_CONFIG_DIR = tempfile.mkdtemp(prefix="bsl-test-config-")
 _TEST_CONFIG_PATH = os.path.join(_TEST_CONFIG_DIR, "config.yaml")
+_TEST_STATE_DB_PATH = os.path.join(_TEST_CONFIG_DIR, "bsl_state.db")
 
 _EXAMPLE_PATH = os.path.join(_REPO_ROOT, "config.example.yaml")
 _LIVE_CONFIG_PATH = os.path.join(_REPO_ROOT, "config.yaml")
@@ -75,17 +77,42 @@ elif os.path.exists(_EXAMPLE_PATH):
     shutil.copyfile(_EXAMPLE_PATH, _TEST_CONFIG_PATH)
 
 os.environ["BSL_CONFIG_PATH"] = _TEST_CONFIG_PATH
+# Derive default SQLite DB path from BSL_CONFIG_PATH rather than pinning
+# BSL_STATE_DB_PATH globally, so tests that monkeypatch BSL_CONFIG_PATH to an
+# isolated tmp_path get their own sibling bsl_state.db automatically.
+os.environ.pop("BSL_STATE_DB_PATH", None)
 os.environ["BSL_TEST_ISOLATION"] = "1"
 
 import app.main as main  # noqa: E402
 import app.mitm as mitm  # noqa: E402
 import app.observability as obs  # noqa: E402
+from app.storage.sqlite_store import (  # noqa: E402
+    close_state_stores_under,
+    reset_state_store_cache,
+    resolve_state_db_path,
+)
 
 assert main._CONFIG_YAML_PATH == _TEST_CONFIG_PATH, (
     "config isolation FAILED: app.main resolved config.yaml to "
     f"{main._CONFIG_YAML_PATH!r} instead of the test copy {_TEST_CONFIG_PATH!r}. "
     "The suite would read/write the LIVE production config. Refusing to run."
 )
+assert resolve_state_db_path() == os.path.abspath(_TEST_STATE_DB_PATH), (
+    "SQLite state DB isolation FAILED: resolved to "
+    f"{resolve_state_db_path()!r} instead of {_TEST_STATE_DB_PATH!r}. "
+    "The suite would mutate the LIVE production bsl_state.db. Refusing to run."
+)
+
+
+def _atexit_cleanup_test_config_dir() -> None:
+    try:
+        reset_state_store_cache()
+    except Exception:
+        pass
+    shutil.rmtree(_TEST_CONFIG_DIR, ignore_errors=True)
+
+
+atexit.register(_atexit_cleanup_test_config_dir)
 
 
 @pytest.fixture(autouse=True, scope="session")
@@ -98,7 +125,7 @@ def _cleanup_isolated_config():
     config outside the repo, where nothing gitignores it. Removed on teardown.
     """
     yield
-    shutil.rmtree(_TEST_CONFIG_DIR, ignore_errors=True)
+    _atexit_cleanup_test_config_dir()
 
 
 # ---------------------------------------------------------------------------
@@ -171,3 +198,4 @@ def _isolate_capture_logs(tmp_path, monkeypatch):
             except Exception:
                 break
     main._capture_queue = None
+    close_state_stores_under(str(tmp_path))

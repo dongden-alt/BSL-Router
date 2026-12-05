@@ -741,6 +741,7 @@ async function fetchConfig() {
         // up in the provider list and every model browser, always in sync with
         // the built-in catalog.
         ensureBlacksandProvider();
+        _refreshProviderRevsQuietly();
 
         setupAutoClearInterval();
         renderActiveTab();
@@ -786,46 +787,209 @@ window.addEventListener('resize', function() {
 // so the user always knows the state without clicking a button.
 let _autoSaveTimer = null;
 let _autoSaveInFlight = false;
+let _pendingSaveCount = 0;
+let _providerRevs = Object.create(null);
 // Serialize saves; each caller resolves only after its own write is confirmed.
 let _configSaveQueue = Promise.resolve();
 
-function saveConfig(overrides = null) {
-    const save = async () => {
-        _autoSaveInFlight = true;
-        _setSaveIndicator('saving');
-        const snapshot = JSON.parse(JSON.stringify(globalConfig));
-        if (overrides) Object.assign(snapshot, JSON.parse(JSON.stringify(overrides)));
+function _refreshProviderRevsQuietly() {
+    _providerRevs = Object.create(null);
+    fetch('/api/storage/status')
+        .then(r => (r && r.ok) ? r.json() : null)
+        .then(st => {
+            if (st && st.provider_revs && typeof st.provider_revs === 'object') {
+                Object.assign(_providerRevs, st.provider_revs);
+            }
+        })
+        .catch(() => {});
+}
+
+function _enqueueSaveTask(fn) {
+    _pendingSaveCount += 1;
+    _autoSaveInFlight = true;
+    const runWrapped = async () => {
         try {
-            const res = await fetch('/api/config', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(snapshot)
-            });
-            if (!res.ok) {
-                const data = await res.json().catch(() => ({}));
-                throw new Error(data.error || data.detail || res.statusText || 'request failed');
-            }
-            const saved = await res.json().catch(() => ({}));
-            if (overrides) Object.assign(globalConfig, JSON.parse(JSON.stringify(overrides)));
-            for (const key of ['combos', 'antigravity_integration', 'claude_code_integration']) {
-                if (Object.prototype.hasOwnProperty.call(saved, key)) globalConfig[key] = saved[key];
-            }
-            for (const flag of ['_deleted_connection', '_deleted_provider', '_deleted_model', '_deleted_models', '_renamed_combo']) {
-                if (JSON.stringify(globalConfig[flag]) === JSON.stringify(snapshot[flag])) delete globalConfig[flag];
-            }
-            _setSaveIndicator('saved');
-            return true;
-        } catch (err) {
-            showToast(`Configuration save failed: ${err.message || 'network error'}`, true);
-            _setSaveIndicator('error');
-            return false;
+            return await fn();
         } finally {
-            _autoSaveInFlight = false;
+            _pendingSaveCount = Math.max(0, _pendingSaveCount - 1);
+            _autoSaveInFlight = _pendingSaveCount > 0;
         }
     };
-    const pending = _configSaveQueue.then(save, save);
+    const pending = _configSaveQueue.then(runWrapped, runWrapped);
     _configSaveQueue = pending.then(() => undefined, () => undefined);
     return pending;
+}
+
+async function _performFullSaveInPlace(overrides = null) {
+    _setSaveIndicator('saving');
+    const snapshot = JSON.parse(JSON.stringify(globalConfig));
+    if (overrides) Object.assign(snapshot, JSON.parse(JSON.stringify(overrides)));
+    try {
+        const res = await fetch('/api/config', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(snapshot)
+        });
+        if (!res.ok) {
+            const data = await res.json().catch(() => ({}));
+            throw new Error(data.error || data.detail || res.statusText || 'request failed');
+        }
+        const saved = await res.json().catch(() => ({}));
+        if (overrides) Object.assign(globalConfig, JSON.parse(JSON.stringify(overrides)));
+        for (const key of ['combos', 'antigravity_integration', 'claude_code_integration']) {
+            if (Object.prototype.hasOwnProperty.call(saved, key)) globalConfig[key] = saved[key];
+        }
+        for (const flag of ['_deleted_connection', '_deleted_provider', '_deleted_model', '_deleted_models', '_renamed_combo']) {
+            if (JSON.stringify(globalConfig[flag]) === JSON.stringify(snapshot[flag])) delete globalConfig[flag];
+        }
+        _refreshProviderRevsQuietly();
+        _setSaveIndicator('saved');
+        return true;
+    } catch (err) {
+        showToast(`Configuration save failed: ${err.message || 'network error'}`, true);
+        _setSaveIndicator('error');
+        return false;
+    }
+}
+
+function saveConfig(overrides = null) {
+    if (_autoSaveTimer) {
+        clearTimeout(_autoSaveTimer);
+        _autoSaveTimer = null;
+    }
+    return _enqueueSaveTask(() => _performFullSaveInPlace(overrides));
+}
+
+// ── Phase 2 Granular PATCH Save Infrastructure ────────────────────────────────
+// Sends small scoped mutations (< 1 KB) directly to /api/providers/... and
+// /api/settings/... instead of POSTing the full ~927 KB globalConfig blob.
+// Serialized through _configSaveQueue so granular PATCHes and legacy full
+// saves never race. Transparently falls back to saveConfig() on 404/405
+// (e.g., client-synthesized KNOWN_PROVIDERS not yet stored, or pre-Phase-2 server).
+function _connRef(conn, idx) {
+    return (conn && conn.id) ? String(conn.id) : String(idx);
+}
+
+function _extractProviderIdForExpectedRev(url, method) {
+    if (method !== 'PATCH' || typeof url !== 'string') return null;
+    const mProv = url.match(/^\/api\/providers\/([^/?#]+)$/);
+    if (mProv) return decodeURIComponent(mProv[1]);
+    const mConn = url.match(/^\/api\/providers\/([^/?#]+)\/connections\/.+$/);
+    if (mConn) return decodeURIComponent(mConn[1]);
+    return null;
+}
+
+async function _performGranularFetchInPlace(url, method, body = undefined, opts = {}) {
+    const fallbackToFull = opts.fallbackToFull !== false;
+    _setSaveIndicator('saving');
+    try {
+        const init = { method, headers: {} };
+        let payload = body;
+        if (payload !== undefined) {
+            const revPid = _extractProviderIdForExpectedRev(url, method);
+            if (
+                revPid &&
+                payload &&
+                typeof payload === 'object' &&
+                !Array.isArray(payload) &&
+                payload.expected_rev === undefined &&
+                typeof _providerRevs[revPid] === 'number' &&
+                _providerRevs[revPid] > 0
+            ) {
+                payload = Object.assign({}, payload, { expected_rev: _providerRevs[revPid] });
+            }
+            init.headers['Content-Type'] = 'application/json';
+            init.body = JSON.stringify(payload);
+        }
+        const res = await fetch(url, init);
+        const data = await res.json().catch(() => ({}));
+        if (res.ok) {
+            if (data && data.provider_id) {
+                if (method === 'DELETE' && /^\/api\/providers\/[^/?#]+$/.test(url)) {
+                    delete _providerRevs[data.provider_id];
+                } else if (typeof data.rev === 'number' && data.rev > 0) {
+                    _providerRevs[data.provider_id] = data.rev;
+                }
+            }
+            _setSaveIndicator('saved');
+            return { ok: true, status: res.status, data };
+        }
+        if (res.status === 409 && data && data.conflict) {
+            if (_autoSaveTimer) {
+                clearTimeout(_autoSaveTimer);
+                _autoSaveTimer = null;
+            }
+            _providerRevs = Object.create(null);
+            showToast('Settings changed in another tab — refreshing...', true);
+            _setSaveIndicator('error');
+            try { await fetchConfig(); } catch (_) {}
+            return { ok: false, status: 409, conflict: true, data };
+        }
+        if (fallbackToFull && (res.status === 404 || res.status === 405)) {
+            if (typeof opts.onFallback === 'function') {
+                return await opts.onFallback({ status: res.status, data });
+            }
+            return { ok: false, status: res.status, fallback: true, data };
+        }
+        throw new Error(data.error || data.detail || res.statusText || `HTTP ${res.status}`);
+    } catch (err) {
+        showToast(`Configuration save failed: ${err.message || 'network error'}`, true);
+        _setSaveIndicator('error');
+        return { ok: false, status: 0, error: err };
+    }
+}
+
+function _granularRequest(url, method, body = undefined, opts = {}) {
+    if (_autoSaveTimer) {
+        clearTimeout(_autoSaveTimer);
+        _autoSaveTimer = null;
+        // Flush pending non-granular auto-save first in queue order so earlier
+        // non-granular edits are never lost and no stale timer fires later.
+        saveConfig();
+    }
+    return _enqueueSaveTask(() => _performGranularFetchInPlace(url, method, body, opts));
+}
+
+async function _saveGranularOrFallback(url, method, body = undefined, opts = {}) {
+    const res = await _granularRequest(url, method, body, {
+        fallbackToFull: true,
+        onFallback: async () => {
+            if (typeof opts.beforeFallback === 'function') opts.beforeFallback();
+            const fbOk = await _performFullSaveInPlace();
+            return { ok: fbOk, status: 200, usedFallback: true, data: {} };
+        }
+    });
+    if (res.ok) {
+        if (!res.usedFallback && typeof opts.onSuccess === 'function') opts.onSuccess(res.data);
+        return true;
+    }
+    return false;
+}
+
+async function _patchProviderModel(providerId, modelObj, patchFields) {
+    if (!providerId || !modelObj || !modelObj.id) return await saveConfig();
+    const pid = encodeURIComponent(providerId);
+    const patchBody = Object.assign({ id: modelObj.id }, patchFields);
+    const res = await _granularRequest(`/api/providers/${pid}/model`, 'PATCH', patchBody, {
+        fallbackToFull: true,
+        onFallback: async (fb) => {
+            if (fb.status === 404) {
+                // Model may have been backfilled client-side (e.g. OAUTH_PROVIDER_MODELS):
+                // try single-model upsert inside the SAME queue turn before full saveConfig().
+                const up = await _performGranularFetchInPlace(
+                    `/api/providers/${pid}/models`,
+                    'POST',
+                    modelObj,
+                    { fallbackToFull: true }
+                );
+                if (up.ok) return up;
+                if (!up.fallback) return up;
+            }
+            const fbOk = await _performFullSaveInPlace();
+            return { ok: fbOk, status: 200, usedFallback: true, data: {} };
+        }
+    });
+    return !!res.ok;
 }
 
 function scheduleAutoSave() {
@@ -858,10 +1022,12 @@ function _setSaveIndicator(state) {
 // Global change listener: any input change inside #main-content triggers
 // debounced auto-save. This catches all Tools/EP/Settings tab handlers
 // without needing to modify each onchange attribute individually.
-// The _autoSaveInFlight guard prevents double-saves when an onchange
-// handler also calls saveGlobalConfig() directly.
+// Inputs marked data-granular-save / data-no-autosave handle persistence via
+// scoped Phase 2 PATCH endpoints (or are non-persisted filters/inputs) and
+// must NOT trigger a redundant full-blob POST /api/config.
 document.addEventListener('change', function(e) {
     if (!e.target.closest('#main-content')) return;
+    if (e.target.closest('[data-granular-save], [data-no-autosave]')) return;
     scheduleAutoSave();
 });
 
@@ -1545,7 +1711,7 @@ function renderProviderDetail() {
                 </button>
                 <div style="display:flex;align-items:center;gap:6px;" title="Rotate requests evenly across all healthy OAuth accounts (Round-Robin). When off, uses primary account and auto-failovers on limit/error.">
                     <span style="font-size:12px;font-weight:500;color:var(--text-muted);">Round Robin</span>
-                    <label class="switch"><input type="checkbox" ${p.round_robin ? 'checked' : ''} onchange="toggleProviderRoundRobin(this.checked)"><span class="slider" style="${p.round_robin ? 'background:var(--brand-color)' : ''}"></span></label>
+                    <label class="switch"><input type="checkbox" data-granular-save="1" ${p.round_robin ? 'checked' : ''} onchange="toggleProviderRoundRobin(this.checked)"><span class="slider" style="${p.round_robin ? 'background:var(--brand-color)' : ''}"></span></label>
                 </div>
             </div>
         </div>
@@ -1592,7 +1758,7 @@ function renderProviderDetail() {
                         <span style="font-size:10px; margin-top:2px;">Delete</span>
                     </div>
                 </div>
-                <label class="switch"><input type="checkbox" ${conn.enabled !== false ? 'checked' : ''} onchange="toggleConnection(${idx}, this.checked)"><span class="slider" style="${conn.enabled !== false ? 'background:var(--brand-color)' : ''}"></span></label>
+                <label class="switch"><input type="checkbox" data-granular-save="1" ${conn.enabled !== false ? 'checked' : ''} onchange="toggleConnection(${idx}, this.checked)"><span class="slider" style="${conn.enabled !== false ? 'background:var(--brand-color)' : ''}"></span></label>
             </div>
         </div>
         `).join('')}
@@ -1628,7 +1794,7 @@ function renderProviderDetail() {
                 </button>
                 <div style="display:flex;align-items:center;gap:6px;">
                     <span style="font-size:12px;font-weight:500;color:var(--text-muted);">Round Robin</span>
-                    <label class="switch"><input type="checkbox" ${p.round_robin ? 'checked' : ''} onchange="toggleProviderRoundRobin(this.checked)"><span class="slider" style="${p.round_robin ? 'background:var(--brand-color)' : ''}"></span></label>
+                    <label class="switch"><input type="checkbox" data-granular-save="1" ${p.round_robin ? 'checked' : ''} onchange="toggleProviderRoundRobin(this.checked)"><span class="slider" style="${p.round_robin ? 'background:var(--brand-color)' : ''}"></span></label>
                 </div>
             </div>
         </div>
@@ -1676,7 +1842,7 @@ function renderProviderDetail() {
                         <span style="font-size:10px; margin-top:2px;">Delete</span>
                     </div>
                 </div>
-                <label class="switch"><input type="checkbox" ${conn.enabled !== false ? 'checked' : ''} onchange="toggleConnection(${idx}, this.checked)"><span class="slider" style="${conn.enabled !== false ? 'background:var(--brand-color)' : ''}"></span></label>
+                <label class="switch"><input type="checkbox" data-granular-save="1" ${conn.enabled !== false ? 'checked' : ''} onchange="toggleConnection(${idx}, this.checked)"><span class="slider" style="${conn.enabled !== false ? 'background:var(--brand-color)' : ''}"></span></label>
             </div>
         </div>
         `).join('')}
@@ -1698,7 +1864,7 @@ function renderProviderDetail() {
         <div style="display:flex; gap:12px; margin-bottom:16px;">
             <div style="flex:1; border:1px solid var(--border-color); border-radius:8px; display:flex; align-items:center; padding:4px 4px 4px 12px; background:#fff;">
                 <span style="color:var(--text-muted);font-size:12px;font-weight:600;margin-right:8px;">Model ID</span>
-                <input type="text" id="inline-model-id" placeholder="e.g. claude-3-opus-20240229" style="flex:1; border:none; outline:none; font-size:13px; color:var(--text-main);" onkeydown="if(event.key==='Enter') saveManualModel()">
+                <input type="text" id="inline-model-id" data-no-autosave="1" placeholder="e.g. claude-3-opus-20240229" style="flex:1; border:none; outline:none; font-size:13px; color:var(--text-main);" onkeydown="if(event.key==='Enter') saveManualModel()">
                 <button class="btn" style="background:#f3f4f6; color:var(--text-muted); font-size:12px; font-weight:600; padding:6px 12px; border:none; border-radius:6px; display:flex; align-items:center; gap:4px;" onclick="saveManualModel()">
                     <span style="font-size:14px;line-height:1;">+</span> Add
                 </button>
@@ -1713,7 +1879,7 @@ function renderProviderDetail() {
             <div style="display:flex; align-items:center; gap:8px; flex:1;">
                 <div style="position:relative; flex:1; max-width:340px;">
                     <svg viewBox="0 0 24 24" width="14" height="14" stroke="var(--text-muted)" stroke-width="2" fill="none" style="position:absolute; left:8px; top:50%; transform:translateY(-50%);"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-                    <input type="text" id="model-filter-input" placeholder="Filter models..." style="width:100%; padding:6px 10px 6px 28px; border:1px solid var(--border-color); border-radius:6px; font-size:12px; outline:none; background:var(--bg-body); color:var(--text-main);" oninput="applyModelFilter()">
+                    <input type="text" id="model-filter-input" data-no-autosave="1" placeholder="Filter models..." style="width:100%; padding:6px 10px 6px 28px; border:1px solid var(--border-color); border-radius:6px; font-size:12px; outline:none; background:var(--bg-body); color:var(--text-main);" oninput="applyModelFilter()">
                 </div>
                 <span id="model-filter-count" style="font-size:11px; color:var(--text-muted);"></span>
             </div>
@@ -1947,7 +2113,8 @@ window.toggleDegenerateCap = async (modelId, enabled) => {
     const previous = had ? Object.assign({}, ovr[canonical]) : undefined;
     ovr[canonical] = Object.assign({}, had ? ovr[canonical] : {}, { enabled: !!enabled });
     try {
-        if (!await saveConfig()) throw Error('configuration save failed');
+        const ok = await _saveGranularOrFallback('/api/settings/tools', 'PATCH', { degenerate_output_guard: guard });
+        if (!ok) throw Error('configuration save failed');
         renderActiveTab();
         showToast('Cap 40K→high ' + (enabled ? 'enabled' : 'disabled') + ' for ' + canonical + '.');
     } catch (e) {
@@ -2013,7 +2180,7 @@ function modelRow(m, idx, providerId) {
             const known = options.includes(current) || current === 'auto' || !current;
             const legacyOpt = known ? '' : `<option value="${current}" selected>${current} (current)</option>`;
             return `<label style="display:flex;align-items:center;gap:5px;font-size:11px;color:var(--text-muted);font-weight:600;">${label}
-                <select class="input" style="${selStyle}" onchange="${handler}(${idx}, this.value)">
+                <select class="input" data-granular-save="1" style="${selStyle}" onchange="${handler}(${idx}, this.value)">
                     ${autoOpt}${legacyOpt}
                     ${options.map(o => `<option value="${o}" ${current === o ? 'selected' : ''}>${o}</option>`).join('')}
                 </select></label>`;
@@ -2058,7 +2225,7 @@ function modelRow(m, idx, providerId) {
         <div style="display:flex; align-items:center; gap:16px;">
             ${thinkingOptionsHtml}
             <div style="display:flex;align-items:center;gap:6px;border-left:1px solid var(--border-color);padding-left:12px;margin-left:4px;">
-                <label class="switch switch-sm" title="Enable/Disable Model"><input type="checkbox" ${m.enabled !== false ? 'checked' : ''} onchange="toggleModelStatus(${idx}, this.checked)"><span class="slider" style="${m.enabled !== false ? 'background:var(--brand-color)' : ''}"></span></label>
+                <label class="switch switch-sm" title="Enable/Disable Model"><input type="checkbox" data-granular-save="1" ${m.enabled !== false ? 'checked' : ''} onchange="toggleModelStatus(${idx}, this.checked)"><span class="slider" style="${m.enabled !== false ? 'background:var(--brand-color)' : ''}"></span></label>
             </div>
             <button class="btn btn-outline" style="padding:6px; border-color:#fee2e2; color:var(--danger); display:flex; align-items:center; justify-content:center; border-radius:6px;" onclick="removeModel(${idx})">
                 <svg viewBox="0 0 24 24" width="14" height="14" stroke="currentColor" stroke-width="2" fill="none"><line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/></svg>
@@ -2123,28 +2290,35 @@ async function testProviderModel(idx) {
 window.copyProviderModelId = copyProviderModelId;
 window.testProviderModel = testProviderModel;
 
-window.saveManualModel = () => {
+window.saveManualModel = async () => {
     const el = document.getElementById('inline-model-id');
     const id = el.value.trim();
     if (!id) {
         alert('Model ID is required.');
         return;
     }
-    if (!globalConfig.providers[activeProviderId].models) globalConfig.providers[activeProviderId].models = [];
-    const exists = globalConfig.providers[activeProviderId].models.some(m => m.id === id);
+    const providerId = activeProviderId;
+    if (!globalConfig.providers[providerId].models) globalConfig.providers[providerId].models = [];
+    const exists = globalConfig.providers[providerId].models.some(m => m.id === id);
     if (exists) {
         alert(`Model "${id}" already exists.`);
         return;
     }
-    globalConfig.providers[activeProviderId].models.push({ id, name: id, thinking: 'auto' });
+    const newModel = { id, name: id, thinking: 'auto' };
+    globalConfig.providers[providerId].models.push(newModel);
     el.value = '';
-    saveConfig();
     renderActiveTab();
+    await _saveGranularOrFallback(
+        `/api/providers/${encodeURIComponent(providerId)}/models`,
+        'POST',
+        newModel
+    );
 };
 
 window.deleteAllModels = async () => {
     const q = (document.getElementById('model-filter-input')?.value || '').toLowerCase().trim();
-    const models = globalConfig.providers[activeProviderId]?.models || [];
+    const providerId = activeProviderId;
+    const models = globalConfig.providers[providerId]?.models || [];
     if (models.length === 0) return;
     let toDelete, msg;
     if (q) {
@@ -2157,13 +2331,19 @@ window.deleteAllModels = async () => {
     }
     if (!confirm(msg)) return;
     const idsToDelete = Array.from(new Set(toDelete.map(m => m.id).filter(Boolean)));
-    globalConfig._deleted_models = {
-        provider: activeProviderId,
-        models: idsToDelete,
-    };
     const idSet = new Set(idsToDelete);
-    globalConfig.providers[activeProviderId].models = models.filter(m => !idSet.has(m.id));
-    await saveConfig();
+    const remaining = models.filter(m => !idSet.has(m.id));
+    globalConfig.providers[providerId].models = remaining;
+    await _saveGranularOrFallback(
+        `/api/providers/${encodeURIComponent(providerId)}/models/bulk`,
+        'PUT',
+        { models: remaining },
+        {
+            beforeFallback: () => {
+                globalConfig._deleted_models = { provider: providerId, models: idsToDelete };
+            }
+        }
+    );
     renderActiveTab();
     if (q) {
         setTimeout(() => {
@@ -2173,54 +2353,60 @@ window.deleteAllModels = async () => {
     }
 };
 
-// Thinking controls mutate globalConfig in place and go through the dirty-safe
-// autosave path. A raw fetch here raced the global change→scheduleAutoSave
-// listener and could be dropped by the in-flight guard with no retry.
+// Thinking controls mutate globalConfig in place and persist via single-model
+// Phase 2 PATCH (/api/providers/{id}/model, ~60 bytes instead of ~927 KB).
 window.updateModelThinking = (idx, value) => {
-    if (globalConfig.providers[activeProviderId].models[idx]) {
-        globalConfig.providers[activeProviderId].models[idx].thinking = value;
-        scheduleAutoSave();
+    const providerId = activeProviderId;
+    const model = globalConfig.providers[providerId]?.models?.[idx];
+    if (model) {
+        model.thinking = value;
+        _patchProviderModel(providerId, model, { thinking: value });
     }
 };
 
 // Save reasoning mode (GPT-5.6 standard/pro/ultra, Fable/Mythos adaptive/enabled).
 window.updateModelReasoningMode = (idx, value) => {
-    const models = globalConfig.providers[activeProviderId]?.models;
-    if (models && models[idx]) {
-        models[idx].reasoning_mode = value;
-        scheduleAutoSave();
+    const providerId = activeProviderId;
+    const model = globalConfig.providers[providerId]?.models?.[idx];
+    if (model) {
+        model.reasoning_mode = value;
+        _patchProviderModel(providerId, model, { reasoning_mode: value });
     }
 };
 
 // Save reasoning context (GPT-5.6 auto/current_turn/all_turns — controls
 // cross-turn reasoning reuse). Verified as a live reasoning.context wire param.
 window.updateModelContext = (idx, value) => {
-    const models = globalConfig.providers[activeProviderId]?.models;
-    if (models && models[idx]) {
-        models[idx].reasoning_context = value;
-        scheduleAutoSave();
+    const providerId = activeProviderId;
+    const model = globalConfig.providers[providerId]?.models?.[idx];
+    if (model) {
+        model.reasoning_context = value;
+        _patchProviderModel(providerId, model, { reasoning_context: value });
     }
 };
 
 // Save thinking display preference (Fable/Mythos summarized/omitted).
 window.updateModelThinkingDisplay = (idx, value) => {
-    const models = globalConfig.providers[activeProviderId]?.models;
-    if (models && models[idx]) {
-        models[idx].thinking_display = value;
-        scheduleAutoSave();
+    const providerId = activeProviderId;
+    const model = globalConfig.providers[providerId]?.models?.[idx];
+    if (model) {
+        model.thinking_display = value;
+        _patchProviderModel(providerId, model, { thinking_display: value });
     }
 };
 
 window.toggleModelStatus = (idx, isEnabled) => {
-    const p = globalConfig.providers[activeProviderId];
+    const providerId = activeProviderId;
+    const p = globalConfig.providers[providerId];
     if (p && p.models && p.models[idx] !== undefined) {
-        p.models[idx].enabled = isEnabled;
-        saveConfig();
+        const model = p.models[idx];
+        model.enabled = isEnabled;
         // Re-render only the slider's background without full re-render to avoid focus loss
         const sliders = document.querySelectorAll('.models-list .switch-sm .slider');
         if (sliders[idx]) {
             sliders[idx].style.background = isEnabled ? 'var(--brand-color)' : '';
         }
+        _patchProviderModel(providerId, model, { enabled: isEnabled });
     }
 };
 
@@ -2229,12 +2415,17 @@ window.openModelModal = () => { };
 window.closeModelModal = () => { };
 window.saveModelModal = () => { };
 
-window.disableAllModels = () => {
-    const models = globalConfig.providers[activeProviderId].models || [];
+window.disableAllModels = async () => {
+    const providerId = activeProviderId;
+    const models = globalConfig.providers[providerId]?.models || [];
     if (models.length === 0) return;
     models.forEach(m => m.enabled = false);
-    saveConfig();
     renderActiveTab();
+    await _saveGranularOrFallback(
+        `/api/providers/${encodeURIComponent(providerId)}/models/bulk`,
+        'PUT',
+        { models }
+    );
 };
 
 window.applyModelFilter = () => {
@@ -2256,33 +2447,43 @@ window.applyModelFilter = () => {
     }
 };
 
-window.enableFilteredModels = () => {
+window.enableFilteredModels = async () => {
     const q = (document.getElementById('model-filter-input')?.value || '').toLowerCase();
-    const models = globalConfig.providers[activeProviderId]?.models || [];
+    const providerId = activeProviderId;
+    const models = globalConfig.providers[providerId]?.models || [];
     models.forEach(m => {
         if (!q || m.id.toLowerCase().includes(q)) m.enabled = true;
     });
-    saveConfig();
     renderActiveTab();
     // Re-apply the filter after re-render
     setTimeout(() => {
         const filterEl = document.getElementById('model-filter-input');
         if (filterEl && q) { filterEl.value = q; applyModelFilter(); }
     }, 50);
+    await _saveGranularOrFallback(
+        `/api/providers/${encodeURIComponent(providerId)}/models/bulk`,
+        'PUT',
+        { models }
+    );
 };
 
-window.disableFilteredModels = () => {
+window.disableFilteredModels = async () => {
     const q = (document.getElementById('model-filter-input')?.value || '').toLowerCase();
-    const models = globalConfig.providers[activeProviderId]?.models || [];
+    const providerId = activeProviderId;
+    const models = globalConfig.providers[providerId]?.models || [];
     models.forEach(m => {
         if (!q || m.id.toLowerCase().includes(q)) m.enabled = false;
     });
-    saveConfig();
     renderActiveTab();
     setTimeout(() => {
         const filterEl = document.getElementById('model-filter-input');
         if (filterEl && q) { filterEl.value = q; applyModelFilter(); }
     }, 50);
+    await _saveGranularOrFallback(
+        `/api/providers/${encodeURIComponent(providerId)}/models/bulk`,
+        'PUT',
+        { models }
+    );
 };
 
 const CUSTOM_TEXT_FORMATS = new Set(['openai', 'openai-responses', 'anthropic', 'gemini']);
@@ -2487,8 +2688,12 @@ window.fetchModels = async (btn) => {
     }));
 
     try {
-        saveConfig();
-    } catch (e) { /* saveConfig best-effort */ }
+        await _saveGranularOrFallback(
+            `/api/providers/${encodeURIComponent(activeProviderId)}/models/bulk`,
+            'PUT',
+            { models }
+        );
+    } catch (e) { /* save best-effort */ }
     renderActiveTab();
 
     const t = document.getElementById('toast');
@@ -2563,57 +2768,79 @@ window.verifyProviderKey = async (btn) => {
 };
 
 window.removeModel = async (idx) => {
-    const prov = globalConfig.providers[activeProviderId];
+    const providerId = activeProviderId;
+    const prov = globalConfig.providers[providerId];
     const removed = prov?.models?.[idx];
-    if (removed) {
-        globalConfig._deleted_model = {
-            provider: activeProviderId,
-            model: removed.id || removed.name || '',
-        };
-    }
     prov?.models?.splice(idx, 1);
-    await saveConfig();
     renderActiveTab();
+    const removedId = removed?.id || removed?.name || '';
+    if (removedId) {
+        await _saveGranularOrFallback(
+            `/api/providers/${encodeURIComponent(providerId)}/model?id=${encodeURIComponent(removedId)}`,
+            'DELETE',
+            undefined,
+            {
+                beforeFallback: () => {
+                    globalConfig._deleted_model = { provider: providerId, model: removedId };
+                }
+            }
+        );
+    } else {
+        await saveConfig();
+    }
 };
 
 window.deleteActiveProvider = async () => {
     if (confirm('Delete this custom provider?')) {
-        // Flag the intentional delete so the backend stale-save guard
-        // (_apply_connections_stale_save_guard) does not "restore" this
-        // provider on the very save that is supposed to remove it.
-        // Mirrors the _deleted_connection opt-out for deleteConnection.
-        globalConfig._deleted_provider = { id: activeProviderId };
-        delete globalConfig.providers[activeProviderId];
-        // FIX 2026-08-28: actually persist the deletion. Previously this
-        // handler only mutated local state and called backToList() — the
-        // _deleted_provider flag never reached the backend, so the provider
-        // reappeared on the next config load. saveConfig() strips the flag
-        // after the POST completes (one-shot transport).
-        await saveConfig();
+        const providerId = activeProviderId;
+        delete globalConfig.providers[providerId];
+        await _saveGranularOrFallback(
+            `/api/providers/${encodeURIComponent(providerId)}`,
+            'DELETE',
+            undefined,
+            {
+                beforeFallback: () => {
+                    globalConfig._deleted_provider = { id: providerId };
+                }
+            }
+        );
         backToList();
     }
 };
 
 window.deleteConnection = async (idx) => {
     if (confirm('Delete this connection?')) {
-        const prov = globalConfig.providers[activeProviderId];
+        const providerId = activeProviderId;
+        const prov = globalConfig.providers[providerId];
         const removed = prov.connections[idx];
-        // Flag the intentional delete so the backend stale-save guard
-        // (_apply_connections_stale_save_guard) does not "restore" this
-        // connection on the very save that is supposed to remove it.
-        // saveConfig strips the flag after the POST completes.
-        if (removed) {
-            globalConfig._deleted_connection = {
-                provider: activeProviderId,
-                api_key: removed.api_key || '',
-                access_token: removed.access_token || '',
-                id: removed.id || '',
-                name: removed.name || '',
-            };
-        }
+        const cref = _connRef(removed, idx);
         prov.connections.splice(idx, 1);
-        await saveConfig();
+        (prov.models || []).forEach(m => {
+            if (m && Array.isArray(m.connection_indexes)) {
+                m.connection_indexes = m.connection_indexes
+                    .filter(ci => ci !== idx)
+                    .map(ci => (ci > idx ? ci - 1 : ci));
+            }
+        });
         renderActiveTab();
+        await _saveGranularOrFallback(
+            `/api/providers/${encodeURIComponent(providerId)}/connections/${encodeURIComponent(cref)}`,
+            'DELETE',
+            undefined,
+            {
+                beforeFallback: () => {
+                    if (removed) {
+                        globalConfig._deleted_connection = {
+                            provider: providerId,
+                            api_key: removed.api_key || '',
+                            access_token: removed.access_token || '',
+                            id: removed.id || '',
+                            name: removed.name || '',
+                        };
+                    }
+                }
+            }
+        );
     }
 };
 
@@ -2623,13 +2850,15 @@ window.toggleConnection = async (idx, enabled) => {
     // reconciliation, stale tab), the slot may no longer exist. Mirror
     // toggleProviderRoundRobin's guard instead of throwing
     // "Cannot set properties of undefined (setting 'enabled')".
-    const prov = globalConfig.providers?.[activeProviderId];
+    const providerId = activeProviderId;
+    const prov = globalConfig.providers?.[providerId];
     const conn = prov?.connections?.[idx];
     if (!conn) {
-        console.warn('[toggleConnection] stale connection slot — re-rendering', { provider: activeProviderId, idx });
+        console.warn('[toggleConnection] stale connection slot — re-rendering', { provider: providerId, idx });
         renderActiveTab();
         return;
     }
+    const cref = _connRef(conn, idx);
     conn.enabled = enabled;
     // Re-arming a key clears its breaker failures + UI dim (2026-08-28):
     // the user explicitly wants this key back in rotation, so a leftover
@@ -2639,19 +2868,28 @@ window.toggleConnection = async (idx, enabled) => {
             await fetch('/api/breaker/reset', {
                 method: 'POST',
                 headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ provider: activeProviderId, conn_index: idx }),
+                body: JSON.stringify({ provider: providerId, conn_index: idx }),
             });
         } catch { /* fail-open: reset is cosmetic */ }
     }
-    await saveConfig();
+    await _saveGranularOrFallback(
+        `/api/providers/${encodeURIComponent(providerId)}/connections/${encodeURIComponent(cref)}`,
+        'PATCH',
+        { enabled }
+    );
     renderActiveTab();
     refreshBreakerBadges();
 };
 
 window.toggleProviderRoundRobin = async (enabled) => {
-    if (!globalConfig.providers[activeProviderId]) return;
-    globalConfig.providers[activeProviderId].round_robin = enabled;
-    await saveConfig();
+    const providerId = activeProviderId;
+    if (!globalConfig.providers[providerId]) return;
+    globalConfig.providers[providerId].round_robin = enabled;
+    await _saveGranularOrFallback(
+        `/api/providers/${encodeURIComponent(providerId)}`,
+        'PATCH',
+        { round_robin: enabled }
+    );
     renderActiveTab();
 };
 
@@ -2670,26 +2908,55 @@ function _swapModelConnectionIndexes(prov, idxA, idxB) {
 
 window.moveConnectionUp = async (idx) => {
     if (idx <= 0) return;
-    const prov = globalConfig.providers[activeProviderId];
+    const providerId = activeProviderId;
+    const prov = globalConfig.providers[providerId];
     const conns = prov.connections;
+    // Build order from conn.id (or pre-swap 0-based index for legacy id-less rows)
+    const order = conns.map((c, i) => (c && c.id) ? String(c.id) : i);
+    [order[idx], order[idx - 1]] = [order[idx - 1], order[idx]];
     const temp = conns[idx];
     conns[idx] = conns[idx - 1];
     conns[idx - 1] = temp;
     _swapModelConnectionIndexes(prov, idx, idx - 1);
-    await saveConfig();
     renderActiveTab();
+    await _saveGranularOrFallback(
+        `/api/providers/${encodeURIComponent(providerId)}/connections/reorder`,
+        'POST',
+        { order },
+        {
+            onSuccess: (data) => {
+                if (data && Array.isArray(data.connections)) {
+                    prov.connections = data.connections;
+                }
+            }
+        }
+    );
 };
 
 window.moveConnectionDown = async (idx) => {
-    const prov = globalConfig.providers[activeProviderId];
+    const providerId = activeProviderId;
+    const prov = globalConfig.providers[providerId];
     const conns = prov.connections;
     if (idx >= conns.length - 1) return;
+    const order = conns.map((c, i) => (c && c.id) ? String(c.id) : i);
+    [order[idx], order[idx + 1]] = [order[idx + 1], order[idx]];
     const temp = conns[idx];
     conns[idx] = conns[idx + 1];
     conns[idx + 1] = temp;
     _swapModelConnectionIndexes(prov, idx, idx + 1);
-    await saveConfig();
     renderActiveTab();
+    await _saveGranularOrFallback(
+        `/api/providers/${encodeURIComponent(providerId)}/connections/reorder`,
+        'POST',
+        { order },
+        {
+            onSuccess: (data) => {
+                if (data && Array.isArray(data.connections)) {
+                    prov.connections = data.connections;
+                }
+            }
+        }
+    );
 };
 
 function escapeOAuthHtml(value) {
@@ -3603,7 +3870,7 @@ window._renderProviderProxyBarHtml = (p) => {
             <span style="font-size:11px;color:var(--text-muted);">(applies to all accounts/keys; <code>proxyhub://auto</code> isolates each key to its own lane)</span>
         </div>
         <div style="display:flex;align-items:center;gap:8px;flex:1;min-width:280px;justify-content:flex-end;">
-            <input type="text" class="input" id="provider-proxy-input" value="${escaped}" placeholder="proxyhub://auto or http:// / socks5://" style="height:32px;font-size:12px;padding:4px 10px;max-width:340px;" onkeydown="if(event.key==='Enter'){event.preventDefault();saveProviderProxyFromInput();}">
+            <input type="text" class="input" id="provider-proxy-input" data-no-autosave="1" value="${escaped}" placeholder="proxyhub://auto or http:// / socks5://" style="height:32px;font-size:12px;padding:4px 10px;max-width:340px;" onkeydown="if(event.key==='Enter'){event.preventDefault();saveProviderProxyFromInput();}">
             <button class="btn btn-outline" type="button" style="font-size:11px;font-weight:600;padding:5px 10px;white-space:nowrap;" onclick="setAndSaveProviderProxy('proxyhub://auto')" title="Use unified Proxy Hub link (proxyhub://auto) — auto-allocates every account/key in this provider to a different Proxy Hub lane">⚡ Auto Proxy Hub</button>
             <button class="btn btn-primary" type="button" style="font-size:11px;font-weight:600;padding:5px 12px;white-space:nowrap;" onclick="saveProviderProxyFromInput()">Save Proxy</button>
             ${curProxy ? `<button class="btn btn-outline" type="button" style="font-size:11px;padding:5px 8px;color:var(--text-muted);" onclick="setAndSaveProviderProxy('')" title="Clear provider proxy">Clear</button>` : ''}
@@ -3670,9 +3937,19 @@ window.setAndSaveProviderProxy = async (proxyValue, providerId = activeProviderI
         delete c.proxy_lane_meta;
     });
 
+    const proxyPatch = {
+        proxy_url: cleanVal || null,
+        auto_proxy_hub: cleanVal ? isUnified : null,
+        _propagate_proxy: true,
+    };
+
     if (isUnified) {
-        // Try the dedicated backend allocator first; also saveConfig() so it works even before router restart
-        saveConfig();
+        // Persist provider proxy via granular PATCH first; then run dedicated lane allocator
+        await _saveGranularOrFallback(
+            `/api/providers/${encodeURIComponent(providerId)}`,
+            'PATCH',
+            proxyPatch
+        );
         try {
             const res = await fetch(`/api/proxy-hub/allocate/${encodeURIComponent(providerId)}`, {
                 method: 'POST',
@@ -3696,7 +3973,11 @@ window.setAndSaveProviderProxy = async (proxyValue, providerId = activeProviderI
         return;
     }
 
-    saveConfig();
+    await _saveGranularOrFallback(
+        `/api/providers/${encodeURIComponent(providerId)}`,
+        'PATCH',
+        proxyPatch
+    );
     renderActiveTab();
 };
 
@@ -3723,11 +4004,12 @@ window.allocateProviderProxyHubLanes = async (providerId = activeProviderId) => 
     await setAndSaveProviderProxy('proxyhub://auto', providerId);
 };
 
-window.saveConnection = () => {
+window.saveConnection = async () => {
     const name = document.getElementById('conn-name').value.trim();
     const key = document.getElementById('conn-key').value.trim();
 
-    const pConfig = globalConfig.providers[activeProviderId];
+    const providerId = activeProviderId;
+    const pConfig = globalConfig.providers[providerId];
     const isCustom = pConfig.type === 'custom';
     const inheritedProxy = _resolveProviderProxyValue(pConfig);
 
@@ -3743,7 +4025,7 @@ window.saveConnection = () => {
         if (normalized.error) return;
         url = normalized.value;
         if (!url) {
-            url = resolveBaseUrl(activeProviderId, editingConnIdx >= 0 ? editingConnIdx : (pConfig.connections || []).length, editingConnIdx);
+            url = resolveBaseUrl(providerId, editingConnIdx >= 0 ? editingConnIdx : (pConfig.connections || []).length, editingConnIdx);
             if (!url) {
                 alert('Base URL is required for custom providers. Add one to the first connection or set a provider base URL.');
                 return;
@@ -3759,13 +4041,32 @@ window.saveConnection = () => {
         }
     }
 
-    if (editingConnIdx >= 0) {
-        pConfig.connections[editingConnIdx].name = name;
-        if (isCustom) pConfig.connections[editingConnIdx].base_url = url;
-        pConfig.connections[editingConnIdx].api_key = key;
-        if (inheritedProxy && !pConfig.connections[editingConnIdx].proxy_url) {
-            pConfig.connections[editingConnIdx].proxy_url = inheritedProxy;
+    const editIdx = editingConnIdx;
+    let savePromise;
+    if (editIdx >= 0) {
+        const target = pConfig.connections[editIdx];
+        const cref = _connRef(target, editIdx);
+        target.name = name;
+        if (isCustom) target.base_url = url;
+        target.api_key = key;
+        const patch = { name, api_key: key };
+        if (isCustom) patch.base_url = url;
+        if (inheritedProxy && !target.proxy_url) {
+            target.proxy_url = inheritedProxy;
+            patch.proxy_url = inheritedProxy;
         }
+        savePromise = _saveGranularOrFallback(
+            `/api/providers/${encodeURIComponent(providerId)}/connections/${encodeURIComponent(cref)}`,
+            'PATCH',
+            patch,
+            {
+                onSuccess: (data) => {
+                    if (data && data.connection && pConfig.connections[editIdx]) {
+                        Object.assign(pConfig.connections[editIdx], data.connection);
+                    }
+                }
+            }
+        );
     } else {
         const conn = { name, api_key: key, enabled: true };
         if (isCustom) conn.base_url = url;
@@ -3780,12 +4081,25 @@ window.saveConnection = () => {
                 m.connection_indexes.sort((a, b) => a - b);
             }
         });
+        savePromise = _saveGranularOrFallback(
+            `/api/providers/${encodeURIComponent(providerId)}/connections`,
+            'POST',
+            conn,
+            {
+                onSuccess: (data) => {
+                    if (data && data.connection && pConfig.connections[newIdx]) {
+                        Object.assign(pConfig.connections[newIdx], data.connection);
+                    }
+                }
+            }
+        );
     }
-    saveConfig();
     closeConnModal();
     renderActiveTab();
+    await savePromise;
+    renderActiveTab();
     if (inheritedProxy && inheritedProxy.toLowerCase().startsWith('proxyhub://')) {
-        _refreshProviderProxyHubBadges(activeProviderId);
+        _refreshProviderProxyHubBadges(providerId);
     }
 };
 
@@ -3920,7 +4234,10 @@ window.saveProviderModal = () => {
     if (format.endsWith('-image')) type = 'image_custom';
     else if (format.endsWith('-video')) type = 'video_custom';
 
-    if (oldId && oldId !== id) {
+    const isRename = Boolean(oldId && oldId !== id);
+    const isCreate = !oldId;
+
+    if (isRename) {
         globalConfig.providers[id] = globalConfig.providers[oldId];
         delete globalConfig.providers[oldId];
         // Flag the old provider ID as intentionally deleted so the backend
@@ -3975,20 +4292,31 @@ window.saveProviderModal = () => {
         delete globalConfig.providers[id].header_custom;
     }
 
+    let appendedConn = null;
+    let appendedConnIdx = -1;
+    let updatedFirstConnUrl = false;
+    let firstConnRef = null;
+
     if (url || key) {
         if (!globalConfig.providers[id].connections) globalConfig.providers[id].connections = [];
         const existingConns = globalConfig.providers[id].connections;
         const firstConn = existingConns[0] || { name: 'Primary Connection', enabled: true };
         // Editing an existing provider never overwrites conn[0] — a changed key appends a new connection (parity with + Add API Key). Fix for silent key loss 2026-08-25.
         if (existingConns.length === 0) {
-            // New provider: keep current behavior (create Primary Connection with url+key).
+            // New provider or existing provider with 0 connections: create Primary Connection with url+key.
             firstConn.base_url = url;
             firstConn.api_key = key;
             if (firstConn.enabled === undefined) firstConn.enabled = true;
             globalConfig.providers[id].connections[0] = firstConn;
+            appendedConn = firstConn;
+            appendedConnIdx = 0;
         } else {
             // Existing provider: never clobber conn[0].api_key.
-            if (url) firstConn.base_url = url; // never write '' over an existing base_url
+            if (url && url !== firstConn.base_url) {
+                firstConn.base_url = url; // never write '' over an existing base_url
+                updatedFirstConnUrl = true;
+                firstConnRef = _connRef(firstConn, 0);
+            }
             if (key && key !== firstConn.api_key) {
                 // Different key => APPEND a new connection (same semantics as + Add API Key).
                 const newConn = {
@@ -4008,6 +4336,8 @@ window.saveProviderModal = () => {
                         m.connection_indexes.sort((a, b) => a - b);
                     }
                 });
+                appendedConn = newConn;
+                appendedConnIdx = newIdx;
             } else {
                 // Blank key or same key => leave conn[0].api_key untouched.
                 globalConfig.providers[id].connections[0] = firstConn;
@@ -4015,10 +4345,16 @@ window.saveProviderModal = () => {
         }
     }
 
+    const isUnifiedProxy = Boolean(
+        providerProxyUrl && (
+            providerProxyUrl.toLowerCase().startsWith('proxyhub://') ||
+            providerProxyUrl.toLowerCase().startsWith('proxy-hub://') ||
+            providerProxyUrl.toLowerCase().startsWith('hub://')
+        )
+    );
     if (providerProxyUrl) {
-        const isUnified = providerProxyUrl.toLowerCase().startsWith('proxyhub://') || providerProxyUrl.toLowerCase().startsWith('proxy-hub://') || providerProxyUrl.toLowerCase().startsWith('hub://');
         globalConfig.providers[id].proxy_url = providerProxyUrl;
-        globalConfig.providers[id].auto_proxy_hub = isUnified;
+        globalConfig.providers[id].auto_proxy_hub = isUnifiedProxy;
         (globalConfig.providers[id].connections || []).forEach(c => {
             if (!c || typeof c !== 'object') return;
             if (c.proxy_url !== providerProxyUrl) {
@@ -4038,10 +4374,97 @@ window.saveProviderModal = () => {
 
     closeProviderModal();
     showProviderDetail(id);
-    saveConfig();
-    if (providerProxyUrl && providerProxyUrl.toLowerCase().startsWith('proxyhub://')) {
-        _refreshProviderProxyHubBadges(id);
-    }
+
+    (async () => {
+        if (isRename) {
+            // Rename touches aliases/combos/agent + oldId deletion -> full saveConfig()
+            await saveConfig();
+        } else if (isCreate) {
+            await _saveGranularOrFallback(
+                '/api/providers',
+                'POST',
+                { id, provider: globalConfig.providers[id] },
+                {
+                    onSuccess: (data) => {
+                        if (data && data.provider) {
+                            globalConfig.providers[id] = data.provider;
+                        }
+                    }
+                }
+            );
+            renderActiveTab();
+        } else {
+            // Edit existing provider without rename -> scoped PATCH + optional conn update
+            const provPatch = {
+                name,
+                format,
+                type,
+                header_profile: headerProfile,
+                header_custom: headerProfile === 'custom' ? globalConfig.providers[id].header_custom : null,
+                proxy_url: providerProxyUrl || null,
+                auto_proxy_hub: providerProxyUrl ? isUnifiedProxy : null,
+                _propagate_proxy: true,
+            };
+            const res = await _granularRequest(
+                `/api/providers/${encodeURIComponent(id)}`,
+                'PATCH',
+                provPatch,
+                {
+                    fallbackToFull: true,
+                    onFallback: async (fb) => {
+                        if (fb.status === 404 && globalConfig.providers[id]) {
+                            // Unsaved client-synthesized KNOWN_PROVIDERS entry -> create via granular POST
+                            const cr = await _performGranularFetchInPlace(
+                                '/api/providers',
+                                'POST',
+                                { id, provider: globalConfig.providers[id] },
+                                { fallbackToFull: true }
+                            );
+                            if (cr.ok) {
+                                if (cr.data && cr.data.provider) {
+                                    globalConfig.providers[id] = cr.data.provider;
+                                }
+                                return { ok: true, status: 201, createdViaFallback: true, data: cr.data };
+                            }
+                            if (!cr.fallback) return cr;
+                        }
+                        const fbOk = await _performFullSaveInPlace();
+                        return { ok: fbOk, status: 200, usedFallback: true, data: {} };
+                    }
+                }
+            );
+            if (res.ok && !res.usedFallback && !res.createdViaFallback) {
+                if (updatedFirstConnUrl && firstConnRef !== null) {
+                    await _saveGranularOrFallback(
+                        `/api/providers/${encodeURIComponent(id)}/connections/${encodeURIComponent(firstConnRef)}`,
+                        'PATCH',
+                        { base_url: url }
+                    );
+                }
+                if (appendedConn) {
+                    await _saveGranularOrFallback(
+                        `/api/providers/${encodeURIComponent(id)}/connections`,
+                        'POST',
+                        appendedConn,
+                        {
+                            onSuccess: (data) => {
+                                if (data && data.connection && globalConfig.providers[id]?.connections?.[appendedConnIdx]) {
+                                    Object.assign(globalConfig.providers[id].connections[appendedConnIdx], data.connection);
+                                }
+                            }
+                        }
+                    );
+                }
+            }
+            if (res.ok) {
+                renderActiveTab();
+            }
+        }
+
+        if (isUnifiedProxy) {
+            _refreshProviderProxyHubBadges(id);
+        }
+    })();
 };
 
 function renderEndpointTab() {

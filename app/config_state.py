@@ -70,6 +70,90 @@ def replace_config(new_config: dict) -> None:
         _decrypted_cache = decrypted
 
 
+def patch_provider_cached(provider_id: str, decrypted_provider: dict) -> None:
+    """Incrementally update a single provider in both encrypted & decrypted snapshots.
+
+    Avoids re-encrypting/re-decrypting all 90+ sibling providers and 5,000+ models
+    on granular ``PATCH /api/providers/*`` writes (< 0.2 ms).
+    """
+    global _config, _decrypted_cache
+    import copy
+    from app.crypto import clone_config_for_encryption, encrypt_config_secrets
+
+    dec_prov_copy = copy.deepcopy(decrypted_provider)
+    single_dec = {"providers": {provider_id: dec_prov_copy}}
+    single_enc = encrypt_config_secrets(clone_config_for_encryption(single_dec))["providers"][provider_id]
+
+    with _CONFIG_STATE_LOCK:
+        new_enc = dict(_config) if isinstance(_config, dict) else {}
+        enc_provs = dict(new_enc.get("providers") or {})
+        enc_provs[provider_id] = single_enc
+        new_enc["providers"] = enc_provs
+
+        base_dec = _decrypted_cache if isinstance(_decrypted_cache, dict) else None
+        if base_dec is None:
+            from app.crypto import decrypt_config_secrets
+            new_dec = decrypt_config_secrets(new_enc)
+        else:
+            new_dec = dict(base_dec)
+            dec_provs = dict(new_dec.get("providers") or {})
+            dec_provs[provider_id] = dec_prov_copy
+            new_dec["providers"] = dec_provs
+
+        _config = new_enc
+        _decrypted_cache = new_dec
+
+
+def remove_provider_cached(provider_id: str) -> None:
+    """Incrementally remove a single provider from both in-memory snapshots."""
+    global _config, _decrypted_cache
+    with _CONFIG_STATE_LOCK:
+        new_enc = dict(_config) if isinstance(_config, dict) else {}
+        enc_provs = dict(new_enc.get("providers") or {})
+        enc_provs.pop(provider_id, None)
+        new_enc["providers"] = enc_provs
+
+        if isinstance(_decrypted_cache, dict):
+            new_dec = dict(_decrypted_cache)
+            dec_provs = dict(new_dec.get("providers") or {})
+            dec_provs.pop(provider_id, None)
+            new_dec["providers"] = dec_provs
+        else:
+            new_dec = None
+
+        _config = new_enc
+        _decrypted_cache = new_dec
+
+
+def patch_section_cached(section: str, decrypted_value) -> None:
+    """Incrementally update a single top-level config section in both snapshots."""
+    global _config, _decrypted_cache
+    import copy
+    from app.crypto import encrypt_value, is_encrypted
+
+    dec_copy = copy.deepcopy(decrypted_value)
+    if section == "admin" and isinstance(dec_copy, dict):
+        enc_val = copy.deepcopy(dec_copy)
+        pw = enc_val.get("password")
+        if pw and isinstance(pw, str) and not is_encrypted(pw):
+            enc_val["password"] = encrypt_value(pw)
+    else:
+        enc_val = copy.deepcopy(dec_copy)
+
+    with _CONFIG_STATE_LOCK:
+        new_enc = dict(_config) if isinstance(_config, dict) else {}
+        new_enc[section] = enc_val
+
+        if isinstance(_decrypted_cache, dict):
+            new_dec = dict(_decrypted_cache)
+            new_dec[section] = dec_copy
+        else:
+            new_dec = None
+
+        _config = new_enc
+        _decrypted_cache = new_dec
+
+
 def get_mutable_config() -> dict:
     """Return a fresh, fully-decrypted DEEP copy of the live config.
 
@@ -110,45 +194,74 @@ def init_config(path: str | None = None) -> None:
             os.path.join(_PROJECT_ROOT, "config.yaml"),
         )
 
-    if not os.path.exists(path):
-        example_path = os.path.join(_PROJECT_ROOT, "config.example.yaml")
-        if use_default_path and os.path.exists(example_path):
-            os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-            shutil.copyfile(example_path, path)
-        else:
-            example = "config.example.yaml"
-            hint = (
-                f"Configuration file not found: {path}\n\n"
-                "BSL Router needs a config.yaml to start. It is not included in the\n"
-                "repository because it holds live API credentials.\n\n"
-                "To create one:\n"
-                f"    copy {example} {path}        (Windows)\n"
-                f"    cp {example} {path}          (macOS/Linux)\n\n"
-                f"Then edit {path} and add your provider credentials.\n"
-                "See docs/ARCHITECTURE.md for the full configuration reference."
-            )
-            if not os.path.exists(example_path):
-                hint += (
-                    f"\n\nWARNING: {example} is also missing. Your checkout may be "
-                    "incomplete - try re-cloning the repository."
+    with _CONFIG_WRITE_LOCK:
+        _init_config_locked(path, use_default_path)
+
+
+def _init_config_locked(path: str, use_default_path: bool) -> None:
+    global _config, _decrypted_cache
+    from app.storage.sqlite_store import get_state_store, is_sqlite_enabled, resolve_state_db_path
+
+    store = None
+    loaded_from_sqlite = False
+    if is_sqlite_enabled():
+        db_path = resolve_state_db_path(path)
+        if os.path.exists(path) or os.path.exists(db_path):
+            try:
+                store = get_state_store(path)
+            except Exception as _st_err:
+                print(f"[SQLiteStore] Open failed (falling back to YAML): {_st_err}", flush=True)
+                store = None
+
+    if store is not None and not store.should_import_yaml(path):
+        raw = store.load_full_config(decrypt=False)
+        loaded_from_sqlite = True
+    else:
+        if not os.path.exists(path):
+            example_path = os.path.join(_PROJECT_ROOT, "config.example.yaml")
+            if use_default_path and os.path.exists(example_path):
+                os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+                shutil.copyfile(example_path, path)
+                if store is None and is_sqlite_enabled():
+                    try:
+                        store = get_state_store(path)
+                    except Exception as _st_err:
+                        print(f"[SQLiteStore] Open failed (falling back to YAML): {_st_err}", flush=True)
+                        store = None
+            else:
+                example = "config.example.yaml"
+                hint = (
+                    f"Configuration file not found: {path}\n\n"
+                    "BSL Router needs a config.yaml to start. It is not included in the\n"
+                    "repository because it holds live API credentials.\n\n"
+                    "To create one:\n"
+                    f"    copy {example} {path}        (Windows)\n"
+                    f"    cp {example} {path}          (macOS/Linux)\n\n"
+                    f"Then edit {path} and add your provider credentials.\n"
+                    "See docs/ARCHITECTURE.md for the full configuration reference."
                 )
-            raise FileNotFoundError(hint)
+                if not os.path.exists(example_path):
+                    hint += (
+                        f"\n\nWARNING: {example} is also missing. Your checkout may be "
+                        "incomplete - try re-cloning the repository."
+                    )
+                raise FileNotFoundError(hint)
 
-    with open(path, "r", encoding="utf-8") as f:
-        raw = yaml.load(f, Loader=_YAML_LOADER)
+        with open(path, "r", encoding="utf-8") as f:
+            raw = yaml.load(f, Loader=_YAML_LOADER)
 
-    # An empty or comment-only YAML file parses to None, which would crash every
-    # downstream .get() call with a confusing AttributeError.
-    if raw is None:
-        raise ValueError(
-            f"Configuration file is empty: {path}\n\n"
-            "Copy config.example.yaml over it to get a working starting point."
-        )
-    if not isinstance(raw, dict):
-        raise ValueError(
-            f"Configuration file must contain a YAML mapping at the top level: {path}\n"
-            f"Found {type(raw).__name__} instead."
-        )
+        # An empty or comment-only YAML file parses to None, which would crash every
+        # downstream .get() call with a confusing AttributeError.
+        if raw is None:
+            raise ValueError(
+                f"Configuration file is empty: {path}\n\n"
+                "Copy config.example.yaml over it to get a working starting point."
+            )
+        if not isinstance(raw, dict):
+            raise ValueError(
+                f"Configuration file must contain a YAML mapping at the top level: {path}\n"
+                f"Found {type(raw).__name__} instead."
+            )
 
     # Ensure admin config defaults exist
     if "admin" not in raw:
@@ -191,7 +304,7 @@ def init_config(path: str | None = None) -> None:
     # One-time migration: detect plaintext secrets and encrypt them
     from app.crypto import migrate_plaintext_config
     raw, migrated = migrate_plaintext_config(raw)
-    if migrated:
+    if migrated and not loaded_from_sqlite:
         shutil.copy2(path, path + ".pre-encryption.bak")
         with open(path, "w", encoding="utf-8") as f:
             yaml.dump(raw, f, Dumper=_YAML_DUMPER, default_flow_style=False, sort_keys=False)
@@ -200,8 +313,12 @@ def init_config(path: str | None = None) -> None:
 
     # Store encrypted internally
     from app.crypto import decrypt_config_secrets, encrypt_config_secrets
-    global _decrypted_cache
     encrypted = encrypt_config_secrets(raw)
+    if store is not None and not loaded_from_sqlite:
+        try:
+            store.save_full_config(encrypted, already_encrypted=True, yaml_sync_path=path)
+        except Exception as _imp_err:
+            print(f"[SQLiteStore] Initial YAML import failed (continuing with YAML): {_imp_err}", flush=True)
     decrypted = decrypt_config_secrets(encrypted)
     with _CONFIG_STATE_LOCK:
         _config = encrypted

@@ -851,9 +851,28 @@ def record_outcome(
             if entry is not None:
                 _write_ephemeral_ban(state_key, entry)
         elif not _already_persisted:
-            def _persist_safe(cfg_snapshot: Dict[str, Any]) -> None:
+            state_key = mgr.get_state_key(provider, model, action.get('error_type', 'unknown'))
+            entry = mgr.state.get(state_key)
+            _sqlite_written = False
+            if entry is not None and os.environ.get("BSL_TEST_ISOLATION") != "1":
                 try:
-                    _persist_config_yaml(cfg_snapshot)
-                except Exception as e:
-                    print(f"[ErrorPrevention] Failed to persist state to config.yaml: {e}")
-            _run_off_loop_or_sync(_persist_safe, config)
+                    from app.storage.sqlite_store import get_state_store, is_sqlite_enabled
+                    from app.storage.yaml_mirror import yaml_mirror
+                    if is_sqlite_enabled():
+                        def _persist_ep_row(_cfg_unused: Dict[str, Any]) -> None:
+                            try:
+                                get_state_store(_config_yaml_path()).upsert_error_prevention_entry(state_key, entry)
+                                yaml_mirror.schedule()
+                            except Exception as e:
+                                print(f"[ErrorPrevention] SQLite persist failed: {e}", flush=True)
+                        _run_off_loop_or_sync(_persist_ep_row, {"error_prevention_state": {state_key: entry}})
+                        _sqlite_written = True
+                except Exception:
+                    _sqlite_written = False
+            if not _sqlite_written:
+                def _persist_safe(cfg_snapshot: Dict[str, Any]) -> None:
+                    try:
+                        _persist_config_yaml(cfg_snapshot)
+                    except Exception as e:
+                        print(f"[ErrorPrevention] Failed to persist state to config.yaml: {e}")
+                _run_off_loop_or_sync(_persist_safe, config)

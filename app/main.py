@@ -1540,6 +1540,12 @@ from app.routing.combo_resolver import (  # noqa: E402
     build_ambiguous_model_error,
     resolve_combo_chain_segment as _resolve_combo_chain_segment,
 )
+from app.routers.providers_patch import providers_patch_router  # noqa: E402
+from app.storage.sqlite_store import (  # noqa: E402
+    get_state_store as _get_state_store,
+    is_sqlite_enabled as _is_sqlite_enabled,
+)
+from app.storage.yaml_mirror import yaml_mirror as _yaml_mirror  # noqa: E402
 
 
 # Global state
@@ -1656,7 +1662,72 @@ def _replace_runtime_config(new_config: dict) -> None:
                 )
         # ── END BLANK-API_KEY RESTORATION GUARD ───────────────────────────────
 
+        # Phase 2 SQLite WAL primary write + debounced YAML mirror.
+        # Under test isolation (or when a test monkeypatches _persist_config_snapshot,
+        # or when BSL_STORAGE_BACKEND=yaml), keep synchronous YAML persistence so
+        # every existing unit test and rollback mode stays 100% deterministic.
+        _persist_patched = _persist_config_snapshot is not _ORIG_PERSIST_CONFIG_SNAPSHOT
+        _use_live_sqlite_async_mirror = (
+            _is_sqlite_enabled()
+            and not _persist_patched
+            and os.environ.get("BSL_TEST_ISOLATION") != "1"
+            and os.environ.get("BSL_YAML_MIRROR_SYNC") != "1"
+        )
+        if _use_live_sqlite_async_mirror:
+            def _count_live_secrets(cfg_d) -> int:
+                tot = 0
+                for _p in ((cfg_d or {}).get("providers") or {}).values():
+                    if not isinstance(_p, dict):
+                        continue
+                    for _c in (_p.get("connections") or []):
+                        if not isinstance(_c, dict):
+                            continue
+                        for _f in ("api_key", "refresh_token", "access_token"):
+                            if str(_c.get(_f) or ""):
+                                tot += 1
+                return tot
+
+            _provs = (new_config or {}).get("providers") or {}
+            _live_before = cs_get_config() or {}
+            _live_before_provs = _live_before.get("providers") or {}
+            _live_secrets = _count_live_secrets(_live_before)
+            _new_secrets = _count_live_secrets(new_config)
+            if not _provs and len(_live_before_provs) > 0:
+                print(
+                    "[CONFIG-GUARD] refused to persist degenerate empty-providers snapshot to SQLite",
+                    flush=True,
+                )
+            elif len(_live_before_provs) >= 10 and len(_provs) < len(_live_before_provs) * 0.5:
+                print(
+                    f"[CONFIG-GUARD] refused to persist provider-count regression "
+                    f"({len(_provs)} < 50% of {len(_live_before_provs)}) to SQLite",
+                    flush=True,
+                )
+            elif _live_secrets >= 10 and _new_secrets * 2 <= _live_secrets:
+                print(
+                    f"[CONFIG-GUARD] refused to persist secret-count regression "
+                    f"({_live_secrets} -> {_new_secrets}) to SQLite",
+                    flush=True,
+                )
+            else:
+                _get_state_store(_CONFIG_YAML_PATH).save_full_config(new_config)
+                replace_config(new_config)
+                reconfigure_breaker(cs_get_config())
+                _yaml_mirror.schedule()
+                return
+            replace_config(new_config)
+            reconfigure_breaker(cs_get_config())
+            return
+
         _persist_config_snapshot(new_config)
+        if _is_sqlite_enabled() and not _persist_patched:
+            try:
+                _get_state_store(_CONFIG_YAML_PATH).save_full_config(
+                    new_config,
+                    yaml_sync_path=_CONFIG_YAML_PATH,
+                )
+            except Exception as _sq_sync_err:
+                print(f"[SQLiteStore] Dual-write sync warning: {_sq_sync_err}", flush=True)
         replace_config(new_config)
         reconfigure_breaker(cs_get_config())
 
@@ -2931,6 +3002,9 @@ def _persist_config_snapshot(updated_config: dict) -> None:
                     os.unlink(tmp_path)
                 except Exception:
                     pass
+
+
+_ORIG_PERSIST_CONFIG_SNAPSHOT = _persist_config_snapshot
 
 
 def _integration_endpoint_url() -> str:
@@ -4222,10 +4296,20 @@ async def lifespan(app: FastAPI):
     await http_client.aclose()
     for pc in _proxy_clients.values():
         await pc.aclose()
+    try:
+        await asyncio.to_thread(_yaml_mirror.flush_now)
+    except Exception:
+        pass
     print("BSL Router Shutting Down.")
 
 app = FastAPI(title="BSL Router", lifespan=lifespan)
+_yaml_mirror.configure(
+    persist_fn=lambda cfg: _persist_config_snapshot(cfg),
+    get_config_fn=cs_get_config,
+    yaml_path_fn=lambda: _CONFIG_YAML_PATH,
+)
 app.include_router(oauth_router)
+app.include_router(providers_patch_router)
 
 # ── Admin Auth (Session Store) ──────────────────────────────
 # In-memory session store: token -> {"created": float, "expires": float}

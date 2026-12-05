@@ -33,10 +33,16 @@ config.yaml
 # backup names appeared (e.g. config.yaml.pre-consult-cleanup.*.bak).
 config.yaml.*
 config.*.yaml
+.config.*.tmp
 # ...but the shipped template MUST stay tracked. Without this negation,
 # config.*.yaml above silently swallows it and new clones lose their starting
 # point. Negation must come after the pattern it overrides.
 !config.example.yaml
+# SQLite WAL runtime state store (Phase 2) — holds encrypted live credentials.
+bsl_state.db
+bsl_state.db-wal
+bsl_state.db-shm
+bsl_state.db.*
 # Encryption key files ??? machine-bound, must never be committed.
 .bsl_key
 .bsl_key.dpapi
