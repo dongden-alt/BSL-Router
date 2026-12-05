@@ -39,7 +39,8 @@ FAIL-OPEN
 from __future__ import annotations
 
 import json
-from typing import Any, Dict, Tuple
+import re
+from typing import Any, Dict, List, Tuple
 
 __all__ = ["dedup_viewfile_pairs"]
 
@@ -47,12 +48,54 @@ __all__ = ["dedup_viewfile_pairs"]
 # case-insensitively against the functionCall `name`.
 _VIEW_FILE_TOOL = "view_file"
 
+# Mutating file tools that invalidate any prior cached view_file of the same path
+# so subsequent post-edit verification reads are NEVER stripped (RC-2 fix).
+_MUTATING_FILE_TOOLS = frozenset({
+    "edit_file",
+    "write_file",
+    "write_to_file",
+    "replace_file_content",
+    "multi_replace_file_content",
+    "notebookedit",
+    "notebook_edit",
+    "apply_patch",
+    "patch_file",
+    "create_file",
+    "delete_file",
+})
+
+_SHELL_EXEC_TOOLS = frozenset({
+    "run_command",
+    "bash",
+    "run_shell_command",
+    "execute_command",
+})
+
+_READONLY_SHELL_CMD_RE = re.compile(
+    r"^(?:[\w:\\/.-]*[\\/])?(?:rg|grep|egrep|fgrep|findstr|select-string|sls|get-childitem|gci|get-content|gc|ls|dir|cat|head|tail|wc|pwd|which|where|stat|file|find|fd)(?:\.exe)?\b"
+    r"|^(?:[\w:\\/.-]*[\\/])?git(?:\.exe)?\s+(?:-C\s+\S+\s+)*(?:status|diff|log|show|branch\s+(?:-a|-v|--list|$)|rev-parse|blame|ls-files|grep)\b",
+    re.IGNORECASE,
+)
+_SHELL_MUTATE_META_RE = re.compile(r"[><;`&\r\n]|\$\(|\|\||&&")
+
 # Argument keys on the view_file functionCall. The Antigravity IDE tool carries
 # the target path under `AbsolutePath`. Optional line-range bounds are carried
 # under `StartLine` / `EndLine` (whole-file reads omit both).
 _PATH_ARG = "AbsolutePath"
 _START_LINE_ARG = "StartLine"
 _END_LINE_ARG = "EndLine"
+
+_MUTATING_PATH_ARGS = (
+    "TargetFile",
+    "AbsolutePath",
+    "Path",
+    "file_path",
+    "path",
+    "notebook_path",
+    "target_file",
+    "filename",
+)
+_PATCH_FILE_RE = re.compile(r"^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s*(.+?)\s*$", re.MULTILINE)
 
 
 def _zero_stats() -> Dict[str, Any]:
@@ -62,6 +105,76 @@ def _zero_stats() -> Dict[str, Any]:
 def _is_view_file_call(name: str) -> bool:
     """Case-insensitive exact match on the resolved tool name."""
     return isinstance(name, str) and name.strip().lower() == _VIEW_FILE_TOOL
+
+
+def _is_mutating_file_call(name: str) -> bool:
+    """Case-insensitive match for file-mutating tools that invalidate cached reads."""
+    return isinstance(name, str) and name.strip().lower() in _MUTATING_FILE_TOOLS
+
+
+def _is_shell_exec_call(name: str) -> bool:
+    """Case-insensitive match for shell execution tools."""
+    return isinstance(name, str) and name.strip().lower() in _SHELL_EXEC_TOOLS
+
+
+def _is_provably_readonly_shell_call(fc: Dict[str, Any]) -> bool:
+    """Return True iff the shell functionCall is a single provably read-only command."""
+    args = fc.get("args")
+    if args is None:
+        args = fc.get("arguments")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except (ValueError, TypeError):
+            args = {"command": args}
+    if not isinstance(args, dict):
+        return False
+    cmd = ""
+    for key in ("CommandLine", "command", "cmd"):
+        val = args.get(key)
+        if isinstance(val, str) and val.strip():
+            cmd = val.strip()
+            break
+    if not cmd or _SHELL_MUTATE_META_RE.search(cmd):
+        return False
+    return bool(_READONLY_SHELL_CMD_RE.match(cmd))
+
+
+def _canonical_cmp_path(norm_path: str) -> str:
+    """Normalize slash direction for Windows/POSIX path equality during invalidation."""
+    if not norm_path:
+        return ""
+    return re.sub(r"/+", "/", norm_path.replace("\\", "/")).strip().lower()
+
+
+def _extract_mutated_paths(fc: Dict[str, Any]) -> List[str]:
+    """Extract all file paths targeted by a mutating tool functionCall."""
+    args = fc.get("args")
+    if args is None:
+        args = fc.get("arguments")
+    if isinstance(args, str):
+        try:
+            args = json.loads(args)
+        except (ValueError, TypeError):
+            args = {"patch": args}
+    if not isinstance(args, dict):
+        return []
+
+    found: List[str] = []
+    for key in _MUTATING_PATH_ARGS:
+        val = args.get(key)
+        if isinstance(val, str) and val.strip():
+            norm = _normalize_path(val)
+            if norm:
+                found.append(norm)
+    for patch_key in ("patch", "input", "diff"):
+        pval = args.get(patch_key)
+        if isinstance(pval, str) and "*** " in pval:
+            for m in _PATCH_FILE_RE.finditer(pval):
+                norm = _normalize_path(m.group(1))
+                if norm:
+                    found.append(norm)
+    return found
 
 
 def _normalize_path(raw: Any) -> str:
@@ -219,11 +332,11 @@ def dedup_viewfile_pairs(
         seen: set = set()
         paths_seen = 0
 
-        # pending_removal is a FIFO of tool names whose functionCall was marked
-        # for removal and whose matching functionResponse is still outstanding.
-        # Mirrors the FIFO discipline of gemini.py _pending_calls (L416-513):
-        # a functionResponse pairs to the OLDEST pending call of the same name.
-        pending_removal: list = []
+        # pending_view_calls mirrors gemini.py's exact FIFO pairing for EVERY
+        # view_file functionCall (True = kept, False = dropped). Tracking BOTH
+        # kept and dropped calls prevents a dropped 2nd call in a parallel batch
+        # [kept_a, dropped_b] from stealing the response of kept_a!
+        pending_view_calls: List[bool] = []
 
         duplicates_removed = 0
         bytes_saved_est = 0
@@ -248,22 +361,47 @@ def dedup_viewfile_pairs(
                 if "functionCall" in part:
                     fc = part.get("functionCall") or {}
                     name = fc.get("name") if isinstance(fc, dict) else None
+                    if isinstance(fc, dict) and _is_mutating_file_call(name):
+                        # RC-2: File mutation invalidates all prior seen (path, range)
+                        # keys for the mutated file (or all keys fail-safe if path
+                        # extraction fails) so post-edit reads are preserved.
+                        mutated_cmp = {
+                            _canonical_cmp_path(mp)
+                            for mp in _extract_mutated_paths(fc)
+                            if mp
+                        }
+                        if mutated_cmp:
+                            seen = {
+                                entry
+                                for entry in seen
+                                if _canonical_cmp_path(entry[0]) not in mutated_cmp
+                            }
+                        else:
+                            seen.clear()
+                        new_parts.append(part)
+                        continue
+                    if isinstance(fc, dict) and _is_shell_exec_call(name):
+                        # Non-read-only shell commands (scripts, git checkout/apply, redirects)
+                        # can mutate workspace files; invalidate cached reads conservatively.
+                        if not _is_provably_readonly_shell_call(fc):
+                            seen.clear()
+                        new_parts.append(part)
+                        continue
                     if isinstance(fc, dict) and _is_view_file_call(name):
                         path = _extract_path(fc)
                         rkey = _range_key(fc)
                         dedup_key = (path, rkey) if path else None
                         if dedup_key is not None and dedup_key in seen:
                             # Duplicate read of a path already in-window.
-                            # Mark BOTH halves for removal. The functionCall is
-                            # dropped now; push its name onto the pending-removal
-                            # FIFO so the next matching functionResponse is
-                            # removed too (atomic per pair).
-                            pending_removal.append((name.strip().lower(),))
+                            # Enqueue False on the view_file FIFO so ONLY its
+                            # positional matching functionResponse is dropped.
+                            pending_view_calls.append(False)
                             duplicates_removed += 1
                             bytes_saved_est += _est_bytes(part)
                             # Do NOT append this part -> dropped.
                             continue
                         # First occurrence (or unkeyable): KEEP and record.
+                        pending_view_calls.append(True)
                         if dedup_key is not None:
                             seen.add(dedup_key)
                             paths_seen += 1
@@ -274,20 +412,14 @@ def dedup_viewfile_pairs(
                 if "functionResponse" in part:
                     fr = part.get("functionResponse") or {}
                     rname = _response_name(fr).lower()
-                    # Pair to the OLDEST pending-removal call of the same name,
-                    # exactly as gemini.py pairs functionResponse to functionCall.
-                    matched_idx = None
-                    for qi, entry in enumerate(pending_removal):
-                        if entry[0] == rname:
-                            matched_idx = qi
-                            break
-                    if matched_idx is not None and _is_view_file_call(rname):
-                        pending_removal.pop(matched_idx)
-                        bytes_saved_est += _est_bytes(part)
-                        # Do NOT append -> dropped (paired removal complete).
-                        continue
-                    # No pending removal matched: this response pairs with a KEPT
-                    # call (or is an orphan). Keep it — never orphan a response.
+                    if _is_view_file_call(rname) and pending_view_calls:
+                        keep_response = pending_view_calls.pop(0)
+                        if not keep_response:
+                            bytes_saved_est += _est_bytes(part)
+                            # Do NOT append -> dropped (paired removal complete).
+                            continue
+                    # No pending call matched (orphan) or matched a KEPT call:
+                    # keep verbatim.
                     new_parts.append(part)
                     continue
 

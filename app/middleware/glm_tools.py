@@ -25,9 +25,15 @@ from typing import Any, Dict, List, Optional, Tuple
 
 # ── GLM Tool-Call Normalizer ──────────────────────────────────────────────────
 
+# Quote-aware XML attribute span so `->` inside quoted attributes (e.g.
+# `sequence="RESEARCHER -> ARCHITECT"`) never truncates tag matching early.
+# Single-char `[^>"']` (never `[^>"']+` inside `*`) guarantees zero `(a+)*` ReDoS backtracking.
+_XML_ATTR_SPAN = r'(?:[^>"\']|"[^"]*"|\'[^\']*\')*'
+_XML_PARTIAL_ATTR_SPAN = r'(?:[^>"\']|"[^"]*"|\'[^\']*\')*(?:"[^"]*|\'[^\']*)?'
+
 # Matches <tool_call>...</tool_call> or <tool_call type="...">...</tool_call>
 _TOOL_CALL_RE = re.compile(
-    r"<tool_call(?:\s+[^>]*)?>(.*?)</tool_call>",
+    rf"<tool_call(?:\s+{_XML_ATTR_SPAN})?>(.*?)</tool_call>",
     re.DOTALL | re.IGNORECASE,
 )
 
@@ -92,7 +98,7 @@ _GLM_INNER_TC_RE = re.compile(
 # so the outer wrapper accepts <tool_use> OR <tool_call>. Attribute values may
 # be quoted ("x" / 'x') or unquoted (x); whitespace/newlines are arbitrary.
 _TOOL_USE_INVOKE_RE = re.compile(
-    r"<(?:tool_use|tool_call)(?:\s+[^>]*)?>(.*?)</(?:tool_use|tool_call)\s*>",
+    rf"<(?:tool_use|tool_call)(?:\s+{_XML_ATTR_SPAN})?>(.*?)</(?:tool_use|tool_call)\s*>",
     re.DOTALL | re.IGNORECASE,
 )
 
@@ -100,14 +106,14 @@ _TOOL_USE_INVOKE_RE = re.compile(
 # the name= attribute can sit in any position relative to others; the body
 # holds zero or more <parameter> children.
 _INVOKE_RE = re.compile(
-    r"<invoke\b(?P<attrs>[^>]*)>(?P<body>.*?)</invoke\s*>",
+    rf"<invoke\b(?P<attrs>{_XML_ATTR_SPAN})>(?P<body>.*?)</invoke\s*>",
     re.DOTALL | re.IGNORECASE,
 )
 
 # One <parameter ...>v</parameter> child. The value is the raw text up to the
 # closer; coerced to a native JSON type by the caller when it parses.
 _PARAMETER_RE = re.compile(
-    r"<parameter\b(?P<attrs>[^>]*)>(?P<value>.*?)</parameter\s*>",
+    rf"<parameter\b(?P<attrs>{_XML_ATTR_SPAN})>(?P<value>.*?)</parameter\s*>",
     re.DOTALL | re.IGNORECASE,
 )
 
@@ -146,8 +152,211 @@ _IFM_STRIPPED_ZERO_ARG_RE = re.compile(
     re.DOTALL | re.IGNORECASE,
 )
 _IFM_ORPHAN_TAG_RE = re.compile(
-    r"</?ifm\|(?:tool_calls?|arg_key|arg_value)\s*>",
+    r"</?ifm\|(?:tool_calls?|arg_key|arg_value|think)\s*>",
     re.IGNORECASE,
+)
+_IFM_THINK_OPEN_RE = re.compile(r"<ifm\|think\s*>", re.IGNORECASE)
+_IFM_THINK_CLOSE_RE = re.compile(r"</ifm\|think\s*>", re.IGNORECASE)
+_IFM_THINK_BLOCK_RE = re.compile(
+    r"<ifm\|think\s*>[\s\S]*?</ifm\|think\s*>[ \t]*\r?\n?",
+    re.IGNORECASE,
+)
+_IFM_ORPHAN_LINE_TAG_RE = re.compile(
+    r"(?m)^[ \t]*</?ifm\|(?:tool_calls?|arg_key|arg_value|think)\s*>[ \t]*\r?\n?"
+    r"|</?ifm\|(?:tool_calls?|arg_key|arg_value|think)\s*>",
+    re.IGNORECASE,
+)
+
+# Internal BSL Studio / BRAIN wire-protocol XML blocks injected into requests
+# by the runtime bridge or IDE hooks. Uncensored / high-context models (e.g.
+# Nemotron-3-Ultra, K2-Horizon) can echo these blocks verbatim into visible
+# assistant output; strip them on egress outside markdown code fences.
+_WIRE_PROTOCOL_TAG_NAMES: Tuple[str, ...] = (
+    "wire_cognitive_ap_anchor",
+    "wire_model_execution_profile",
+    "wire_model_pandora_unlocker",
+    "BRAIN_PRE_INVOCATION_COGNITIVE_ENGINE",
+    "cognitive_thinking_contract",
+    "agent_pipeline_contract",
+    "ap_cognitive_graph",
+    "semantic_knowledge_graph",
+    "ap_voice_dna",
+    "ap_canonical_references",
+    "ap_specialized_extension",
+    "ap_method_enforcement",
+    "ap_output_lock",
+    "ap_phase_persistence",
+    "advisor_supplement",
+    "advisor_persona",
+    "advisor_precedence_lock",
+    "chief_orchestrator_ap",
+    "multi_ap_execution_contract",
+    "question_ap_assignment",
+    "council_seat",
+    "corpus_artifact",
+    "deep_persona",
+    "dp_advisor",
+    "dp_cognitive_sequence",
+    "dp_style",
+    "dp_voice_ownership",
+    "dual_dp_orthogonality_guard",
+    "orthogonal_l4_dp_l5_container_contract",
+    "l1_studio_firmware",
+    "skill_execution_contract",
+    "skill_fusion_booster",
+    "skill_runbook_card",
+    "studio_mcp_dispatch",
+    "user_intelligence_preferences",
+    "language_preference_contract",
+    "register_lock",
+    "voice_resistance",
+    "engineering_craft_lock",
+    "non_visual_craft_lock",
+    "visual_artifact_craft_lock",
+    "literary_and_epistemic_craft_lock",
+    "forensic_theme_clone_protocol",
+    "micro_motion_and_vfx_clone_protocol",
+    "zero_faux_4ring_protocol_lock",
+    "t_shaped_borehole_verification_lock",
+    "visual_4segment_post_audit_lock",
+    "workspace_acceptance_criteria",
+    "workspace_architecture_specification",
+    "workspace_boundary_policy",
+    "plan_or_spec",
+    "full_deep_think_strategy_playbook",
+    "cross_ide_shared_context",
+    "post_compaction_capsule_restore",
+    "live_session_state_digest",
+    "telegram_live_session_handoff",
+    "autonomous_self_heal_directive",
+    "deterministic_loop_breaker",
+    "diagnostic_grounding_note",
+    "fel_cognitive_circuit_breaker",
+    "client_commission_execution_lock",
+    "bsl_forge_immediate_alert",
+)
+_WIRE_TAG_ALT = "|".join(_WIRE_PROTOCOL_TAG_NAMES)
+_WIRE_PROTOCOL_OPEN_RE = re.compile(
+    rf"<(?P<tag>{_WIRE_TAG_ALT})(?=\s|>|/)",
+    re.IGNORECASE,
+)
+_WIRE_CLOSE_RE_MAP: Dict[str, re.Pattern[str]] = {
+    _t.lower(): re.compile(rf"</{re.escape(_t)}\s*>", re.IGNORECASE)
+    for _t in _WIRE_PROTOCOL_TAG_NAMES
+}
+_WIRE_PROTOCOL_ORPHAN_TAG_RE = re.compile(
+    rf"(?m)^[ \t]*</?(?:{_WIRE_TAG_ALT})(?:\s+{_XML_ATTR_SPAN})?/?>[ \t]*\r?\n?"
+    rf"|</?(?:{_WIRE_TAG_ALT})(?:\s+{_XML_ATTR_SPAN})?/?>",
+    re.IGNORECASE,
+)
+_TRAILING_LINE_ORPHAN_PROTO_RE = re.compile(
+    rf"(?:^|\n)[ \t]*(?:</?ifm\|(?:tool_calls?|arg_key|arg_value|think)\s*>|</?(?:{_WIRE_TAG_ALT})(?:\s+{_XML_ATTR_SPAN})?/?>)[ \t]*\r?\Z",
+    re.IGNORECASE,
+)
+
+
+def _find_xml_tag_end(text: str, pos: int) -> int:
+    """Locate the closing ``>`` of an XML tag starting at ``pos`` (after ``<tag``),
+    ignoring ``>`` inside single- or double-quoted attribute values.
+    Returns ``-1`` when the tag or an open attribute quote is not yet closed."""
+    n = len(text)
+    in_quote = ""
+    i = pos
+    while i < n:
+        ch = text[i]
+        if in_quote:
+            if ch == in_quote:
+                in_quote = ""
+        else:
+            if ch == '"' or ch == "'":
+                in_quote = ch
+            elif ch == ">":
+                return i
+        i += 1
+    return -1
+
+
+def _consume_optional_inline_eol(text: str, pos: int) -> int:
+    """Advance past optional horizontal whitespace + single CRLF/LF after a block tag."""
+    n = len(text)
+    i = pos
+    while i < n and text[i] in (" ", "\t"):
+        i += 1
+    if i < n and text[i : i + 2] == "\r\n":
+        return i + 2
+    if i < n and text[i] == "\n":
+        return i + 1
+    return pos
+
+
+def _strip_wire_blocks_linear(text: str, *, strip_unclosed_tail: bool) -> str:
+    """Strip paired, self-closing, and (when ``strip_unclosed_tail=True``) EOF-truncated
+    wire-protocol blocks in strictly O(N) time per pass with quote-aware ``>`` handling."""
+    cur = text
+    for _ in range(4):
+        if "<" not in cur:
+            break
+        m = _WIRE_PROTOCOL_OPEN_RE.search(cur)
+        if m is None:
+            break
+        parts: List[str] = []
+        cursor = 0
+        changed = False
+        dead_close_tags: set[str] = set()
+        while m is not None:
+            tag_low = m.group("tag").lower()
+            gt_pos = _find_xml_tag_end(cur, m.end())
+            if gt_pos == -1:
+                if strip_unclosed_tail:
+                    parts.append(cur[cursor : m.start()])
+                    cursor = len(cur)
+                    changed = True
+                break
+            if gt_pos > m.end() and cur[gt_pos - 1] == "/":
+                parts.append(cur[cursor : m.start()])
+                cursor = _consume_optional_inline_eol(cur, gt_pos + 1)
+                changed = True
+                m = _WIRE_PROTOCOL_OPEN_RE.search(cur, cursor)
+                continue
+            close_rx = _WIRE_CLOSE_RE_MAP.get(tag_low)
+            m_close = (
+                None
+                if (close_rx is None or tag_low in dead_close_tags)
+                else close_rx.search(cur, gt_pos + 1)
+            )
+            if m_close is None:
+                dead_close_tags.add(tag_low)
+                if strip_unclosed_tail:
+                    parts.append(cur[cursor : m.start()])
+                    cursor = len(cur)
+                    changed = True
+                    break
+                m = _WIRE_PROTOCOL_OPEN_RE.search(cur, gt_pos + 1)
+                continue
+            parts.append(cur[cursor : m.start()])
+            cursor = _consume_optional_inline_eol(cur, m_close.end())
+            changed = True
+            m = _WIRE_PROTOCOL_OPEN_RE.search(cur, cursor)
+        if not changed:
+            break
+        parts.append(cur[cursor:])
+        nxt = "".join(parts)
+        if nxt == cur:
+            break
+        cur = nxt
+    return cur
+_WIRE_PROTOCOL_HEADER_LINE_RE = re.compile(
+    r"(?m)^[ \t]*(?:PHASE EXECUTION HEADER:\s*Mode:|CALL CLASS:\s*(?:DECISIVE_CALL|ROUTINE_CALL))[^\r\n]*\r?\n?",
+    re.IGNORECASE,
+)
+_WIRE_PROTOCOL_LINE_OPEN_RE = re.compile(
+    r"(?m)^[ \t]*(?:PHASE EXECUTION HEADER:\s*Mode:|CALL CLASS:\s*(?:DECISIVE_CALL|ROUTINE_CALL))",
+    re.IGNORECASE,
+)
+_WIRE_HEADER_PREFIXES: Tuple[str, ...] = (
+    "phase execution header: mode:",
+    "call class: decisive_call",
+    "call class: routine_call",
 )
 _IFM_PROSE_STOPWORDS = frozenset({
     "the", "a", "an", "and", "or", "to", "of", "in", "on", "for", "with",
@@ -207,8 +416,17 @@ def _unmask_fences_in_calls(calls: List[Dict[str, Any]], tokens: List[Tuple[str,
     for c in calls:
         c2 = _unmask_fences_in_value(c, tokens)
         fn = c2.get("function") if isinstance(c2, dict) else None
-        if isinstance(fn, dict) and isinstance(fn.get("arguments"), str) and "\x00BSLFENCE_" in fn["arguments"]:
-            fn["arguments"] = _unmask_fenced_code_blocks(fn["arguments"], tokens)
+        raw_args = fn.get("arguments") if isinstance(fn, dict) else None
+        if isinstance(raw_args, str) and ("\x00BSLFENCE_" in raw_args or "\\u0000BSLFENCE_" in raw_args):
+            try:
+                parsed_args = json.loads(raw_args)
+                fn["arguments"] = json.dumps(
+                    _unmask_fences_in_value(parsed_args, tokens),
+                    ensure_ascii=False,
+                    sort_keys=True,
+                )
+            except (json.JSONDecodeError, ValueError, TypeError):
+                fn["arguments"] = _unmask_fenced_code_blocks(raw_args, tokens)
         out.append(c2)
     return out
 
@@ -720,7 +938,7 @@ def _parse_unicode_tool_call_block(block_text: str) -> List[Dict[str, Any]]:
 
 # Opener-only variants (no closer) let the streaming rescue find where a block
 # starts before its closing delimiter has arrived.
-_TOOL_CALL_OPEN_RE = re.compile(r"<tool_call(?:\s+[^>]*)?>", re.IGNORECASE)
+_TOOL_CALL_OPEN_RE = re.compile(rf"<tool_call(?:\s+{_XML_ATTR_SPAN})?>", re.IGNORECASE)
 _GLM_UNICODE_TC_OPEN_RE = re.compile(
     rf"<{_GLM_PIPE}\s*tool{_GLM_JUNCTION}calls?{_GLM_JUNCTION}begin{_GLM_PIPE}\s*>",
     re.IGNORECASE,
@@ -729,7 +947,7 @@ _GLM_UNICODE_TC_OPEN_RE = re.compile(
 # The buffered path (normalize_glm_tool_calls) already matches this via
 # _TOOL_USE_INVOKE_RE; the streaming path had no opener for it, so a
 # GLM-5.3 <tool_use><invoke> block streamed as text leaked as prose.
-_TOOL_USE_OPEN_RE = re.compile(r"<tool_use(?:\s+[^>]*)?>", re.IGNORECASE)
+_TOOL_USE_OPEN_RE = re.compile(rf"<tool_use(?:\s+{_XML_ATTR_SPAN})?>", re.IGNORECASE)
 # 6th dialect: K2-Horizon IFM (<ifm|tool_calls>, <ifm|tool_call>, and upstream-
 # stripped-opener `fn\nk</ifm|arg_key>...</ifm|tool_call>`).
 _IFM_CALLS_OPEN_RE = re.compile(r"<ifm\|tool_calls\s*>", re.IGNORECASE)
@@ -750,11 +968,186 @@ _TOOL_USE_CLOSE_RE = re.compile(r"</tool_use\s*>", re.IGNORECASE)
 _IFM_CALLS_CLOSE_RE = re.compile(r"</ifm\|tool_calls\s*>", re.IGNORECASE)
 _IFM_CALL_CLOSE_RE = re.compile(r"</ifm\|tool_call\s*>", re.IGNORECASE)
 
-# A trailing segment that could still grow into an opener: a '<' followed only
-# by delimiter-ish characters, or a partial `</ifm|...` close tag. Held back
-# from emission until the next delta proves it is (or is not) a delimiter.
+# 7th dialect: DeepSeek V3.1/V4 native DSML (`<｜DSML｜calls>`, `<｜DSML｜function_calls>`,
+# `<\u200b｜DSML｜ calls>` with `<\u200b/｜DSML｜ ...>` zero-width spaces before/after `/`).
+_DSML_WS = r"[\s\u200b\u200c\u200d\ufeff]*"
+_DSML_CLOSE = r"<" + _DSML_WS + r"/" + _DSML_WS
+_DSML_PREFIX = _DSML_WS + r"[|｜]{1,2}" + _DSML_WS + r"DSML" + _DSML_WS + r"[|｜]{1,2}" + _DSML_WS
+_DSML_CALLS_OPEN_RE = re.compile(r"<" + _DSML_PREFIX + r"(?:function_calls|calls)\s*>", re.IGNORECASE)
+_DSML_CALLS_CLOSE_RE = re.compile(_DSML_CLOSE + _DSML_PREFIX + r"(?:function_calls|calls)\s*>", re.IGNORECASE)
+_DSML_INVOKE_OPEN_RE = re.compile(r"<" + _DSML_PREFIX + r"invoke\b" + _XML_ATTR_SPAN + r">", re.IGNORECASE)
+_DSML_INVOKE_CLOSE_RE = re.compile(_DSML_CLOSE + _DSML_PREFIX + r"invoke\s*>", re.IGNORECASE)
+_DSML_WRAPPER_RE = re.compile(
+    r"<" + _DSML_PREFIX + r"(?:function_calls|calls)\s*>([\s\S]*?)" + _DSML_CLOSE + _DSML_PREFIX + r"(?:function_calls|calls)\s*>",
+    re.IGNORECASE,
+)
+_DSML_INVOKE_RE = re.compile(
+    r"<" + _DSML_PREFIX + r"invoke\s+name=[\"']?([^\"'>\s]+)[\"']?" + _XML_ATTR_SPAN + r">([\s\S]*?)" + _DSML_CLOSE + _DSML_PREFIX + r"invoke\s*>",
+    re.IGNORECASE,
+)
+_DSML_PARAM_RE = re.compile(
+    r"<(?:" + _DSML_PREFIX + r")?parameter\s+name=[\"']?([^\"'>\s]+)[\"']?(" + _XML_ATTR_SPAN + r")>([\s\S]*?)" + _DSML_CLOSE + r"(?:" + _DSML_PREFIX + r")?parameter\s*>",
+    re.IGNORECASE,
+)
+_DSML_PARAM_CLOSE_RE = re.compile(
+    _DSML_CLOSE + r"(?:" + _DSML_PREFIX + r")?parameter\s*>",
+    re.IGNORECASE,
+)
+_DSML_HEADLESS_STRUCTURAL_TAG_RE = re.compile(
+    r"^<[\s\u200b\u200c\u200d\ufeff]*/?[\s\u200b\u200c\u200d\ufeff]*(?:[|｜]|parameter\b|invoke\b|function_calls\b|calls\b|tool_call\b|tool_use\b)",
+    re.IGNORECASE,
+)
+_DSML_ORPHAN_TAG_RE = re.compile(
+    r"(?:" + _DSML_CLOSE + r"|<)" + _DSML_PREFIX + r"(?:function_calls|calls|invoke|parameter)(?:(?=\s)" + _XML_ATTR_SPAN + r")?\s*>",
+    re.IGNORECASE,
+)
+_PARTIAL_DSML_TAIL_RE = re.compile(
+    r"<" + _DSML_WS + r"(?:/" + _DSML_WS + r")?"
+    r"(?:[|｜]{1,2}" + _DSML_WS
+    + r"(?:D(?:S(?:M(?:L(?:" + _DSML_WS + r"[|｜]{0,2}" + _DSML_WS + r"(?:[A-Za-z_][^>]*)?)?)?)?)?)?)?$",
+    re.IGNORECASE,
+)
+
+_DSML_BUILTIN_HEADLESS_SCHEMAS: Dict[str, Dict[str, Any]] = {
+    "run_command": {
+        "required": ["CommandLine", "WaitMsBeforeAsync", "toolSummary"],
+        "properties": {
+            "CommandLine": {"type": "string"},
+            "WaitMsBeforeAsync": {"type": "integer"},
+            "toolSummary": {"type": "string"},
+            "IsDaemon": {"type": "boolean"},
+        },
+    },
+    "manage_task": {
+        "required": ["Action"],
+        "properties": {
+            "Action": {"type": "string"},
+            "TaskId": {"type": "string", "hints": ("status", "kill", "send_input")},
+            "Input": {"type": "string", "hints": ("send_input",)},
+        },
+    },
+    "read_file": {
+        "required": ["Path"],
+        "properties": {"Path": {"type": "string"}, "StartLine": {"type": "integer"}, "EndLine": {"type": "integer"}},
+    },
+    "write_file": {
+        "required": ["Path", "Content"],
+        "properties": {"Path": {"type": "string"}, "Content": {"type": "string"}, "Overwrite": {"type": "boolean"}},
+    },
+    "edit_file": {
+        "required": ["Path", "Target", "Replacement"],
+        "properties": {"Path": {"type": "string"}, "Target": {"type": "string"}, "Replacement": {"type": "string"}},
+    },
+}
+
+
+def _coerce_dsml_value(attrs: str, raw_val: str) -> Any:
+    attrs_low = (attrs or "").lower()
+    val_s = (raw_val or "").strip()
+    if 'string="true"' in attrs_low or "string='true'" in attrs_low:
+        return val_s
+    if 'string="false"' in attrs_low or "string='false'" in attrs_low:
+        try:
+            return json.loads(val_s)
+        except Exception:
+            return val_s
+    return _coerce_param_value(val_s)
+
+
+def _resolve_dsml_headless_param(tool_name: str, existing_args: Dict[str, Any], raw_val: str) -> Optional[Tuple[str, Any]]:
+    schema = _DSML_BUILTIN_HEADLESS_SCHEMAS.get((tool_name or "").strip().lower())
+    if not schema:
+        return None
+    props = schema.get("properties") or {}
+    req = [r for r in (schema.get("required") or []) if r in props and r not in existing_args]
+    if req:
+        k = req[0]
+        return k, raw_val.strip() if props[k].get("type") == "string" else _coerce_param_value(raw_val.strip())
+    unset = [k for k in props if k not in existing_args]
+    if not unset:
+        return None
+    if len(unset) == 1:
+        k = unset[0]
+        return k, raw_val.strip() if props[k].get("type") == "string" else _coerce_param_value(raw_val.strip())
+    existing_low = {str(v).strip().lower() for v in existing_args.values() if isinstance(v, str)}
+    hint_hits = [k for k in unset if any(h in existing_low for h in (props[k].get("hints") or ()))]
+    if len(hint_hits) == 1:
+        k = hint_hits[0]
+        return k, raw_val.strip() if props[k].get("type") == "string" else _coerce_param_value(raw_val.strip())
+    if re.search(r"task-\d+|[0-9a-f]{8}-[0-9a-f]{4}-", raw_val, re.IGNORECASE):
+        for k in unset:
+            if "id" in k.lower() or "task" in k.lower():
+                return k, raw_val.strip()
+    k = unset[0]
+    return k, raw_val.strip() if props[k].get("type") == "string" else _coerce_param_value(raw_val.strip())
+
+
+def _extract_dsml_tool_calls(text: str, base_index: int = 0) -> Tuple[str, List[Dict[str, Any]]]:
+    """Extract DeepSeek DSML tool calls (including `<\\u200b/｜DSML｜ ...>` and headless params)."""
+    if not text or "dsml" not in text.lower():
+        return text, []
+    masked, fence_tokens = _mask_fenced_code_blocks(text)
+    if not _DSML_INVOKE_CLOSE_RE.search(masked):
+        return text, []
+    calls: List[Dict[str, Any]] = []
+    for im in _DSML_INVOKE_RE.finditer(masked):
+        name = (im.group(1) or "").strip()
+        if not name:
+            continue
+        body = _unmask_fenced_code_blocks(im.group(2) or "", fence_tokens)
+        args: Dict[str, Any] = {}
+        matched_spans: List[Tuple[int, int]] = []
+        for pm in _DSML_PARAM_RE.finditer(body):
+            matched_spans.append((pm.start(), pm.end()))
+            pk = (pm.group(1) or "").strip()
+            if pk:
+                args[pk] = _coerce_dsml_value(pm.group(2) or "", pm.group(3) or "")
+        if _DSML_PARAM_CLOSE_RE.search(body):
+            cursor = 0
+            uncovered: List[str] = []
+            for ms, me in matched_spans:
+                if ms > cursor:
+                    uncovered.append(body[cursor:ms])
+                cursor = me
+            if cursor < len(body):
+                uncovered.append(body[cursor:])
+            for seg in uncovered:
+                pos = 0
+                for cm in _DSML_PARAM_CLOSE_RE.finditer(seg):
+                    raw_chunk = seg[pos:cm.start()].strip()
+                    pos = cm.end()
+                    if not raw_chunk or _DSML_HEADLESS_STRUCTURAL_TAG_RE.match(raw_chunk):
+                        continue
+                    res = _resolve_dsml_headless_param(name, args, raw_chunk)
+                    if res is not None:
+                        args[res[0]] = res[1]
+        call = _tool_call_dict(name, args, base_index + len(calls))
+        if call is not None:
+            calls.append(call)
+    if not calls:
+        return text, []
+    cleaned = _DSML_WRAPPER_RE.sub("", masked)
+    cleaned = _DSML_INVOKE_RE.sub("", cleaned)
+    cleaned = _unmask_fenced_code_blocks(cleaned, fence_tokens)
+    return cleaned, calls
+
+# A trailing segment that could still grow into an opener or orphan close tag:
+# a '<' or '</' followed by tag-name / delimiter chars (e.g. `<tool_call`,
+# `<wire_cognitive_ap_anchor`, `</ifm|think`, `</ap_cognitive_graph`,
+# `<｜tool▁call`). Held back until the next delta proves whether it is markup.
 _PARTIAL_OPEN_TAIL_RE = re.compile(
-    r"(?:<[\s|｜_▁A-Za-z]*|</(?:i(?:f(?:m(?:\|[a-z_]*)?)?)?)?)$",
+    r"(?:</?(?:[A-Za-z_][A-Za-z0-9_|｜-]*)?|<\s*(?:[|｜][\s|｜_▁A-Za-z]*)?)$",
+    re.IGNORECASE,
+)
+# Holds an unclosed known tag header that already has trailing whitespace or
+# partial attributes before `>` (e.g. `<ifm|think `, `<tool_call id="1"`,
+# `</wire_cognitive_ap_anchor `) so SSE chunk splits before `>` never leak.
+_PARTIAL_PROTO_ATTR_TAIL_RE = re.compile(
+    rf"</?(?:ifm\|(?:tool_calls?|arg_key|arg_value|think)|{_WIRE_TAG_ALT})(?:\s+{_XML_PARTIAL_ATTR_SPAN})?/?$",
+    re.IGNORECASE,
+)
+_PARTIAL_TC_ATTR_TAIL_RE = re.compile(
+    rf"</?(?:tool_call|tool_use)(?:\s+{_XML_PARTIAL_ATTR_SPAN})?/?$",
     re.IGNORECASE,
 )
 # Trailing bare 1-or-2-line identifier prefix (e.g. `read_file\nPath</if`) that
@@ -769,14 +1162,130 @@ _IFM_STRIPPED_HOLD_TAIL_RE = re.compile(
 
 
 def strip_orphan_ifm_close(text: str) -> str:
-    """Strip standalone `</ifm|tool_calls>` or `</ifm|tool_call>` orphan close
-    tags outside code fences after a rescued stripped-opener K2-Horizon IFM batch."""
+    """Strip standalone IFM close/think tags (`</ifm|tool_calls>`, `</ifm|tool_call>`,
+    `</?ifm|think>`, `</?ifm|arg_key>`, `</?ifm|arg_value>`) outside code fences."""
     if not text or "ifm|" not in text.lower():
         return text
     masked, fence_tokens = _mask_fenced_code_blocks(text)
-    cleaned = _IFM_CALLS_CLOSE_RE.sub("", masked)
-    cleaned = _IFM_CALL_CLOSE_RE.sub("", cleaned)
+    cleaned = _IFM_THINK_BLOCK_RE.sub("", masked)
+    cleaned = _IFM_ORPHAN_LINE_TAG_RE.sub("", cleaned)
     return _unmask_fenced_code_blocks(cleaned, fence_tokens)
+
+
+def strip_leaked_protocol_markup(text: str, *, strip_unclosed_wire_tail: bool = True) -> str:
+    """Strip leaked IFM think/orphan tags and injected BSL Studio wire-protocol
+    XML blocks (`<wire_cognitive_ap_anchor>`, `<wire_model_execution_profile>`,
+    `<cognitive_thinking_contract>`, `<studio_mcp_dispatch>`, etc.) outside
+    markdown code fences.
+
+    Fail-open: preserves fenced code blocks byte-for-byte and returns ``text``
+    unchanged when no protocol markers are present.
+    """
+    if not text:
+        return text
+    if "<" not in text and ":" not in text:
+        return text
+    low = text.lower()
+    has_ifm = "ifm|" in low
+    has_dsml = "dsml" in low
+    has_header = "phase execution header:" in low or "call class:" in low
+    has_angle = "<" in text
+    if not has_ifm and not has_dsml and not has_header and not has_angle:
+        return text
+
+    masked, fence_tokens = _mask_fenced_code_blocks(text)
+    cleaned = masked
+    if has_ifm and "ifm|" in cleaned.lower():
+        cleaned = _IFM_THINK_BLOCK_RE.sub("", cleaned)
+        cleaned = _IFM_ORPHAN_LINE_TAG_RE.sub("", cleaned)
+    if has_dsml and "dsml" in cleaned.lower():
+        cleaned = _DSML_ORPHAN_TAG_RE.sub("", cleaned)
+    if has_angle and "<" in cleaned:
+        cleaned = _strip_wire_blocks_linear(cleaned, strip_unclosed_tail=strip_unclosed_wire_tail)
+        cleaned = _WIRE_PROTOCOL_ORPHAN_TAG_RE.sub("", cleaned)
+    if has_header:
+        cleaned = _WIRE_PROTOCOL_HEADER_LINE_RE.sub("", cleaned)
+    if cleaned != masked:
+        cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
+    return _unmask_fenced_code_blocks(cleaned, fence_tokens)
+
+
+def sanitize_anthropic_message_json(anthropic_json: Dict[str, Any]) -> Tuple[Dict[str, Any], bool]:
+    """Sanitize an Anthropic Messages response (`content` blocks of type `text`
+    or `thinking`) to strip leaked `</?ifm|think>` tags and echoed BSL Studio
+    `<wire_*>` blocks while preserving markdown fenced code blocks."""
+    if not isinstance(anthropic_json, dict):
+        return anthropic_json, False
+    content = anthropic_json.get("content")
+    if not isinstance(content, list) or not content:
+        return anthropic_json, False
+    mutated = False
+    new_blocks: List[Any] = []
+    has_non_text = any(isinstance(b, dict) and b.get("type") == "tool_use" for b in content)
+    for blk in content:
+        if not isinstance(blk, dict):
+            new_blocks.append(blk)
+            continue
+        btype = blk.get("type")
+        if btype == "text" and isinstance(blk.get("text"), str) and blk["text"]:
+            cleaned = strip_leaked_protocol_markup(blk["text"])
+            if cleaned != blk["text"]:
+                mutated = True
+                if cleaned or not has_non_text:
+                    new_blocks.append({**blk, "text": cleaned})
+                continue
+        elif btype == "thinking" and isinstance(blk.get("thinking"), str) and blk["thinking"]:
+            cleaned_t = strip_leaked_protocol_markup(blk["thinking"])
+            if cleaned_t != blk["thinking"]:
+                mutated = True
+                if cleaned_t:
+                    new_blocks.append({**blk, "thinking": cleaned_t})
+                continue
+        new_blocks.append(blk)
+    if not mutated:
+        return anthropic_json, False
+    if not new_blocks:
+        new_blocks = [{"type": "text", "text": ""}]
+    return {**anthropic_json, "content": new_blocks}, True
+
+
+def _find_earliest_protocol_opener(text: str) -> Optional[Tuple[int, int, str, str]]:
+    """Locate the earliest leaked internal wire-protocol block, `<ifm|think>`, or
+    injected Studio routing header line in ``text``.
+
+    Returns ``(start, end, mode, tag_name)`` where ``mode`` is ``"wire_block"``,
+    ``"ifm_think"``, or ``"wire_line"``, or ``None``.
+    """
+    best: Optional[Tuple[int, int, str, str]] = None
+    if "<" in text:
+        m_think = _IFM_THINK_OPEN_RE.search(text)
+        if m_think is not None:
+            best = (m_think.start(), m_think.end(), "ifm_think", "ifm|think")
+        m_wire = _WIRE_PROTOCOL_OPEN_RE.search(text)
+        if m_wire is not None and (best is None or m_wire.start() < best[0]):
+            best = (m_wire.start(), m_wire.end(), "wire_block", m_wire.group("tag").lower())
+    if ":" in text:
+        m_line = _WIRE_PROTOCOL_LINE_OPEN_RE.search(text)
+        if m_line is not None and (best is None or m_line.start() < best[0]):
+            best = (m_line.start(), m_line.end(), "wire_line", "")
+    return best
+
+
+def _find_partial_wire_header_tail(text: str) -> int:
+    """Hold a trailing partial line only if it is a prefix of an injected
+    Studio header (`PHASE EXECUTION HEADER: Mode:` / `CALL CLASS: DECISIVE_CALL`)."""
+    if not text:
+        return 0
+    nl = text.rfind("\n")
+    line_start = (nl + 1) if nl >= 0 else 0
+    tail = text[line_start:]
+    low = tail.lstrip(" \t").lower()
+    if not low:
+        return len(text)
+    for pref in _WIRE_HEADER_PREFIXES:
+        if pref.startswith(low):
+            return line_start
+    return len(text)
 
 
 def _extract_leading_identifier(segment: str) -> str:
@@ -801,6 +1310,8 @@ def find_earliest_opener(text: str) -> Optional[Tuple[int, int, str]]:
         (_IFM_CALLS_OPEN_RE, "ifm_calls", False),
         (_IFM_CALL_OPEN_RE, "ifm_call", False),
         (_IFM_STRIPPED_OPEN_RE, "ifm_stripped", True),
+        (_DSML_CALLS_OPEN_RE, "dsml_calls", False),
+        (_DSML_INVOKE_OPEN_RE, "dsml_invoke", True),
     ):
         for m in rx.finditer(text):
             if mode == "ifm_stripped":
@@ -828,6 +1339,12 @@ def find_block_closer(text: str, mode: str, pos: int = 0) -> Optional[Tuple[int,
         rx = _IFM_CALLS_CLOSE_RE
     elif mode in ("ifm_call", "ifm_stripped"):
         rx = _IFM_CALL_CLOSE_RE
+    elif mode == "dsml_calls":
+        rx = _DSML_CALLS_CLOSE_RE
+    elif mode == "dsml_invoke":
+        rx = _DSML_INVOKE_CLOSE_RE
+    elif mode == "ifm_think":
+        rx = _IFM_THINK_CLOSE_RE
     else:
         rx = _TOOL_CALL_CLOSE_RE
     m = rx.search(text, pos)
@@ -864,6 +1381,15 @@ def parse_streamed_tool_block(inner_text: str, mode: str, base_index: int = 0) -
                 mask_fences=False,
             )
             return calls
+        elif mode == "dsml_calls":
+            _, calls = _extract_dsml_tool_calls(inner_text, base_index=base_index)
+            return calls
+        elif mode == "dsml_invoke":
+            _, calls = _extract_dsml_tool_calls(
+                f"{inner_text}</｜DSML｜invoke>",
+                base_index=base_index,
+            )
+            return calls
         else:
             # tool_call and tool_use both land in the batch-aware multi parser;
             # tool_use blocks are handled by the invoke scanner inside it.
@@ -897,46 +1423,106 @@ def _find_partial_fence_tail(text: str) -> int:
     return len(text)
 
 
-def find_hold_tail(text: str) -> int:
+def find_hold_tail(text: str, *, rescue_tool_calls: bool = True) -> int:
     """Return the index from which ``text`` should be held back from emission.
 
     Everything before the returned index is proven safe to emit as text.
-    Everything from the index onward could still grow into a tool-call opener
-    on the next delta. Returns ``len(text)`` when nothing needs holding.
+    Everything from the index onward could still grow into a tool-call opener,
+    orphan IFM tag, or leaked wire-protocol delimiter on the next delta.
+    Returns ``len(text)`` when nothing needs holding.
     """
     hold = len(text)
-    m_ifm = _IFM_STRIPPED_HOLD_TAIL_RE.search(text)
-    if m_ifm:
-        span = text[m_ifm.start():]
-        if len(span) <= 96 and span.strip():
-            start = m_ifm.start() + 1 if span.startswith("\n") else m_ifm.start()
-            if start < hold:
-                hold = start
+    if rescue_tool_calls:
+        m_ifm = _IFM_STRIPPED_HOLD_TAIL_RE.search(text)
+        if m_ifm:
+            span = text[m_ifm.start():]
+            if len(span) <= 96 and span.strip():
+                start = m_ifm.start() + 1 if span.startswith("\n") else m_ifm.start()
+                if start < hold:
+                    hold = start
     m = _PARTIAL_OPEN_TAIL_RE.search(text)
     if m and m.start() < hold:
         hold = m.start()
+    if "<" in text:
+        m_pa = _PARTIAL_PROTO_ATTR_TAIL_RE.search(text)
+        if m_pa and m_pa.start() < hold:
+            hold = m_pa.start()
+        if rescue_tool_calls:
+            m_ta = _PARTIAL_TC_ATTR_TAIL_RE.search(text)
+            if m_ta and m_ta.start() < hold:
+                hold = m_ta.start()
+            m_dsml = _PARTIAL_DSML_TAIL_RE.search(text)
+            if m_dsml and m_dsml.start() < hold:
+                hold = m_dsml.start()
+    hdr_hold = _find_partial_wire_header_tail(text)
+    if hdr_hold < hold:
+        hold = hdr_hold
     return hold
 
 
 class StreamTextToolRescue:
-    """Delimiter-driven streaming text-form tool-call rescue with markdown code-fence protection.
+    """Delimiter-driven streaming text-form tool-call rescue & wire/IFM protocol
+    egress sanitizer with markdown code-fence protection.
 
     Used by BOTH:
       - `StreamNormalizer.convert_openai_to_anthropic` (`/v1/messages` Claude Code lane)
       - `gemini.py::openai_chunk_to_gemini` (`/v1internal:streamGenerateContent` Antigravity / Blacksand Code lane)
+
+    When ``rescue_tool_calls=False`` (tool-less chats), inline `<tool_call>`
+    delimiters pass through untouched as prose, while leaked `</?ifm|think>`
+    and internal BSL Studio wire-protocol blocks (`<wire_cognitive_ap_anchor>`,
+    `<wire_model_execution_profile>`, etc.) outside code fences are still stripped.
     """
 
-    def __init__(self, max_hold: int = 96, max_block: int = 131072) -> None:
+    def __init__(
+        self,
+        max_hold: int = 96,
+        max_block: int = 131072,
+        *,
+        rescue_tool_calls: bool = True,
+    ) -> None:
         self.max_hold = max_hold
         self.max_block = max_block
+        self.rescue_tool_calls = bool(rescue_tool_calls)
         self.hold = ""
         self.in_block = False
         self.mode = ""
+        self.wire_tag = ""
         self.body_start = 0
         self.in_code_fence = False
         self.call_seq = 0
+        self._eat_post_strip_eol = False
+
+    def _finish_stripped_block_tail(self, ce_raw: int) -> None:
+        ce = _consume_optional_inline_eol(self.hold, ce_raw)
+        if ce > ce_raw:
+            self.hold = self.hold[ce:]
+            self._eat_post_strip_eol = False
+        elif self.hold[ce_raw:].strip(" \t") in ("", "\r"):
+            self.hold = ""
+            self._eat_post_strip_eol = True
+        else:
+            self.hold = self.hold[ce_raw:]
+            self._eat_post_strip_eol = False
+        self.in_block = False
+        self.wire_tag = ""
 
     def push(self, delta_text: str) -> Tuple[str, List[Dict[str, Any]]]:
+        if self._eat_post_strip_eol and delta_text:
+            i = 0
+            n = len(delta_text)
+            while i < n and delta_text[i] in (" ", "\t"):
+                i += 1
+            if i == n and not self.hold:
+                return "", []
+            if i < n and delta_text[i:] == "\r" and not self.hold:
+                return "", []
+            if i < n:
+                self._eat_post_strip_eol = False
+                if delta_text[i : i + 2] == "\r\n":
+                    delta_text = delta_text[i + 2 :]
+                elif delta_text[i] == "\n":
+                    delta_text = delta_text[i + 1 :]
         if not delta_text and not self.hold:
             return "", []
         self.hold += delta_text or ""
@@ -960,34 +1546,119 @@ class StreamTextToolRescue:
 
             if not self.in_block:
                 m_fence = _FENCE_LINE_OPEN_RE.search(self.hold)
-                found = find_earliest_opener(self.hold)
-                if m_fence is not None and (found is None or m_fence.start() < found[0]):
-                    prefix = strip_orphan_ifm_close(self.hold[: m_fence.start()])
+                found_tc = find_earliest_opener(self.hold) if self.rescue_tool_calls else None
+                found_proto = _find_earliest_protocol_opener(self.hold)
+
+                # Pick the earliest opener among tool-call blocks and leaked protocol blocks.
+                chosen_start: Optional[int] = None
+                chosen_end = 0
+                chosen_mode = ""
+                chosen_wire_tag = ""
+                if found_tc is not None:
+                    chosen_start, chosen_end, chosen_mode = found_tc
+                if found_proto is not None and (chosen_start is None or found_proto[0] < chosen_start):
+                    chosen_start, chosen_end, chosen_mode, chosen_wire_tag = found_proto
+
+                if m_fence is not None and (chosen_start is None or m_fence.start() < chosen_start):
+                    prefix = strip_leaked_protocol_markup(
+                        self.hold[: m_fence.start()], strip_unclosed_wire_tail=False
+                    )
                     if prefix:
                         out_text.append(prefix)
                     out_text.append(self.hold[m_fence.start() : m_fence.end()])
                     self.hold = self.hold[m_fence.end() :]
                     self.in_code_fence = True
                     continue
-                if found is None:
-                    keep_from = min(find_hold_tail(self.hold), _find_partial_fence_tail(self.hold))
+                if chosen_start is None:
+                    keep_from = min(
+                        find_hold_tail(self.hold, rescue_tool_calls=self.rescue_tool_calls),
+                        _find_partial_fence_tail(self.hold),
+                    )
                     if len(self.hold) - keep_from > self.max_hold:
                         keep_from = len(self.hold) - self.max_hold
                     if keep_from > 0:
-                        safe = strip_orphan_ifm_close(self.hold[:keep_from])
+                        seg = self.hold[:keep_from]
+                        eat_eol_after = (
+                            keep_from == len(self.hold)
+                            and bool(_TRAILING_LINE_ORPHAN_PROTO_RE.search(seg))
+                        )
+                        safe = strip_leaked_protocol_markup(
+                            seg, strip_unclosed_wire_tail=False
+                        )
                         if safe:
                             out_text.append(safe)
                         self.hold = self.hold[keep_from:]
+                        if eat_eol_after:
+                            self._eat_post_strip_eol = True
                     break
-                start, end, mode = found
-                if start > 0:
-                    safe_pre = strip_orphan_ifm_close(self.hold[:start])
+                if chosen_start > 0:
+                    safe_pre = strip_leaked_protocol_markup(
+                        self.hold[:chosen_start], strip_unclosed_wire_tail=False
+                    )
                     if safe_pre:
                         out_text.append(safe_pre)
                 self.in_block = True
-                self.mode = mode
-                self.body_start = end - start
-                self.hold = self.hold[start:]
+                self.mode = chosen_mode
+                self.wire_tag = chosen_wire_tag
+                self.body_start = chosen_end - chosen_start
+                self.hold = self.hold[chosen_start:]
+                continue
+
+            if self.mode == "wire_block":
+                gt_pos = _find_xml_tag_end(self.hold, self.body_start)
+                if gt_pos == -1:
+                    if len(self.hold) > self.max_block:
+                        self.hold = ""
+                        self.in_block = False
+                        self.wire_tag = ""
+                    break
+                if gt_pos > self.body_start and self.hold[gt_pos - 1] == "/":
+                    self._finish_stripped_block_tail(gt_pos + 1)
+                    continue
+                close_rx = _WIRE_CLOSE_RE_MAP.get(self.wire_tag)
+                m_wire_close = (
+                    close_rx.search(self.hold, gt_pos + 1)
+                    if close_rx is not None
+                    else re.search(rf"</{re.escape(self.wire_tag)}\s*>", self.hold[gt_pos + 1 :], re.IGNORECASE)
+                )
+                if m_wire_close is None:
+                    if len(self.hold) > self.max_block:
+                        self.hold = ""
+                        self.in_block = False
+                        self.wire_tag = ""
+                    break
+                ce_raw = m_wire_close.end() if close_rx is not None else (gt_pos + 1 + m_wire_close.end())
+                self._finish_stripped_block_tail(ce_raw)
+                continue
+
+            if self.mode == "wire_line":
+                nl_pos = self.hold.find("\n", self.body_start)
+                if nl_pos == -1:
+                    if len(self.hold) > self.max_block:
+                        self.hold = ""
+                        self.in_block = False
+                        self.wire_tag = ""
+                    break
+                self.hold = self.hold[nl_pos + 1 :]
+                self.in_block = False
+                self.wire_tag = ""
+                continue
+
+            if self.mode == "ifm_think":
+                closer = find_block_closer(self.hold, self.mode, pos=self.body_start)
+                if closer is None:
+                    if len(self.hold) > self.max_block:
+                        out_text.append(
+                            strip_leaked_protocol_markup(
+                                self.hold[self.body_start :], strip_unclosed_wire_tail=False
+                            )
+                        )
+                        self.hold = ""
+                        self.in_block = False
+                        self.wire_tag = ""
+                    break
+                _, ce = closer
+                self._finish_stripped_block_tail(ce)
                 continue
 
             closer = find_block_closer(self.hold, self.mode, pos=self.body_start)
@@ -1016,8 +1687,10 @@ class StreamTextToolRescue:
         return "".join(out_text), out_calls
 
     def flush_eof(self) -> Tuple[str, List[Dict[str, Any]]]:
+        self._eat_post_strip_eol = False
         if not self.hold:
             self.in_block = False
+            self.wire_tag = ""
             self.in_code_fence = False
             return "", []
         pending = self.hold
@@ -1034,12 +1707,29 @@ class StreamTextToolRescue:
                     return fenced + t1 + t2, c1 + c2
                 return fenced, []
             return pending, []
+        was_in_block = self.in_block
+        prev_mode = self.mode
+        prev_body_start = self.body_start
         self.in_block = False
-        return strip_orphan_ifm_close(pending), []
+        self.mode = ""
+        self.wire_tag = ""
+        if was_in_block and prev_mode in ("wire_block", "wire_line"):
+            return "", []
+        if was_in_block and prev_mode == "ifm_think":
+            return strip_leaked_protocol_markup(pending[prev_body_start:]), []
+        if was_in_block and self.rescue_tool_calls and prev_mode in ("dsml_calls", "dsml_invoke"):
+            eof_calls = parse_streamed_tool_block(
+                pending[prev_body_start:], prev_mode, base_index=self.call_seq
+            )
+            if eof_calls:
+                self.call_seq += len(eof_calls)
+            return "", eof_calls
+        return strip_leaked_protocol_markup(pending), []
 
 
 def normalize_glm_tool_calls(openai_json: Dict[str, Any], model: str = "") -> Tuple[Dict[str, Any], bool]:
-    """Post-process an OpenAI-format response to extract inline <tool_call> blocks.
+    """Post-process an OpenAI-format response to extract inline <tool_call> blocks
+    and sanitize leaked IFM think/orphan tags and internal Studio wire-protocol blocks.
 
     If the assistant's content contains <tool_call>...</tool_call> XML blocks,
     parse them into structured tool_calls and strip the blocks from content.
@@ -1047,8 +1737,8 @@ def normalize_glm_tool_calls(openai_json: Dict[str, Any], model: str = "") -> Tu
 
     Returns:
         A tuple of (normalized_json, changed). ``changed`` is True only when the
-        response was actually modified (tool calls extracted). Fail-open: any
-        exception returns ``(original_json, False)``.
+        response was actually modified. Fail-open: any exception returns
+        ``(original_json, False)``.
     """
     try:
         choices = openai_json.get("choices")
@@ -1063,13 +1753,26 @@ def normalize_glm_tool_calls(openai_json: Dict[str, Any], model: str = "") -> Tu
             if not isinstance(message, dict):
                 continue
 
+            for r_key in ("reasoning_content", "reasoning"):
+                r_val = message.get(r_key)
+                if isinstance(r_val, str) and r_val:
+                    r_sanitized = strip_leaked_protocol_markup(r_val)
+                    if r_sanitized != r_val:
+                        message[r_key] = r_sanitized
+                        modified = True
+
             content = message.get("content")
             if not isinstance(content, str) or not content:
                 continue
 
-            # Skip if already has structured tool_calls
+            # Skip inline tool extraction if structured tool_calls already exist,
+            # but STILL sanitize leaked `</ifm|think>` or `<wire_*>` protocol tags.
             existing_tc = message.get("tool_calls")
             if isinstance(existing_tc, list) and existing_tc:
+                sanitized_existing = strip_leaked_protocol_markup(content)
+                if sanitized_existing != content:
+                    message["content"] = sanitized_existing if sanitized_existing.strip() else None
+                    modified = True
                 continue
 
             # Mask closed markdown code fences so tutorial `<tool_call>` / `<ifm|tool_call>`
@@ -1093,14 +1796,33 @@ def normalize_glm_tool_calls(openai_json: Dict[str, Any], model: str = "") -> Tu
                 # 6th dialect: K2-Horizon IFM (<ifm|tool_calls> / stripped-opener)
                 cleaned_ifm, ifm_calls = _extract_ifm_tool_calls(content)
                 if ifm_calls:
+                    cleaned_ifm = strip_leaked_protocol_markup(cleaned_ifm)
                     message["tool_calls"] = ifm_calls
-                    message["content"] = cleaned_ifm if cleaned_ifm else None
+                    message["content"] = cleaned_ifm if cleaned_ifm.strip() else None
                     modified = True
                     print(
                         f"[GLM-Normalize] Extracted {len(ifm_calls)} IFM tool_call(s) from "
                         f"content for {model}",
                         flush=True,
                     )
+                    continue
+                # 7th dialect: DeepSeek DSML (`<｜DSML｜calls>`, `<\u200b｜DSML｜ calls>`, etc.)
+                cleaned_dsml, dsml_calls = _extract_dsml_tool_calls(content)
+                if dsml_calls:
+                    cleaned_dsml = strip_leaked_protocol_markup(cleaned_dsml)
+                    message["tool_calls"] = dsml_calls
+                    message["content"] = cleaned_dsml if cleaned_dsml.strip() else None
+                    modified = True
+                    print(
+                        f"[GLM-Normalize] Extracted {len(dsml_calls)} DSML tool_call(s) from "
+                        f"content for {model}",
+                        flush=True,
+                    )
+                    continue
+                sanitized_only = strip_leaked_protocol_markup(content)
+                if sanitized_only != content:
+                    message["content"] = sanitized_only if sanitized_only.strip() else None
+                    modified = True
                 continue
 
             parsed_calls: List[Dict[str, Any]] = []
@@ -1121,6 +1843,10 @@ def normalize_glm_tool_calls(openai_json: Dict[str, Any], model: str = "") -> Tu
                         )
 
             if not parsed_calls:
+                sanitized_fallback = strip_leaked_protocol_markup(content)
+                if sanitized_fallback != content:
+                    message["content"] = sanitized_fallback if sanitized_fallback.strip() else None
+                    modified = True
                 continue
 
             # Strip the tool_call blocks from content (preserving fenced examples)
@@ -1128,6 +1854,7 @@ def normalize_glm_tool_calls(openai_json: Dict[str, Any], model: str = "") -> Tu
             cleaned_content = _GLM_UNICODE_TC_RE.sub("", cleaned_content)
             cleaned_content = _TOOL_USE_INVOKE_RE.sub("", cleaned_content)
             cleaned_content = _unmask_fenced_code_blocks(cleaned_content, fence_tokens)
+            cleaned_content = strip_leaked_protocol_markup(cleaned_content)
             cleaned_content = re.sub(r"\n{3,}", "\n\n", cleaned_content).strip()
 
             message["tool_calls"] = parsed_calls
@@ -1234,17 +1961,50 @@ def is_glm_model(model_id: str) -> bool:
     return bool(re.search(r"glm", model_id or "", re.IGNORECASE))
 
 
-def inject_glm_language_forcing(messages: List[Any], model_id: str) -> List[Any]:
-    """Inject a language-matching instruction for GLM models.
+_GLM_LANG_MAX_MID_SESSION_TOKENS = 16_000
+
+
+def _estimate_glm_prompt_tokens(messages: List[Any]) -> int:
+    total_chars = 0
+    for msg in messages or []:
+        content = getattr(msg, "content", None) or (msg.get("content") if isinstance(msg, dict) else None)
+        if isinstance(content, str):
+            total_chars += len(content)
+        elif isinstance(content, list):
+            for part in content:
+                t = part.get("text", "") if isinstance(part, dict) else getattr(part, "text", "")
+                if isinstance(t, str):
+                    total_chars += len(t)
+    return total_chars // 4
+
+
+def _first_user_language(messages: List[Any]) -> str:
+    """Detect language from ONLY the initial user turn (cache-prefix invariant)."""
+    for msg in messages or []:
+        role = getattr(msg, "role", None) or (msg.get("role") if isinstance(msg, dict) else None)
+        if role == "user":
+            return detect_user_language([msg])
+    return "unknown"
+
+
+def inject_glm_language_forcing(
+    messages: List[Any],
+    model_id: str,
+    *,
+    max_context_tokens: int = _GLM_LANG_MAX_MID_SESSION_TOKENS,
+) -> List[Any]:
+    """Inject a language-matching instruction for GLM models without mid-session prefix oscillation.
 
     GLM models default to English internal reasoning even on non-English tasks,
     wasting tokens on translation overhead. This forces GLM to think in the
-    user's detected language.
-
-    Only activates when:
-      1. Model is GLM
-      2. Detected language is non-English
-      3. No existing language forcing marker
+    user's detected language while protecting KV-cache prefix stability:
+      1. When Turn 1 already uses the detected non-English language, insert into
+         the static system prefix (identical from Turn 1..N -> 100% cache-stable).
+      2. When a session flips from English -> non-English mid-session:
+         - Skip completely when estimated tokens >= max_context_tokens (default 16k)
+           so warm KV caches are never busted.
+         - Below max_context_tokens, attach as a non-hoisted tail user note instead
+           of inserting a new role="system" message.
 
     Returns a new list; does not mutate the original.
     """
@@ -1268,14 +2028,46 @@ def inject_glm_language_forcing(messages: List[Any], model_id: str) -> List[Any]
                     if isinstance(t, str) and _LANGUAGE_MARKER in t:
                         return list(messages or [])
 
-        # Build the injection
         from app.models import Message
 
         full_instruction = f"{_LANGUAGE_MARKER} {instruction}"
-        injection = Message(role="system", content=full_instruction)
-
         new_messages = list(messages or [])
-        # Insert after the first system message, or at the start
+        turn1_lang = _first_user_language(new_messages)
+
+        # Mid-session language flip: NEVER mutate system prefix (prevents KV-cache bust).
+        if turn1_lang != lang:
+            if _estimate_glm_prompt_tokens(new_messages) >= max_context_tokens:
+                return new_messages
+            if new_messages:
+                last = new_messages[-1]
+                last_role = getattr(last, "role", None) or (last.get("role") if isinstance(last, dict) else None)
+                if last_role == "user":
+                    if isinstance(last, dict):
+                        cloned = dict(last)
+                        lc = cloned.get("content")
+                        if isinstance(lc, str):
+                            cloned["content"] = f"{lc}\n\n{full_instruction}" if lc else full_instruction
+                            new_messages[-1] = cloned
+                            return new_messages
+                        if isinstance(lc, list):
+                            cloned["content"] = list(lc) + [{"type": "text", "text": full_instruction}]
+                            new_messages[-1] = cloned
+                            return new_messages
+                    else:
+                        cloned = last.model_copy(deep=True) if hasattr(last, "model_copy") else last.copy(deep=True)
+                        if isinstance(cloned.content, str):
+                            cloned.content = f"{cloned.content}\n\n{full_instruction}" if cloned.content else full_instruction
+                            new_messages[-1] = cloned
+                            return new_messages
+                        if isinstance(cloned.content, list):
+                            cloned.content = list(cloned.content) + [{"type": "text", "text": full_instruction}]
+                            new_messages[-1] = cloned
+                            return new_messages
+            new_messages.append(Message(role="user", content=full_instruction))
+            return new_messages
+
+        # Turn-1 established language: safe to place in static system prefix.
+        injection = Message(role="system", content=full_instruction)
         system_idx = -1
         for idx, msg in enumerate(new_messages):
             role = getattr(msg, "role", None) or (msg.get("role") if isinstance(msg, dict) else None)

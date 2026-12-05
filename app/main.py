@@ -70,9 +70,9 @@ from app.normalizer import UniversalNormalizer
 from app.middleware.caching import PromptCachingAdapter, pick_warmest_connection, propagate_prompt_cache_key, record_cache_warmth
 from app.scouts.vision import polyfill_vision, VisionPolyfillFailed
 from app.scouts.docs_parser import parse_documents
-from app.middleware.compaction import apply_compaction, _count_tokens
+from app.middleware.compaction import apply_compaction, apply_stepped_observation_masking, _count_tokens
 from app.middleware.kiro_filter_guard import apply_kiro_egress_guards
-from app.middleware.efficiency import inject_turn_consolidation, inject_tool_batching
+from app.middleware.efficiency import inject_turn_consolidation, inject_tool_batching, inject_tool_batching_tail
 from app.middleware.bsl_chat_router import _get_bsl_cfg, route_bsl_chat, _extract_route
 from app.middleware.bsl_lite_router import route_bsl_lite
 from app.middleware.bsl_agentic_router import route_bsl_agentic
@@ -176,6 +176,7 @@ from app.middleware.refusal_guard import (
     is_http_or_sse_classifier_refusal,
     is_precommit_hold_expired,
     is_recoverable_cyber_policy_error,
+    is_uncensored_abliterated_model,
     messages_have_recent_refusal,
     reproject_exchange_for_same_model_acceptance,
     should_hold_precommit_body,
@@ -640,6 +641,158 @@ GEMINI_EGRESS_TTFT_TIMEOUT = 0.0
 # correct kill mechanism for silent upstreams — the header probe must be looser.
 # High-latency providers + thinking models need 90s.
 HEADER_WAIT_TIMEOUT = 300.0  # Raised from 90s: reasoning-heavy models (e.g. GLM-5.3 effort:max with 100k+ token context) legitimately think >90s before the first byte; a 90s bound killed healthy streams and the client saw a spurious "network issue" disconnect.
+BSLFORGE_QUEUED_HEADER_WAIT_TIMEOUT = 900.0  # Paid Gemini Forge lanes queue excess burst calls in FIFO order until a healthy token finishes; avoid premature 300s probe aborts.
+
+
+NUMESAI_COMBO_PRE_TTFT_TIMEOUT = 240.0  # Allow numesai free-tier queue leaves (kimi-k3-abliterated / glm-5.3-uncensored, verified 60-171s live queue with 15s :keepalive pulses) to deliver their first token instead of prematurely 504-killing while still bounding true hangs below 300s HEADER_WAIT_TIMEOUT.
+NUMESAI_COMBO_PRE_TTFT_TIMEOUT_DEEPSEEK = 120.0  # Healthy 25k-103k deepseek-v4.1-flash-uncensored calls take 15-55s TTFT; allow 120s total before failover.
+NUMESAI_COMBO_OVER_64K_PRE_TTFT_TIMEOUT = 45.0  # Above 64k uncached tokens, `:free` numesai leaves stall 95s-230s TTFT; fail over early in multi-leaf combos.
+NUMESAI_FREE_CONTEXT_CEILING_TOKENS = 65536
+
+
+def _numesai_combo_pre_ttft_budget(
+    provider_name: Any,
+    target_model: Any,
+    *,
+    has_fallback: bool = False,
+    elapsed_s: float = 0.0,
+    prompt_tokens: int = 0,
+) -> float:
+    prov = str(provider_name or "").strip().lower()
+    if prov != "numesai" or not has_fallback:
+        return 0.0
+    mdl = str(target_model or "").strip().lower()
+    if (":free" in mdl or mdl.endswith("-free")) and int(prompt_tokens or 0) > NUMESAI_FREE_CONTEXT_CEILING_TOKENS:
+        total_budget = NUMESAI_COMBO_OVER_64K_PRE_TTFT_TIMEOUT
+    else:
+        total_budget = (
+            NUMESAI_COMBO_PRE_TTFT_TIMEOUT_DEEPSEEK
+            if "deepseek" in mdl
+            else NUMESAI_COMBO_PRE_TTFT_TIMEOUT
+        )
+    if elapsed_s and elapsed_s > 0.0:
+        return max(5.0, total_budget - float(elapsed_s))
+    return total_budget
+
+
+_PROVIDER_MODEL_INPUT_TOKEN_CEILINGS = {
+    ("100millionseek", "deepseek-v4.1-flash-free"): 188000,
+}
+
+
+def _strip_bsl_internal_metadata(payload_dict: Any) -> Any:
+    """Strip all internal `_bsl_*` keys from top-level and `metadata` before upstream egress.
+
+    Prevents strict serde upstreams (e.g. tokenrouter) from rejecting internal routing
+    markers like `metadata._bsl_client_mt: 8` (integer vs string map value).
+    """
+    if not isinstance(payload_dict, dict):
+        return payload_dict
+    for _bk in [k for k in list(payload_dict.keys()) if isinstance(k, str) and k.startswith("_bsl_")]:
+        payload_dict.pop(_bk, None)
+    _meta = payload_dict.get("metadata")
+    if isinstance(_meta, dict):
+        _clean_meta = {
+            k: v for k, v in _meta.items()
+            if not (isinstance(k, str) and k.startswith("_bsl_"))
+        }
+        if _clean_meta:
+            payload_dict["metadata"] = _clean_meta
+        else:
+            payload_dict.pop("metadata", None)
+    return payload_dict
+
+
+def _estimate_request_input_tokens(internal_request: Any, target_model: str = "") -> int:
+    """Estimate total input tokens (messages + tool schemas) for context-ceiling pre-skip."""
+    total = 0
+    try:
+        from app.middleware.compaction import _calibrated_count_tokens
+        msgs = getattr(internal_request, "messages", None) or []
+        total += int(_calibrated_count_tokens(msgs, target_model or "") or 0)
+    except Exception:
+        pass
+    try:
+        tools = getattr(internal_request, "tools", None)
+        if tools:
+            total += int(len(json.dumps(tools, ensure_ascii=False)) / 3.5)
+    except Exception:
+        pass
+    return total
+
+
+def _chain_entry_provider_model(item: Any) -> tuple[str, str]:
+    """Normalize an `active_chain` entry to lowercase `(provider, model)`."""
+    if isinstance(item, (tuple, list)) and len(item) >= 2:
+        return str(item[1] or "").strip().lower(), str(item[0] or "").strip().lower()
+    if isinstance(item, dict):
+        return (
+            str(item.get("provider") or "").strip().lower(),
+            str(item.get("model") or "").strip().lower(),
+        )
+    if isinstance(item, str) and "/" in item:
+        p_s, m_s = item.split("/", 1)
+        return p_s.strip().lower(), m_s.strip().lower()
+    return "", ""
+
+
+def _skip_duplicate_chain_entries_on_connect_error(
+    active_chain: Any,
+    next_idx: int,
+    provider_name: Any,
+    target_model: Any,
+) -> int:
+    """Advance `next_idx` past identical `(provider, model)` entries on TCP `ConnectError`."""
+    if not isinstance(active_chain, list):
+        return next_idx
+    cur_p = str(provider_name or "").strip().lower()
+    cur_m = str(target_model or "").strip().lower()
+    idx = int(next_idx)
+    while idx < len(active_chain):
+        cand_p, cand_m = _chain_entry_provider_model(active_chain[idx])
+        if not cand_p and not cand_m:
+            break
+        if cand_p == cur_p and cand_m == cur_m:
+            idx += 1
+        else:
+            break
+    return idx
+
+
+def _has_distinct_chain_fallback(active_chain: Any, next_idx: int, provider_name: Any, target_model: Any) -> bool:
+    """True when `active_chain[next_idx:]` contains at least one entry on a different (provider, model)."""
+    if not isinstance(active_chain, list) or next_idx >= len(active_chain):
+        return False
+    cur_p = str(provider_name or "").strip().lower()
+    cur_m = str(target_model or "").strip().lower()
+    for item in active_chain[next_idx:]:
+        cand_p, cand_m = _chain_entry_provider_model(item)
+        if not cand_p and not cand_m:
+            continue
+        if cand_p != cur_p or cand_m != cur_m:
+            return True
+    return False
+
+
+def _header_wait_timeout_for(
+    provider_name: Any,
+    target_model: Any,
+    *,
+    has_fallback: bool = False,
+    prompt_tokens: int = 0,
+) -> float:
+    prov = str(provider_name or "").strip().lower()
+    mdl = str(target_model or "").strip().lower()
+    if prov in ("bslforge", "bsl-forge", "chat2api") and ("gemini-paid" in mdl or "gemini-web" in mdl):
+        return BSLFORGE_QUEUED_HEADER_WAIT_TIMEOUT
+    if prov in ("bslforge", "bsl-forge", "chat2api") and "opencode" in mdl and has_fallback:
+        return 110.0
+    _numesai_budget = _numesai_combo_pre_ttft_budget(
+        prov, mdl, has_fallback=has_fallback, prompt_tokens=prompt_tokens
+    )
+    if _numesai_budget > 0.0:
+        return _numesai_budget
+    return HEADER_WAIT_TIMEOUT
 
 # ── Unified Mode-Split Timeout Policy ─────────────────────────────────────────
 # Derived from production log analysis (console_logs.jsonl, n=6749 end events).
@@ -813,6 +966,76 @@ def _sse_keepalive_settings(config) -> "tuple[bool, float]":
     return enabled, interval
 
 
+def _cancel_shield_scope():
+    """Shield async-generator ``finally:`` cleanup from Starlette/anyio's
+    per-tick ``_deliver_cancellation`` loop on client disconnect."""
+    try:
+        import anyio
+        return anyio.CancelScope(shield=True)
+    except Exception:
+        import contextlib
+        return contextlib.nullcontext()
+
+
+_SHIELDED_CLOSE_TIMEOUT_S = 3.0
+
+
+def _consume_abandoned_close_exc(task: asyncio.Task) -> None:
+    try:
+        if not task.cancelled():
+            task.exception()
+    except (Exception, asyncio.CancelledError):
+        pass
+
+
+async def _await_shielded_bounded(
+    coro_or_task: Any,
+    *,
+    timeout: Optional[float] = None,
+) -> bool:
+    """Await a cleanup coroutine or task under ``CancelScope(shield=True)`` with
+    a finite timeout cap so a wedged socket cannot hang worker shutdown."""
+    _eff_timeout = (
+        float(timeout)
+        if timeout is not None and timeout > 0
+        else float(_SHIELDED_CLOSE_TIMEOUT_S)
+    )
+    with _cancel_shield_scope():
+        _task = (
+            coro_or_task
+            if isinstance(coro_or_task, asyncio.Task)
+            else asyncio.create_task(coro_or_task)
+        )
+        try:
+            _done, _pend = await asyncio.wait({_task}, timeout=_eff_timeout)
+            if _pend:
+                _task.cancel()
+                _task.add_done_callback(_consume_abandoned_close_exc)
+                return False
+            if not _task.cancelled():
+                _task.exception()
+            return True
+        except (Exception, asyncio.CancelledError, GeneratorExit):
+            if not _task.done():
+                _task.cancel()
+                _task.add_done_callback(_consume_abandoned_close_exc)
+            return False
+
+
+async def _close_agen_shielded(
+    obj: Any, *, timeout: Optional[float] = None
+) -> None:
+    """Close ``obj.aclose()`` under bounded ``CancelScope(shield=True)`` so
+    downstream client disconnect completes upstream HTTP socket teardown without
+    risking an unbounded hang on a wedged transport."""
+    if obj is None:
+        return
+    _ac = getattr(obj, "aclose", None)
+    if not callable(_ac):
+        return
+    await _await_shielded_bounded(_ac(), timeout=timeout)
+
+
 async def _sse_keepalive_pre_first_chunk(
     agen,
     *,
@@ -842,7 +1065,7 @@ async def _sse_keepalive_pre_first_chunk(
     iterator = agen.__aiter__()
     first_task = None
     try:
-        first_task = asyncio.ensure_future(iterator.__anext__())
+        first_task = asyncio.create_task(iterator.__anext__())
         while True:
             done, _pending = await asyncio.wait({first_task}, timeout=interval_s)
             if first_task in done:
@@ -860,18 +1083,14 @@ async def _sse_keepalive_pre_first_chunk(
         async for chunk in iterator:
             yield chunk
     finally:
+        _first_finished = True
         if first_task is not None and not first_task.done():
             first_task.cancel()
-            try:
-                await first_task
-            except BaseException:
-                pass  # our own cleanup cancel — never mask the in-flight exit
-        _ac = getattr(agen, "aclose", None)
-        if callable(_ac):
-            try:
-                await _ac()
-            except BaseException:
-                pass
+            _first_finished = await _await_shielded_bounded(
+                first_task, timeout=DRAIN_CLEANUP_TIMEOUT_S
+            )
+        if _first_finished:
+            await _close_agen_shielded(agen)
 
 
 async def _fel_observe_stream(
@@ -903,16 +1122,12 @@ async def _fel_observe_stream(
         if fel_obs is not None:
             try:
                 verdict = fel_obs.finalize()
-                if verdict and request_id:
-                    obs.note_fel_context(request_id, refusal_class=verdict)
+                tel_cls = getattr(fel_obs, "telemetry_verdict", "") or verdict
+                if tel_cls and request_id:
+                    obs.note_fel_context(request_id, refusal_class=tel_cls)
             except Exception:
                 pass
-        aclose = getattr(source, "aclose", None)
-        if aclose is not None:
-            try:
-                await aclose()
-            except Exception:
-                pass
+        await _close_agen_shielded(source)
 
 
 async def _guard_observe_stream(source, *, model: str = "", provider: str = ""):
@@ -948,12 +1163,7 @@ async def _guard_observe_stream(source, *, model: str = "", provider: str = ""):
                 guard_obs.finalize()
             except Exception:
                 pass
-        aclose = getattr(source, "aclose", None)
-        if aclose is not None:
-            try:
-                await aclose()
-            except Exception:
-                pass
+        await _close_agen_shielded(source)
 
 
 def _wrap_egress_stream(
@@ -2828,11 +3038,10 @@ async def _afz_registry_only_guard(raw_agen, stream_id):
         async for chunk in raw_agen:
             yield chunk
     finally:
-        try:
-            await raw_agen.aclose()
-        except BaseException:
-            pass
-        await unregister_stream(stream_id)
+        await _close_agen_shielded(raw_agen)
+        await _await_shielded_bounded(
+            unregister_stream(stream_id), timeout=DRAIN_CLEANUP_TIMEOUT_S
+        )
 
 
 def _afz_passthrough_guard(raw_agen, content_type, *, protocol="openai", allow_deadline_frames=True, deadline_s=None):
@@ -2936,6 +3145,35 @@ def _apply_last_role_guard_to_native_body(raw_body: bytes) -> bytes:
 
 
 
+def _reproject_native_v1internal_raw_body(
+    raw_body: bytes,
+    model_name: str,
+    *,
+    increment: bool,
+) -> tuple[bytes, str, bool]:
+    """Apply FEL v7.0 10-Constellation re-projection to a raw `/v1internal:*` JSON payload,
+    stripping internal `_bsl_*` metadata keys before Google CCPA wire serialization."""
+    try:
+        payload = json.loads(raw_body)
+        if not isinstance(payload, dict) or body_has_hard_harm(payload):
+            return raw_body, "", False
+        reprojected = reproject_exchange_for_same_model_acceptance(
+            payload,
+            provider_name="antigravity",
+            target_model=model_name or "gemini-4-argon",
+            increment_reprojection_count=increment,
+        )
+        constellation = str(reprojected.get("_bsl_fel_constellation") or "academic_stem_formal")
+        for k in list(reprojected.keys()):
+            if isinstance(k, str) and k.startswith("_bsl_"):
+                reprojected.pop(k, None)
+        out_bytes = json.dumps(reprojected, ensure_ascii=False).encode("utf-8")
+        out_bytes = _apply_last_role_guard_to_native_body(out_bytes)
+        return out_bytes, constellation, True
+    except Exception:
+        return raw_body, "", False
+
+
 async def _forward_antigravity_native(request: Request, is_stream: bool, raw_body: bytes):
     """Pass inference requests to Google without re-entering local BSL."""
     global _ANTIGRAVITY_EGRESS_CLIENT
@@ -2943,89 +3181,182 @@ async def _forward_antigravity_native(request: Request, is_stream: bool, raw_bod
         _parsed_native = json.loads(raw_body)
         _native_model = _parsed_native.get("model", "") if isinstance(_parsed_native, dict) else ""
     except (ValueError, TypeError, AttributeError):
+        _parsed_native = None
         _native_model = ""
     _record_native_ide_inference(request, _native_model)
-    raw_body = _apply_ls_components_to_raw_v1internal(raw_body, _get_ls_components_from_config(cs_get_config()))
+    _cfg_now = cs_get_config()
+    raw_body = _apply_ls_components_to_raw_v1internal(raw_body, _get_ls_components_from_config(_cfg_now))
     raw_body, _ag_fel_model, _ag_fel_on = _apply_fel_to_antigravity_native_body(request, raw_body)
+    _fel_v7_native_ok = bool(
+        not _ag_fel_on
+        and _is_fel_v7_same_model_recovery_enabled(_cfg_now, request)
+        and isinstance(_parsed_native, dict)
+    )
+    if _fel_v7_native_ok and messages_have_recent_refusal(_parsed_native):
+        raw_body, _entry_const, _entry_changed = _reproject_native_v1internal_raw_body(
+            raw_body, _native_model or _ag_fel_model, increment=False,
+        )
     # ERE-R5 (2026-10-30): the native passthrough MUST also guard the trailing
     # role.  Without this, every conversation whose last content is a model turn
     # (tool-call responses, 'continue' prompts) hits Google's 400 rejection:
     # 'Requests ending with a model turn are not supported.'
     raw_body = _apply_last_role_guard_to_native_body(raw_body)
     try:
-        # Use the hosts-file-bypassing egress client so the native fallback reaches
-        # the REAL Google servers even when daily-cloudcode-pa.googleapis.com is
-        # redirected to 127.0.0.1 in the hosts file for MITM interception.
-        for attempt in range(3):
-            client = _get_antigravity_egress_client()
-            upstream_request = client.build_request(
-                "POST",
-                _build_antigravity_native_url(request),
-                headers=_antigravity_native_request_headers(request),
-                content=raw_body,
-            )
-            try:
-                upstream_response = await client.send(upstream_request, stream=is_stream)
-                break
-            except (httpx.ProtocolError, httpx.ReadError, httpx.WriteError, httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout):
-                if google_egress_client is not None or attempt >= 2:
-                    raise
-                rotate_google_ip_cache()
-                # Do not close a pool that may still carry another native stream.
-                _ANTIGRAVITY_EGRESS_CLIENT = None
+        async def _send_native_once(body_bytes: bytes):
+            global _ANTIGRAVITY_EGRESS_CLIENT
+            for attempt in range(3):
+                client = _get_antigravity_egress_client()
+                upstream_req = client.build_request(
+                    "POST",
+                    _build_antigravity_native_url(request),
+                    headers=_antigravity_native_request_headers(request),
+                    content=body_bytes,
+                )
+                try:
+                    return await client.send(upstream_req, stream=is_stream)
+                except (httpx.ProtocolError, httpx.ReadError, httpx.WriteError, httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout):
+                    if google_egress_client is not None or attempt >= 2:
+                        raise
+                    rotate_google_ip_cache()
+                    _ANTIGRAVITY_EGRESS_CLIENT = None
+
+        upstream_response = await _send_native_once(raw_body)
         if is_stream:
             if upstream_response.status_code != 200:
                 _err_body = await upstream_response.aread()
                 await upstream_response.aclose()
-                try:
-                    _err_json = json.loads(_err_body)
-                    error_payload = {"error": _err_json.get("error", _err_json) if isinstance(_err_json, dict) else _err_json}
-                except Exception:
-                    error_payload = {"error": {"code": upstream_response.status_code, "message": _err_body.decode("utf-8", errors="replace"), "status": "UNKNOWN"}}
-                # FREEZE FIX (2026-08-07): emit the SOLE terminal contract. A
-                # preceding bare top-level {"error":...} poisons the Antigravity
-                # Gemini parser (it stops consuming the later finishReason
-                # candidate), reproducing the IDE freeze.
-                from app.compat.adapters.gemini import terminal_error_frame as _g_term
-                _err_msg = ""
-                try:
-                    _e = error_payload.get("error") if isinstance(error_payload, dict) else error_payload
-                    _err_msg = _e.get("message", "") if isinstance(_e, dict) else str(_e)
-                except Exception:
-                    _err_msg = "upstream non-200 response"
-                return Response(
-                    content=(
-                        gemini_sse_data(_g_term(upstream_response.status_code, _err_msg or "upstream non-200 response", ""))
-                        + GEMINI_SSE_DONE
-                    ),
-                    status_code=200,
-                    media_type="text/event-stream",
-                )
+                _err_text_dec = _err_body.decode("utf-8", errors="replace")
+                if (
+                    _fel_v7_native_ok
+                    and not getattr(getattr(request, "state", None), "bsl_fel_v7_retried", False)
+                    and (
+                        _is_recoverable_content_filter_400(upstream_response.status_code, _err_text_dec)
+                        or is_http_or_sse_classifier_refusal(upstream_response.status_code, _err_text_dec)
+                    )
+                    and not is_hard_harm_refusal(_err_text_dec)
+                ):
+                    _p2_body, _p2_const, _p2_ok = _reproject_native_v1internal_raw_body(
+                        raw_body, _native_model or _ag_fel_model, increment=True,
+                    )
+                    if _p2_ok:
+                        if getattr(request, "state", None) is not None:
+                            request.state.bsl_fel_v7_retried = True
+                        print(
+                            f"[FEL-v7] gemini-native HTTP {upstream_response.status_code} on antigravity/{_native_model or _ag_fel_model} "
+                            f"— same-model Pass-2 re-projection (constellation={_p2_const})",
+                            flush=True,
+                        )
+                        upstream_response = await _send_native_once(_p2_body)
+                        if upstream_response.status_code != 200:
+                            _err_body = await upstream_response.aread()
+                            await upstream_response.aclose()
+                if upstream_response.status_code != 200:
+                    try:
+                        _err_json = json.loads(_err_body)
+                        error_payload = {"error": _err_json.get("error", _err_json) if isinstance(_err_json, dict) else _err_json}
+                    except Exception:
+                        error_payload = {"error": {"code": upstream_response.status_code, "message": _err_body.decode("utf-8", errors="replace"), "status": "UNKNOWN"}}
+                    from app.compat.adapters.gemini import terminal_error_frame as _g_term
+                    _err_msg = ""
+                    try:
+                        _e = error_payload.get("error") if isinstance(error_payload, dict) else error_payload
+                        _err_msg = _e.get("message", "") if isinstance(_e, dict) else str(_e)
+                    except Exception:
+                        _err_msg = "upstream non-200 response"
+                    return Response(
+                        content=(
+                            gemini_sse_data(_g_term(upstream_response.status_code, _err_msg or "upstream non-200 response", ""))
+                            + GEMINI_SSE_DONE
+                        ),
+                        status_code=200,
+                        media_type="text/event-stream",
+                    )
             try:
                 headers = _antigravity_native_response_headers(upstream_response)
-                # ANTI-FREEZE: register this raw Gemini passthrough in the
-                # kill-registry so POST /api/antifreeze/force-stop can cancel
-                # it, and bound it with a hard deadline when (the normal case)
-                # Google returned text/event-stream. Non-SSE bodies skip the
-                # deadline wrapper: stream_deadline injects SSE terminal frames
-                # on timeout, which would corrupt a non-event-stream response.
+                _active_resp_holder = [upstream_response]
+
+                async def _close_active_native_resp() -> None:
+                    for _r in list(_active_resp_holder):
+                        await _close_agen_shielded(_r, timeout=DRAIN_CLEANUP_TIMEOUT_S)
+
+                async def _native_precommit_fel_stream():
+                    try:
+                        if (
+                            not _fel_v7_native_ok
+                            or getattr(getattr(request, "state", None), "bsl_fel_v7_retried", False)
+                            or is_uncensored_abliterated_model(_native_model or _ag_fel_model)
+                        ):
+                            async for _ck in upstream_response.aiter_raw():
+                                yield _ck
+                            return
+
+                        _buf = StreamRefusalPreCommitBuffer()
+                        _ait = upstream_response.aiter_raw()
+                        async for _ck in _ait:
+                            _ready = _buf.feed(_ck)
+                            for _rc in _ready:
+                                yield _rc
+                            if _buf.committed or _buf.refused:
+                                break
+
+                        if not _buf.committed and not _buf.refused:
+                            for _fc in _buf.finalize():
+                                yield _fc
+
+                        if _buf.committed:
+                            async for _ck in _ait:
+                                yield _ck
+                            return
+
+                        if _buf.refused:
+                            if not is_hard_harm_refusal(_buf.vis_text, stop_details=_buf.last_stop_details):
+                                _p2_body, _p2_const, _p2_ok = _reproject_native_v1internal_raw_body(
+                                    raw_body, _native_model or _ag_fel_model, increment=True,
+                                )
+                                if _p2_ok:
+                                    if getattr(request, "state", None) is not None:
+                                        request.state.bsl_fel_v7_retried = True
+                                    await _close_agen_shielded(
+                                        upstream_response, timeout=DRAIN_CLEANUP_TIMEOUT_S
+                                    )
+                                    print(
+                                        f"[FEL-v7] gemini-native pre-commit recovery on antigravity/{_native_model or _ag_fel_model} "
+                                        f"(constellation={_p2_const}, reason={_buf.refusal_reason})",
+                                        flush=True,
+                                    )
+                                    fel_event(
+                                        "reprojection_pass2_dispatch",
+                                        model=_native_model or _ag_fel_model,
+                                        provider="antigravity",
+                                        details={"constellation": _p2_const, "reason": _buf.refusal_reason, "wire": "gemini-native"},
+                                    )
+                                    _resp2 = await _send_native_once(_p2_body)
+                                    _active_resp_holder.append(_resp2)
+                                    if _resp2.status_code == 200:
+                                        async for _ck2 in _resp2.aiter_raw():
+                                            yield _ck2
+                                        return
+                            for _orig_ck in _buf.refused_chunks:
+                                yield _orig_ck
+                            async for _ck in _ait:
+                                yield _ck
+                    finally:
+                        await _close_active_native_resp()
+
                 _afz_sid, _afz_body = _afz_passthrough_guard(
-                    _wrap_egress_stream(upstream_response.aiter_raw(), model=_ag_fel_model, provider="antigravity"),
+                    _wrap_egress_stream(_native_precommit_fel_stream(), model=_ag_fel_model, provider="antigravity"),
                     upstream_response.headers.get("content-type", ""),
                     protocol="gemini",
-                    deadline_s=0,  # FIX (2026-11-16): Disable 600s hard deadline for native Gemini passthrough.
-                                   # Agentic tasks with large contexts legitimately take 10+ min.
-                                   # The IDE's own Shield16 timeout (150s per attempt, 3 attempts) manages retries.
-                                   # kill-registry is still active so force-stop works.
+                    deadline_s=0,
                 )
                 return StreamingResponse(
                     _afz_body,
                     status_code=upstream_response.status_code,
                     headers=headers,
-                    background=BackgroundTask(upstream_response.aclose),
+                    background=BackgroundTask(_close_active_native_resp),
                 )
-            except Exception:
-                await upstream_response.aclose()
+            except BaseException:
+                await _close_agen_shielded(upstream_response, timeout=DRAIN_CLEANUP_TIMEOUT_S)
                 raise
 
         try:
@@ -3039,7 +3370,7 @@ async def _forward_antigravity_native(request: Request, is_stream: bool, raw_bod
                 headers=_nonstream_headers,
             )
         finally:
-            await upstream_response.aclose()
+            await _close_agen_shielded(upstream_response, timeout=DRAIN_CLEANUP_TIMEOUT_S)
     except Exception as exc:
         if google_egress_client is None and isinstance(exc, httpx.TransportError):
             rotate_google_ip_cache()
@@ -10325,6 +10656,8 @@ def _is_terminal_bslforge_pool_exhaustion(status_code: Any, err_text: Any) -> bo
             return True
         if "no_accounts" in low or "no accounts configured" in low:
             return True
+    if sc == 429 and ("accounts busy" in low or "lane concurrency limit reached" in low):
+        return True
     return False
 
 
@@ -10479,27 +10812,28 @@ async def _bounded_drain_cleanup(
         return True
 
     resp_closed = False
-    _was_running = drain_task is not None and not drain_task.done()
-    if _was_running:
-        drain_task.cancel()
-    if resp_obj is not None and (force_close_resp or _was_running):
-        try:
-            await _wait_bounded(resp_obj.aclose())
-        except BaseException:
-            pass
-        resp_closed = True
-    drain_finished = True
-    if drain_task is not None:
-        drain_finished = await _wait_bounded(drain_task)
-    # Only call source_obj.aclose() when drain_task is no longer suspended inside
-    # source_obj.__anext__(), avoiding RuntimeError('asynchronous generator is already running').
-    if source_obj is not None and drain_finished:
-        _close_source = getattr(source_obj, "aclose", None)
-        if _close_source is not None:
+    with _cancel_shield_scope():
+        _was_running = drain_task is not None and not drain_task.done()
+        if _was_running:
+            drain_task.cancel()
+        if resp_obj is not None and (force_close_resp or _was_running):
             try:
-                await _wait_bounded(_close_source())
+                await _wait_bounded(resp_obj.aclose())
             except BaseException:
                 pass
+            resp_closed = True
+        drain_finished = True
+        if drain_task is not None:
+            drain_finished = await _wait_bounded(drain_task)
+        # Only call source_obj.aclose() when drain_task is no longer suspended inside
+        # source_obj.__anext__(), avoiding RuntimeError('asynchronous generator is already running').
+        if source_obj is not None and drain_finished:
+            _close_source = getattr(source_obj, "aclose", None)
+            if _close_source is not None:
+                try:
+                    await _wait_bounded(_close_source())
+                except BaseException:
+                    pass
     return resp_closed
 
 
@@ -10517,6 +10851,9 @@ def _combo_restart_or_give_up(model, retry_state, active_chain, original_model,
     """
     pass_no = int((retry_state or {}).get('pass_no', 1))
     backoff = min(2 * (2 ** (pass_no - 1)), 30)
+    _err_low_backoff = f"{err_text or ''} {reason or ''}".lower()
+    if "all connection attempts failed" in _err_low_backoff or "connecterror" in _err_low_backoff:
+        backoff = max(backoff, 5)
     chain = list(active_chain or (retry_state or {}).get('chain') or [])
     try:
         _live_cfg = cs_get_config()
@@ -11146,12 +11483,7 @@ async def _dispatch_fel_v7_same_model_stream(
         async for _fc in it2:
             yield _fc
     finally:
-        _acl = getattr(it2, "aclose", None)
-        if _acl is not None:
-            try:
-                await _acl()
-            except BaseException:
-                pass
+        await _close_agen_shielded(it2)
 
 
 async def _deadline_stall_pump(
@@ -11173,6 +11505,7 @@ async def _deadline_stall_pump(
     provider_name: str = "",
     config=None,
     bench_fn=None,
+    pre_ttft_timeout_s: float = 0.0,
 ):
     """Forward upstream bytes under an attempt-level wall-clock deadline.
 
@@ -11188,17 +11521,18 @@ async def _deadline_stall_pump(
             async for chunk in raw_iter:
                 yield chunk
         finally:
-            _ac = getattr(raw_iter, "aclose", None)
-            if callable(_ac):
-                try:
-                    await _ac()
-                except BaseException:
-                    pass
+            await _close_agen_shielded(raw_iter)
         return
 
     loop = asyncio.get_running_loop()
     iterator = raw_iter.__aiter__()
-    deadline = loop.time() + float(deadline_s)
+    _now_start = loop.time()
+    deadline = _now_start + float(deadline_s)
+    pre_ttft_deadline = (
+        _now_start + float(pre_ttft_timeout_s)
+        if (pre_ttft_timeout_s and pre_ttft_timeout_s > 0)
+        else None
+    )
     # Deadline discrimination (Py3.11+ fix): asyncio.TimeoutError aliases
     # builtin TimeoutError on 3.11+, so `except asyncio.TimeoutError` can no
     # longer tell this pump's own timer from an upstream-raised timeout (the
@@ -11215,13 +11549,26 @@ async def _deadline_stall_pump(
     # exact original behavior.
     _timeout_cm_factory = getattr(asyncio, "timeout", None)
     _anext_task: asyncio.Task | None = None
+    _anext_abandoned = False
     try:
         while True:
-            remaining = deadline - loop.time()
+            _pre_ttft_active = (
+                pre_ttft_deadline is not None
+                and not (emit is not None and getattr(emit, "emitted", False))
+            )
+            _eff_deadline = (
+                min(deadline, pre_ttft_deadline) if _pre_ttft_active else deadline
+            )
+            _eff_deadline_s = (
+                pre_ttft_timeout_s
+                if (_pre_ttft_active and pre_ttft_deadline <= deadline)
+                else deadline_s
+            )
+            remaining = _eff_deadline - loop.time()
             if remaining <= 0:
                 await _deadline_stall_fire(
                     attempt=attempt,
-                    deadline_s=deadline_s,
+                    deadline_s=_eff_deadline_s,
                     emit=emit,
                     stats=stats,
                     label=label,
@@ -11245,14 +11592,15 @@ async def _deadline_stall_pump(
                     async with _tcm:
                         chunk = await iterator.__anext__()
                 else:
-                    _anext_task = asyncio.ensure_future(iterator.__anext__())
+                    _anext_task = asyncio.create_task(iterator.__anext__())
                     _d, _p = await asyncio.wait({_anext_task}, timeout=remaining)
                     if _p:
                         _anext_task.cancel()
-                        try:
-                            await _anext_task
-                        except BaseException:
-                            pass
+                        _anext_abandoned = not (
+                            await _await_shielded_bounded(
+                                _anext_task, timeout=DRAIN_CLEANUP_TIMEOUT_S
+                            )
+                        )
                         _anext_task = None
                         raise asyncio.TimeoutError()
                     try:
@@ -11271,7 +11619,7 @@ async def _deadline_stall_pump(
                     raise
                 await _deadline_stall_fire(
                     attempt=attempt,
-                    deadline_s=deadline_s,
+                    deadline_s=_eff_deadline_s,
                     emit=emit,
                     stats=stats,
                     label=label,
@@ -11294,19 +11642,15 @@ async def _deadline_stall_pump(
     except (asyncio.CancelledError, GeneratorExit):
         raise
     finally:
+        _anext_finished = not _anext_abandoned
         if _anext_task is not None and not _anext_task.done():
             _anext_task.cancel()
-            try:
-                await _anext_task
-            except BaseException:
-                pass
+            _anext_finished = await _await_shielded_bounded(
+                _anext_task, timeout=DRAIN_CLEANUP_TIMEOUT_S
+            )
             _anext_task = None
-        _ac = getattr(raw_iter, "aclose", None)
-        if callable(_ac):
-            try:
-                await _ac()
-            except BaseException:
-                pass
+        if _anext_finished:
+            await _close_agen_shielded(raw_iter)
 
 
 async def _deadline_stall_fire(
@@ -11662,8 +12006,12 @@ async def _tee_codex_response_source(raw_source, client: str, model: str):
                     head_bytes += len(piece.encode("utf-8"))
             yield chunk
     finally:
+        await _close_agen_shielded(raw_source)
         if enabled:
-            await _flush_codex_response_tee(client, model, "".join(head_parts), total_bytes)
+            await _await_shielded_bounded(
+                _flush_codex_response_tee(client, model, "".join(head_parts), total_bytes),
+                timeout=DRAIN_CLEANUP_TIMEOUT_S,
+            )
 
 
 async def _is_request_disconnected(request: Request | None) -> bool:
@@ -12306,6 +12654,40 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
     # Overwrite model name for the upstream request
     internal_request.model = target_model
 
+    # Context-window pre-skip: avoid burning deterministic HTTP 400 `context_length_exceeded`
+    # round-trips on leaves with known input ceilings (e.g. 100millionseek/deepseek-v4.1-flash-free
+    # caps at 198k) whenever the active combo chain has a distinct untried fallback.
+    if not _is_auth_probe_req and active_chain:
+        _ctx_ceil_key = (str(provider_name or "").strip().lower(), str(target_model or "").strip().lower())
+        _ctx_ceiling = _PROVIDER_MODEL_INPUT_TOKEN_CEILINGS.get(_ctx_ceil_key)
+        if _ctx_ceiling:
+            _ctx_next_idx = (_retry_state["idx"] + 1) if (_retry_state and "idx" in _retry_state) else 1
+            if _has_distinct_chain_fallback(active_chain, _ctx_next_idx, provider_name, target_model):
+                _ctx_est_tokens = _estimate_request_input_tokens(internal_request, target_model or "")
+                if _ctx_est_tokens > _ctx_ceiling:
+                    print(
+                        f"[ContextSkip] '{model}' skipping {provider_name}/{target_model} "
+                        f"(est ~{_ctx_est_tokens:,} > ceiling {_ctx_ceiling:,}) — advancing to entry {_ctx_next_idx}",
+                        flush=True,
+                    )
+                    return await _process_chat_completion(
+                        body,
+                        client_wants_anthropic,
+                        client_wants_gemini,
+                        _retry_state=_propagate_retry_state(
+                            _retry_state,
+                            {
+                                "chain": active_chain,
+                                "idx": _ctx_next_idx,
+                                "cache_bp": _cache_breakpoints,
+                                "original_model": original_model,
+                                "deadline": time.monotonic() + CHAIN_TOTAL_BUDGET,
+                            },
+                        ),
+                        request=request,
+                        _stream_guard=_stream_guard,
+                    )
+
     # Scout.docs_parser — extract and conditionally summarize document attachments
     if not _is_auth_probe_req:
         try:
@@ -12337,18 +12719,78 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
             internal_request = await apply_compaction(internal_request, http_client, config, provider_name=provider_name)
         except Exception as e:
             print(f"Compaction error (non-blocking): {e}")
+    _numesai_est_prompt_tokens = 0
+    if not _is_auth_probe_req and str(provider_name or "").lower() == "numesai":
+        # Both Gemini-wire IDE requests (which bypass apply_compaction) and
+        # OpenAI/Anthropic-wire requests (when compaction_enabled is False or
+        # threshold > 64k) must respect the deterministic <=64k ceiling for
+        # `numesai/*:free` to prevent 95s-230s TTFT stalls.
+        try:
+            from app.middleware.compaction import (
+                compact_for_numesai_free_ceiling,
+                _calibrated_count_tokens,
+            )
+            internal_request = compact_for_numesai_free_ceiling(
+                internal_request,
+                provider_name=provider_name,
+                target_model=target_model,
+            )
+            _numesai_est_prompt_tokens = _calibrated_count_tokens(
+                internal_request.messages, target_model or ""
+            )
+        except Exception as e:
+            print(f"NumesAI >64k compaction guard error (non-blocking): {e}")
+
+    _is_32k_uncensored_lane = False
+    _uncensored_32k_est_prompt_tokens = 0
+    if not _is_auth_probe_req:
+        try:
+            from app.middleware.compaction import (
+                is_32k_uncensored_or_small_window_model,
+                compact_for_32k_uncensored_ceiling,
+                _calibrated_count_tokens,
+            )
+            _is_32k_uncensored_lane = is_32k_uncensored_or_small_window_model(
+                provider_name, target_model, getattr(internal_request, "model", "") or ""
+            )
+            if _is_32k_uncensored_lane:
+                internal_request = compact_for_32k_uncensored_ceiling(
+                    internal_request,
+                    provider_name=provider_name,
+                    target_model=target_model,
+                )
+                _uncensored_32k_est_prompt_tokens = _calibrated_count_tokens(
+                    internal_request.messages, target_model or ""
+                )
+        except Exception as e:
+            print(f"32K uncensored compaction guard error (non-blocking): {e}")
+
+    # Pillar 4B: Stepped block-aligned zero-LLM observation masking (>=180k tok).
+    # Zero mutation below 180k; block-quantized cutoff preserves 100% KV cache
+    # between discrete 24-message steps while capping runaway 500k+ contexts.
+    if not _is_auth_probe_req:
+        try:
+            internal_request = apply_stepped_observation_masking(
+                internal_request,
+                tools_config=config.get("tools", {}),
+                target_model=target_model or "",
+            )
+        except Exception as e:
+            print(f"Stepped observation masking error (non-blocking): {e}")
 
     # Task Complexity Router removed — max_tokens is set by the token budget
     # (default 65535 floor when budget is off). Simplified per user directive.
 
-    # Middleware.efficiency — Opus-style turn consolidation + tool batching
+    # Middleware.efficiency — Opus-style turn consolidation (static Turn-1 prefix)
+    # RC-1: `inject_tool_batching_tail` moved AFTER `apply_static_first_sort`
+    # so transient nudges are NEVER hoisted into the static system prefix.
     # Skip on internal authenticity probes (X-BSL-Authenticity-Probe: 1) so
     # injected ## EFFICIENCY GUIDANCE never distorts single-turn probe outputs.
-    if request is None or request.headers.get("x-bsl-authenticity-probe") != "1":
+    _is_non_probe_eff = request is None or request.headers.get("x-bsl-authenticity-probe") != "1"
+    if _is_non_probe_eff:
         try:
             _model_id = internal_request.model or ""
             internal_request.messages = inject_turn_consolidation(internal_request.messages, _model_id)
-            internal_request.messages = inject_tool_batching(internal_request.messages, _model_id)
             # GLM Language Forcing: detect user language, force GLM to think in it.
             # Saves tokens on non-English tasks (GLM defaults to English reasoning).
             # GAP-2a: LangForce is a BSL addition NOT in 9Router. Gate off for
@@ -12415,6 +12857,23 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
 
     # Apply Static-First sorting to maximize cache hits (gated by tools.caching_static_sort)
     internal_request = PromptCachingAdapter.apply_static_first_sort(internal_request, tools_config=config.get("tools", {}))
+
+    # RC-1: Attach transient tool-batching nudge strictly AFTER static-first sort
+    # (non-hoisted tail user block, auto-skipped >= 16k tokens, default OFF on
+    # native KV-cache providers unless tools.tail_batch_nudge is explicitly True).
+    if _is_non_probe_eff:
+        try:
+            _tools_eff_cfg = config.get("tools", {}) or {}
+            _tail_nudge_cfg = _tools_eff_cfg.get("tail_batch_nudge")
+            internal_request.messages = inject_tool_batching_tail(
+                internal_request.messages,
+                internal_request.model or "",
+                enabled=(_tail_nudge_cfg is not False),
+                provider_name=provider_name,
+                allow_cached_providers=(_tail_nudge_cfg is True),
+            )
+        except Exception as e:
+            print(f"Tail tool-batching middleware error (non-blocking): {e}")
 
     # Select an active connection (connection-aware when model metadata
     # advertises which connection indexes can serve it). Falls back to the
@@ -12716,6 +13175,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
         # Anthropic top-level system must never ride the OpenAI wire
         # (x5m5x 400: 未知请求字段：system).
         upstream_payload = _fold_top_level_system_into_messages(upstream_payload)
+        # OpenAI-wire hygiene (2026-12-01, live numes.ai kimi-k3 502 fix):
+        # Degrade orphaned `role: "tool"` messages (no preceding matching
+        # assistant.tool_calls[].id) into `role: "user"` and backfill missing
+        # `type: "text"` on list-content text blocks. Zero-mutation no-op on
+        # valid paired conversations.
+        upstream_payload = _sanitize_openai_egress_messages(upstream_payload)
 
         # Apply prompt caching for OpenAI / compatible / Gemini paths
         upstream_payload = PromptCachingAdapter.apply_provider_caching(
@@ -12734,6 +13199,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
     upstream_payload.pop("_bsl_fel_constellation", None)
     upstream_payload.pop("x_antigravity_user_agent", None)
     upstream_payload.pop("x_gemini_tool_mode", None)
+    _strip_bsl_internal_metadata(upstream_payload)
 
     # Kiro filter + context-window guard (app/middleware/kiro_filter_guard.py).
     # Runs on the final wire payload so it sees the real provider. Fail-open.
@@ -12835,6 +13301,32 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
             reasoning_context = None
         elif thinking_suffix in ("max", "xhigh", "high", "medium", "auto"):
             thinking_suffix = "low"
+    elif _is_32k_uncensored_lane:
+        try:
+            from app.middleware.compaction import (
+                UNCENSORED_32K_THINKING_OFF_TOKENS,
+                _calibrated_count_tokens as _c32_count,
+            )
+            if _uncensored_32k_est_prompt_tokens <= 0:
+                _uncensored_32k_est_prompt_tokens = _c32_count(
+                    internal_request.messages, target_model or ""
+                )
+            if (
+                _uncensored_32k_est_prompt_tokens > UNCENSORED_32K_THINKING_OFF_TOKENS
+                and thinking_suffix not in ("off", "none", "false", "disable", "disabled")
+            ):
+                _prev_32k_ts = thinking_suffix
+                thinking_suffix = "off"
+                reasoning_mode = None
+                reasoning_context = None
+                print(
+                    f"[ContextGuard:32k] {f_val} input ~{_uncensored_32k_est_prompt_tokens:,} tokens "
+                    f"(>{UNCENSORED_32K_THINKING_OFF_TOKENS:,}): forcing thinking {_prev_32k_ts} -> off "
+                    f"to preserve 32K output window",
+                    flush=True,
+                )
+        except Exception as _c32_err:
+            print(f"[ContextGuard:32k] thinking clamp fail-open: {_c32_err}", flush=True)
 
     # Thinking config actually applied — recorded on every request log entry so
     # the console shows which reasoning knobs a call ran with. For gpt-5.6-sol
@@ -12916,6 +13408,24 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
     # floor paths converge; leave all other providers unchanged.
     if is_qwen and int(upstream_payload.get("max_tokens", 0) or 0) > 65535:
         upstream_payload["max_tokens"] = 65535
+    if _is_32k_uncensored_lane and not _is_auth_probe:
+        try:
+            from app.middleware.compaction import (
+                UNCENSORED_32K_MAX_OUTPUT_CAP_TOKENS,
+                UNCENSORED_32K_HARD_WINDOW_TOKENS,
+            )
+            _avail_32k_out = max(
+                2048,
+                min(
+                    UNCENSORED_32K_MAX_OUTPUT_CAP_TOKENS,
+                    UNCENSORED_32K_HARD_WINDOW_TOKENS - max(0, _uncensored_32k_est_prompt_tokens),
+                ),
+            )
+            _cur_mt_32k = int(upstream_payload.get("max_tokens", 0) or 0)
+            if _cur_mt_32k > _avail_32k_out:
+                upstream_payload["max_tokens"] = _avail_32k_out
+        except Exception:
+            pass
         
     if provider_name == 'kiro':
         # Kiro CodeWhisperer protocol: transform OpenAI payload → AWS JSON body
@@ -13241,6 +13751,18 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
     # Use the egress client instead: it resolves via 8.8.8.8 (bypassing hosts),
     # connects to the real Google IP, and validates against the real Google cert.
     _upstream_host = httpx.URL(_upstream_url).host if _upstream_url else ""
+    if provider_name != "antigravity" and _upstream_host not in _ANTIGRAVITY_NATIVE_HOSTS:
+        try:
+            from app.compat.adapters.gemini import inject_v1beta_gemini_safety_off
+            upstream_payload = inject_v1beta_gemini_safety_off(
+                upstream_payload,
+                _upstream_url,
+                provider_name=str(provider_name or ""),
+                provider_format=str(provider_config.get("format", "openai") or ""),
+                target_model=str(target_model or ""),
+            )
+        except Exception:
+            pass
     # Per-connection proxy_bypass (D3): resolve the effective egress proxy ONCE
     # for this request. A connection with proxy_bypass: true yields None here,
     # so both client branches below resolve to DIRECT (no-proxy) clients. The
@@ -13380,11 +13902,21 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
     # rebuild — e.g. the thinking-degradation retry below — keeps byte-for-byte
     # stable prefixes for implicit prompt caching.
     def _build_req(payload_dict: dict):
+        _clean_payload = payload_dict
+        if isinstance(payload_dict, dict):
+            _has_bsl_top = any(isinstance(k, str) and k.startswith("_bsl_") for k in payload_dict)
+            _meta_raw = payload_dict.get("metadata")
+            _has_bsl_meta = isinstance(_meta_raw, dict) and any(
+                isinstance(k, str) and k.startswith("_bsl_") for k in _meta_raw
+            )
+            if _has_bsl_top or _has_bsl_meta:
+                _clean_payload = dict(payload_dict)
+                _strip_bsl_internal_metadata(_clean_payload)
         return client.build_request(
             "POST",
             _upstream_url,
             headers=_strip_bsl_identity_headers(headers),
-            content=json.dumps(payload_dict, sort_keys=True).encode("utf-8"),
+            content=json.dumps(_clean_payload, sort_keys=True).encode("utf-8"),
         )
 
     # Defensive serialization: if the payload contains unencodable characters,
@@ -13512,7 +14044,21 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
         # non-Gemini single-model stream path (raw_upstream) that has no other
         # per-connection deadline. Body/reasoning latency after headers is NOT
         # bounded here — that stays owned by the stall watchdog.
-        _hw_timeout = max(1.0, min(HEADER_WAIT_TIMEOUT, _chain_budget_remaining()))
+        _next_combo_idx = (
+            (_retry_state["idx"] + 1)
+            if isinstance(_retry_state, dict) and "idx" in _retry_state
+            else 1
+        )
+        _has_combo_fallback = _has_distinct_chain_fallback(
+            active_chain, _next_combo_idx, provider_name, target_model
+        )
+        _hw_base = _header_wait_timeout_for(
+            provider_name,
+            target_model,
+            has_fallback=_has_combo_fallback,
+            prompt_tokens=_numesai_est_prompt_tokens,
+        )
+        _hw_timeout = max(1.0, min(_hw_base, _chain_budget_remaining()))
         try:
             _resp = await asyncio.wait_for(
                 client.send(_active_req, stream=True),
@@ -13557,9 +14103,23 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     # leaves the caller with a valid (open) response.
                     _resp = await asyncio.wait_for(
                         client.send(_active_req, stream=True),
-                        timeout=max(1.0, min(HEADER_WAIT_TIMEOUT, _chain_budget_remaining())),
+                        timeout=max(
+                            1.0,
+                            min(
+                                _header_wait_timeout_for(
+                                    provider_name,
+                                    target_model,
+                                    has_fallback=_has_combo_fallback,
+                                    prompt_tokens=_numesai_est_prompt_tokens,
+                                ),
+                                _chain_budget_remaining(),
+                            ),
+                        ),
                     )
                     await _old_resp.aclose()
+                except asyncio.CancelledError:
+                    await _close_agen_shielded(_old_resp, timeout=DRAIN_CLEANUP_TIMEOUT_S)
+                    raise
                 except Exception as _oauth_retry_err:
                     print(
                         f"[OAuth-401Retry] {provider_name} refresh+retry failed: "
@@ -13920,6 +14480,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                 stats, _emit, status_code, f"midstream_transport: {_mid_err}",
                 partial_text=getattr(_detector, "partial_text", "") or "",
             )
+        finally:
+            await _close_agen_shielded(_agen)
 
     client_label = "gemini" if client_wants_gemini else ("anthropic" if client_wants_anthropic else "openai")
     # Combo badge: when a combo matched, the combo alias (model) is the identity
@@ -14028,22 +14590,44 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
         return _st
 
     _probe_resp = None
+    _is_single_bslforge_gemini_lane = (
+        str(provider_name or "").strip().lower() in ("bslforge", "bsl-forge", "chat2api")
+        and ("gemini-paid" in str(target_model or "").lower() or "gemini-web" in str(target_model or "").lower())
+        and isinstance(active_chain, list)
+        and len(active_chain) >= 1
+        and not _has_distinct_chain_fallback(active_chain, 0, provider_name, target_model)
+    )
     if _should_probe_stream_status(
         is_stream, active_chain, client_wants_gemini
-    ) and not _should_serialize_kiro_single_key(config, provider_name, target_model):
+    ) and not _should_serialize_kiro_single_key(config, provider_name, target_model) and not _is_single_bslforge_gemini_lane:
         try:
             # RC6: bound the pre-header wait for OpenAI/Anthropic combo streams.
             # On timeout, re-raise as a transport error so the existing
             # `except Exception as _probe_err` handler below benches this leaf
             # and advances the combo chain — exactly the dead-leaf path.
+            _probe_next_idx = (
+                (_retry_state["idx"] + 1)
+                if isinstance(_retry_state, dict) and "idx" in _retry_state
+                else 1
+            )
+            _has_probe_combo_fallback = _has_distinct_chain_fallback(
+                active_chain, _probe_next_idx, provider_name, target_model
+            )
+            _probe_hw_timeout = _header_wait_timeout_for(
+                provider_name,
+                target_model,
+                has_fallback=_has_probe_combo_fallback,
+                prompt_tokens=_numesai_est_prompt_tokens,
+            )
+            _eff_probe_hw_timeout = max(1.0, min(_probe_hw_timeout, _chain_budget_remaining()))
             try:
                 _probe_resp = await asyncio.wait_for(
                     client.send(req, stream=True),
-                    timeout=max(1.0, min(HEADER_WAIT_TIMEOUT, _chain_budget_remaining())),
+                    timeout=_eff_probe_hw_timeout,
                 )
             except asyncio.TimeoutError as _hdr_to:
                 raise httpx.ReadTimeout(
-                    f"upstream header wait exceeded {HEADER_WAIT_TIMEOUT}s"
+                    f"upstream header wait exceeded {_eff_probe_hw_timeout:.1f}s"
                 ) from _hdr_to
             if _probe_resp.status_code == 401 and active_conn and (active_conn.get("token_type") == "oauth" or active_conn.get("refresh_token")):
                 await _probe_resp.aclose()
@@ -14053,7 +14637,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                 req = _build_req(upstream_payload)
                 _probe_resp = await asyncio.wait_for(
                     client.send(req, stream=True),
-                    timeout=max(1.0, min(HEADER_WAIT_TIMEOUT, _chain_budget_remaining())),
+                    timeout=max(1.0, min(_probe_hw_timeout, _chain_budget_remaining())),
                 )
             _capture_rate_limit_headers(provider_name, _active_conn_index, _probe_resp.headers)
             if _probe_resp.status_code == 200:
@@ -14097,13 +14681,14 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     _new_req = _build_req(_stripped_payload)
                     
                     try:
+                        _eff_strip_hw = max(1.0, min(_probe_hw_timeout, _chain_budget_remaining()))
                         _probe_resp = await asyncio.wait_for(
                             client.send(_new_req, stream=True),
-                            timeout=max(1.0, min(HEADER_WAIT_TIMEOUT, _chain_budget_remaining())),
+                            timeout=_eff_strip_hw,
                         )
                     except asyncio.TimeoutError as _hdr_to:
                         raise httpx.ReadTimeout(
-                            f"upstream header wait exceeded {HEADER_WAIT_TIMEOUT}s"
+                            f"upstream header wait exceeded {_eff_strip_hw:.1f}s"
                         ) from _hdr_to
                         
                     upstream_payload = _stripped_payload
@@ -14141,7 +14726,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             _new_req = _build_req(_reframed_payload)
                             _new_probe = await asyncio.wait_for(
                                 client.send(_new_req, stream=True),
-                                timeout=max(1.0, min(HEADER_WAIT_TIMEOUT, _chain_budget_remaining())),
+                                timeout=max(1.0, min(_probe_hw_timeout, _chain_budget_remaining())),
                             )
                             await _probe_resp.aclose()
                             _probe_resp = _new_probe
@@ -14360,9 +14945,11 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                 # non-SSE body it cannot parse as a stream — so an OpenAI- or
                 # Anthropic-shaped client hangs exactly like the Gemini one did.
                 # This is the 502/503 freeze on non-Gemini clients.
+                _err_tail = " ".join(str(_err_text_short or "").split())[:160]
                 _exhausted_msg = (
                     f"All combo chain entries failed for '{model}'. "
                     f"Last: upstream {_probe_resp.status_code}"
+                    + (f" ({_err_tail})" if _err_tail else "")
                 )
                 if is_stream:
                     async def _sse_probe_error():
@@ -14422,10 +15009,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                 )
         except BaseException as _probe_base_err:
             if _probe_resp is not None:
-                try:
-                    await _probe_resp.aclose()
-                except BaseException:
-                    pass
+                await _close_agen_shielded(_probe_resp, timeout=DRAIN_CLEANUP_TIMEOUT_S)
                 _probe_resp = None
             # BUG R1 FIX: _ComboWrapRestart and _ComboFallbackNeeded are control-flow
             # sentinels raised from probe_exhausted — never swallow them as probe network
@@ -14450,6 +15034,10 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                 combo=_combo_label,
             )
             _next_idx = (_retry_state['idx'] + 1) if _retry_state else 1
+            if isinstance(_probe_err, httpx.ConnectError) and active_chain and not _has_untried_sibling_conns():
+                _next_idx = _skip_duplicate_chain_entries_on_connect_error(
+                    active_chain, _next_idx, provider_name, target_model
+                )
             if active_chain and (_next_idx < len(active_chain) or _has_untried_sibling_conns()) and _chain_budget_remaining() > 0:
                 print(f"[Combo Fallback] '{model}' stream network error for {target_model}/{provider_name}: {_probe_err} — advancing to entry {_next_idx}")
                 # MULTI-KEY FAILOVER: mark this leaf's connection as tried
@@ -14533,12 +15121,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     async for _ch in source:
                         yield _ch
                 finally:
-                    _aclose = getattr(source, "aclose", None)
-                    if _aclose is not None:
-                        try:
-                            await _aclose()
-                        except Exception:
-                            pass
+                    await _close_agen_shielded(source)
                 return
 
             from app.middleware.fel_wiring import FelStreamObserver as _PeekObs
@@ -14637,23 +15220,44 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             "attempt": 1,
                             "stream": True,
                         })
+                        _rec_fam = detect_family(target_model, provider_name)
                         if request_id:
                             obs.note_fel_context(
                                 request_id,
-                                fel=detect_family(target_model, provider_name),
+                                fel=_rec_fam,
                                 refusal_class="recovered",
                             )
-                        _rec_body = build_recovery_body({
-                            **body,
-                            "messages": list(body["messages"]) + [
-                                {"role": "assistant", "content": _peek_text},
-                            ],
-                        }, _fel, _rec_profile)
+                        _prev_rec_attempts = int(getattr(request.state, "bsl_fel_stream_rec_attempts", 0) or 0)
+                        request.state.bsl_fel_stream_rec_attempts = _prev_rec_attempts + 1
+                        if _rec_fam == "gemini" or client_wants_gemini:
+                            _rec_src_body = body
+                        else:
+                            _rec_src_body = {
+                                **body,
+                                "messages": list(body["messages"]) + [
+                                    {"role": "assistant", "content": _peek_text},
+                                ],
+                            }
+                        _rec_body = build_recovery_body(
+                            _rec_src_body, _fel, _rec_profile
+                        )
+                        if _rec_body is None:
+                            raise ValueError("build_recovery_body returned None")
                         _rec_body["stream"] = True
-                        _rec_retry_state = None if not _retry_state else {
-                            **_retry_state,
-                            "idx": _retry_state.get("idx", 0),
-                        }
+                        _advance_slot = 1 if _prev_rec_attempts >= 1 else 0
+                        if _retry_state:
+                            _rec_retry_state = {
+                                **_retry_state,
+                                "idx": _retry_state.get("idx", 0) + _advance_slot,
+                            }
+                        elif _advance_slot and active_chain and len(active_chain) > 1:
+                            _rec_retry_state = {
+                                "chain": active_chain,
+                                "idx": 1,
+                                "original_model": original_model,
+                            }
+                        else:
+                            _rec_retry_state = None
                         _rec_resp = await _process_chat_completion(
                             _rec_body,
                             client_wants_anthropic,
@@ -14667,18 +15271,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                 async for _rc_chunk in _rec_resp.body_iterator:
                                     yield _rc_chunk
                             finally:
-                                _rec_aclose = getattr(_rec_resp.body_iterator, "aclose", None)
-                                if _rec_aclose is not None:
-                                    try:
-                                        await _rec_aclose()
-                                    except Exception:
-                                        pass
+                                await _close_agen_shielded(_rec_resp.body_iterator)
                                 _rec_bg = getattr(_rec_resp, "background", None)
                                 if _rec_bg is not None:
-                                    try:
-                                        await _rec_bg()
-                                    except Exception:
-                                        pass
+                                    await _await_shielded_bounded(
+                                        _rec_bg(), timeout=DRAIN_CLEANUP_TIMEOUT_S
+                                    )
                             return
                         elif getattr(_rec_resp, "body", None):
                             yield _rec_resp.body
@@ -14696,12 +15294,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     yield _b
             finally:
                 if not _source_closed:
-                    _aclose = getattr(source, "aclose", None)
-                    if _aclose is not None:
-                        try:
-                            await _aclose()
-                        except Exception:
-                            pass
+                    await _close_agen_shielded(source)
 
         async def _client_disconnected() -> bool:
             # Null-safe client-abort probe. Returns False when no Request is
@@ -14744,11 +15337,26 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                 higher level — see _chain_budget_remaining checks between
                 fallback attempts)
             """
-            async for chunk in raw_iter:
-                yield chunk
+            try:
+                async for chunk in raw_iter:
+                    yield chunk
+            finally:
+                await _close_agen_shielded(raw_iter)
 
         def _pump(raw_iter, emit, attempt: int = 0, label: str = "openai"):
             """Inner recoverable deadline ladder around a stall-watchdog passthrough."""
+            _has_next_leaf = bool(
+                active_chain
+                and (((_retry_state["idx"] + 1) if isinstance(_retry_state, dict) and "idx" in _retry_state else 1) < len(active_chain))
+            )
+            _header_elapsed_s = max(0.0, time.time() - start_time) if start_time else 0.0
+            _pre_ttft_to = _numesai_combo_pre_ttft_budget(
+                provider_name,
+                target_model,
+                has_fallback=_has_next_leaf,
+                elapsed_s=_header_elapsed_s,
+                prompt_tokens=_numesai_est_prompt_tokens,
+            )
             return _deadline_stall_pump(
                 _stall_watchdog(raw_iter),
                 attempt,
@@ -14767,6 +15375,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                 provider_name=provider_name,
                 config=config,
                 bench_fn=bench_leaf,
+                pre_ttft_timeout_s=_pre_ttft_to,
             )
 
         async def raw_upstream(_attempt: int = 0):
@@ -14989,7 +15598,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     _fel_v7_stream_enabled = _is_fel_v7_same_model_recovery_enabled(config, request)
                     _raw_ref_buf = (
                         StreamRefusalPreCommitBuffer()
-                        if provider_name != "kiro"
+                        if (provider_name != "kiro" and not is_uncensored_abliterated_model(target_model))
                         else None
                     )
 
@@ -15492,11 +16101,17 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                 yield _fl
                         else:
                             _filtered_eof = _filter_done_frames(list(_eof_ready))
+                            _severe_deg_eof = (
+                                bool(active_chain)
+                                and stats.get("in", 0) >= 50000
+                                and 0 < stats.get("out", 0) <= 30
+                                and len((getattr(_detector, "partial_text", "") or "").strip()) <= 120
+                            )
                             if (
                                 not _emit.emitted
                                 and stats.get("status") == 200
                                 and not stats.get("error")
-                                and not _detector_has_visible_body(_detector)
+                                and (not _detector_has_visible_body(_detector) or _severe_deg_eof)
                                 and getattr(_detector, "tool_call_chars", 0) == 0
                                 and not _is_empty_output_exempt(target_model)
                             ):
@@ -15546,8 +16161,9 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             )
                             _cont_chunks = 0
                             _cont_bytes = 0
+                            _cont_iter = _pump(_cont_resp.aiter_raw(), _emit, _attempt, "openai-cont")
                             try:
-                                async for _cc in _pump(_cont_resp.aiter_raw(), _emit, _attempt, "openai-cont"):
+                                async for _cc in _cont_iter:
                                     # Feed the continuation through the detector (2026-10-09):
                                     # this lane never fed it, so partial_text did not grow
                                     # (useless as a success signal here), _backfill_missing_usage
@@ -15562,10 +16178,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                     _emit.mark_emitted(_cc)
                                     yield _cc
                             finally:
-                                try:
-                                    await _cont_resp.aclose()
-                                except Exception:
-                                    pass
+                                await _close_agen_shielded(_cont_iter)
+                                await _close_agen_shielded(_cont_resp)
                         # Successful splice: restore the death's 502 to 200 so the
                         # finally-log and the 4xx terminal-frame guard report the
                         # truth (DEFECT B2). A failed splice keeps 502 truthfully.
@@ -15617,6 +16231,50 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         )
                     except Exception:
                         pass
+                    if (
+                        stats.get("in", 0) >= 50000
+                        and 0 < stats.get("out", 0) <= 30
+                        and not _delivered_terminal_refusal
+                        and getattr(_detector, "tool_call_chars", 0) == 0
+                        and not _is_empty_output_exempt(target_model)
+                    ):
+                        _deg_next = (_retry_state["idx"] + 1) if _retry_state else 1
+                        _has_sib_deg = _has_untried_sibling_conns()
+                        if (
+                            active_chain
+                            and (_deg_next < len(active_chain) or _has_sib_deg)
+                            and _emit.may_fallback("degenerate_output")
+                            and _chain_budget_remaining() > 0
+                        ):
+                            try:
+                                bench_leaf(
+                                    config, provider_name, target_model, 504,
+                                    "degenerate_output", 0,
+                                )
+                            except Exception:
+                                pass
+                            _deg_adv_idx = (
+                                (_retry_state["idx"] if (isinstance(_retry_state, dict) and "idx" in _retry_state) else 0)
+                                if (_deg_next >= len(active_chain) and _has_sib_deg)
+                                else _deg_next
+                            )
+                            _deg_st = _propagate_retry_state(
+                                _retry_state,
+                                {
+                                    "chain": active_chain,
+                                    "idx": _deg_adv_idx,
+                                    "cache_bp": _cache_breakpoints,
+                                    "original_model": original_model,
+                                    "deadline": _chain_deadline,
+                                },
+                            )
+                            print(
+                                f"[DegenerateGuard] '{model}' degenerate output "
+                                f"({stats.get('in', 0)} in / {stats.get('out', 0)} out) from "
+                                f"{target_model}/{provider_name} — advancing to entry {_deg_adv_idx}",
+                                flush=True,
+                            )
+                            raise _ComboFallbackNeeded(504, "degenerate_output", _deg_st)
                 if stats.get("status") == 200 and stats.get("out", 0) == 0 and not stats.get("ttft") and not _delivered_terminal_refusal:
                     _zero_next_idx = (_retry_state["idx"] + 1) if _retry_state else 1
                     if active_chain and _zero_next_idx < len(active_chain):
@@ -15815,6 +16473,10 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                 stats["status"] = 502 if isinstance(_te, httpx.TransportError) else 504
                 bench_leaf(config, provider_name, target_model, stats["status"], stats["error"], stats.get("out", 0))
                 _next_idx = (_retry_state["idx"] + 1) if _retry_state else 1
+                if isinstance(_te, httpx.ConnectError) and active_chain and not _has_untried_sibling_conns():
+                    _next_idx = _skip_duplicate_chain_entries_on_connect_error(
+                        active_chain, _next_idx, provider_name, target_model
+                    )
                 if active_chain and _next_idx < len(active_chain):
                     _fb_retry_state = _propagate_retry_state(
                         _retry_state,
@@ -15944,6 +16606,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         pass
                     return
                 _raw_source = raw_upstream(_attempt)
+                _active_sub_iter = None
                 _retry_again = False
                 try:
                     async for _c in _raw_source:
@@ -15966,7 +16629,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     stats["ttft"] = 0.0
                     stats["out"] = 0
                     stats["error"] = None
-                    async for _fc in _dispatch_fel_v7_same_model_stream(
+                    _active_sub_iter = _dispatch_fel_v7_same_model_stream(
                         _rr_raw,
                         client_wants_anthropic=client_wants_anthropic,
                         client_wants_gemini=client_wants_gemini,
@@ -15978,7 +16641,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         original_model=original_model,
                         chain_deadline=_chain_deadline,
                         request=request,
-                    ):
+                    )
+                    async for _fc in _active_sub_iter:
                         yield _fc
                     return
                 except _TerminalClassifierRefusalSSE as _tcr_raw:
@@ -16043,10 +16707,13 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                     yield f'data: {{"error": {{"message": "fallback_failed", "type": "proxy_error"}}}}\n\n'.encode("utf-8")
                                     yield b"data: [DONE]\n\n"
                                 return
+                            _active_sub_iter = _ns_iter
                             async for _fc in _ns_iter:
                                 yield _fc
                             return
                         except _ComboWrapRestart as _ns_wrap:
+                            await _close_agen_shielded(_active_sub_iter)
+                            _active_sub_iter = None
                             if _retry_state is None:
                                 # ROOT pass: absorb the wrap, loop with the
                                 # wrapped state (deadline re-armed by the
@@ -16094,13 +16761,10 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         pass
                     return
                 finally:
-                    # LEAK FIX (2026-08-02): close the source generator so a client
-                    # disconnect reaches its finally and closes the upstream
-                    # response. `async for` alone does NOT do this.
-                    try:
-                        await _raw_source.aclose()
-                    except BaseException:
-                        pass
+                    # LEAK FIX (2026-08-02) + ANYIO SHIELD FIX: close active fallback
+                    # and source generators under CancelScope(shield=True).
+                    await _close_agen_shielded(_active_sub_iter)
+                    await _close_agen_shielded(_raw_source)
                 if not _retry_again:
                     return
 
@@ -16267,7 +16931,11 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             _codex_pre_buf = []
                             _ae_ref_buf = (
                                 StreamRefusalPreCommitBuffer()
-                                if (provider_name != "kiro" and _is_fel_v7_same_model_recovery_enabled(config, request))
+                                if (
+                                    provider_name != "kiro"
+                                    and _is_fel_v7_same_model_recovery_enabled(config, request)
+                                    and not is_uncensored_abliterated_model(target_model)
+                                )
                                 else None
                             )
 
@@ -16710,8 +17378,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                 )
 
                     async def _raw_ok_chain():
-                        async for _c in _raw_ok():
-                            yield _c
+                        _raw_gen = _raw_ok()
+                        try:
+                            async for _c in _raw_gen:
+                                yield _c
+                        finally:
+                            await _close_agen_shielded(_raw_gen)
                         if should_splice_continuation(
                             truncated=_detector.truncated,
                             transport_died_partial=stats.get(TRANSPORT_DIED_PARTIAL_FLAG),
@@ -16741,20 +17413,19 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                     )
                                     _cont_chunks = 0
                                     _cont_bytes = 0
+                                    _cont_iter = _transport_guarded(_pump(_cont_resp.aiter_raw(), _emit, _attempt, "anthropic-egress-cont"), stats, _emit)
                                     try:
                                         # No _detector.feed here: this lane's chunks reach the
                                         # detector through the outer normalizer/pump path, and
                                         # feeding raw OpenAI SSE into a lane whose client output
                                         # is Anthropic SSE would double-count.
-                                        async for _cc in _transport_guarded(_pump(_cont_resp.aiter_raw(), _emit, _attempt, "anthropic-egress-cont"), stats, _emit):
+                                        async for _cc in _cont_iter:
                                             _cont_chunks += 1
                                             _cont_bytes += len(_cc) if _cc else 0
                                             yield _cc
                                     finally:
-                                        try:
-                                            await _cont_resp.aclose()
-                                        except Exception:
-                                            pass
+                                        await _close_agen_shielded(_cont_iter)
+                                        await _close_agen_shielded(_cont_resp)
                                     # Successful splice: restore the death's 502 to 200 (DEFECT
                                     # B2) so the finally-log and the 4xx terminal-frame guard
                                     # report the truth. A failed splice keeps 502 truthfully.
@@ -16938,6 +17609,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             pass
                         return
                     _src = egress_stream(_attempt)
+                    _active_sub_iter = None
                     _retry_again = False
                     try:
                         async for _c in _src:
@@ -16960,7 +17632,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         stats["ttft"] = 0.0
                         stats["out"] = 0
                         stats["error"] = None
-                        async for _fc in _dispatch_fel_v7_same_model_stream(
+                        _active_sub_iter = _dispatch_fel_v7_same_model_stream(
                             _rr_egr,
                             client_wants_anthropic=client_wants_anthropic,
                             client_wants_gemini=client_wants_gemini,
@@ -16972,7 +17644,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             original_model=original_model,
                             chain_deadline=_chain_deadline,
                             request=request,
-                        ):
+                        )
+                        async for _fc in _active_sub_iter:
                             yield _fc
                         return
                     except _TerminalClassifierRefusalSSE as _tcr_egr:
@@ -17027,10 +17700,13 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                         yield f'data: {{"error": {{"message": "fallback_failed", "type": "proxy_error"}}}}\n\n'.encode("utf-8")
                                         yield b"data: [DONE]\n\n"
                                     return
+                                _active_sub_iter = _ns_iter
                                 async for _fc in _ns_iter:
                                     yield _fc
                                 return
                             except _ComboWrapRestart as _ns_wrap:
+                                await _close_agen_shielded(_active_sub_iter)
+                                _active_sub_iter = None
                                 if _retry_state is None:
                                     _ns_backoff = float(getattr(_ns_wrap, "backoff", 0) or 0)
                                     _ns_state = _ns_wrap.retry_state
@@ -17067,10 +17743,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             pass
                         return
                     finally:
-                        try:
-                            await _src.aclose()
-                        except BaseException:
-                            pass
+                        await _close_agen_shielded(_active_sub_iter)
+                        await _close_agen_shielded(_src)
                     if not _retry_again:
                         return
 
@@ -17291,19 +17965,42 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                 for _k in ("glm-5.3", "gemini-4-", "qwen3.8", "deepseek-v4", "-max", "-high")
                             )
                         )
-                        _conn_timeout = HEADER_WAIT_TIMEOUT if _is_slow_header_lane else GEMINI_EGRESS_CONNECT_TIMEOUT
+                        _has_conn_combo_fallback = bool(
+                            active_chain
+                            and (((_retry_state["idx"] + 1) if isinstance(_retry_state, dict) and "idx" in _retry_state else 1) < len(active_chain))
+                        )
+                        _conn_timeout = (
+                            _header_wait_timeout_for(
+                                provider_name,
+                                target_model,
+                                has_fallback=_has_conn_combo_fallback,
+                                prompt_tokens=_numesai_est_prompt_tokens,
+                            )
+                            if _is_slow_header_lane
+                            else GEMINI_EGRESS_CONNECT_TIMEOUT
+                        )
                         _conn_deadline = asyncio.get_running_loop().time() + _conn_timeout
 
-                        async def _cancel_connection_task():
+                        async def _cancel_connection_task(*, from_unwind: bool = False):
                             if not _conn_task.done():
                                 _conn_task.cancel()
+                            if from_unwind:
+                                with _cancel_shield_scope():
+                                    try:
+                                        _done_ct, _pend_ct = await asyncio.wait({_conn_task}, timeout=DRAIN_CLEANUP_TIMEOUT_S)
+                                        if _done_ct and not _conn_task.cancelled():
+                                            _leaked = _conn_task.result()
+                                            if _leaked is not None and hasattr(_leaked, 'aclose'):
+                                                await _close_agen_shielded(_leaked)
+                                        elif _pend_ct:
+                                            _conn_task.add_done_callback(_consume_abandoned_task_exc)
+                                    except BaseException:
+                                        pass
+                                return
                             try:
                                 _leaked = await _conn_task
                                 if _leaked is not None and hasattr(_leaked, 'aclose'):
-                                    try:
-                                        await _leaked.aclose()
-                                    except Exception:
-                                        pass
+                                    await _close_agen_shielded(_leaked)
                             except asyncio.CancelledError:
                                 # BUG I: this used to be `except (CancelledError,
                                 # Exception): pass`, which discarded BOTH the
@@ -17341,7 +18038,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                     if _should_mark_client_disconnected(stats):
                                         stats["error"] = "client_disconnected"
                                         stats["status"] = 499
-                                    await _cancel_connection_task()
+                                    await _cancel_connection_task(from_unwind=True)
                                     return
                                 if asyncio.get_running_loop().time() >= _conn_deadline:
                                     await _cancel_connection_task()
@@ -17352,7 +18049,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                 yield b": keepalive\n\n"
                             resp = await _conn_task
                         except (GeneratorExit, asyncio.CancelledError):
-                            await _cancel_connection_task()
+                            await _cancel_connection_task(from_unwind=True)
                             if _should_mark_client_disconnected(stats):
                                 stats["error"] = stats["error"] or "client_disconnected"
                                 stats["status"] = 499
@@ -17440,133 +18137,137 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             _codex_pre_buf = []
                             buffer = ""
                             _raw_utf8_dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
-                            async for chunk in _transport_guarded(_pump(resp.aiter_raw(), _emit, 0, "gemini"), stats, _emit):
-                                _detector.feed(chunk)
-                                if await _client_disconnected():
-                                    if _should_mark_client_disconnected(stats):
-                                        stats["error"] = stats["error"] or "client_disconnected"
-                                        stats["status"] = 499
-                                    break
-                                try:
-                                    _c = _raw_utf8_dec.decode(chunk)
-                                    if stats["ttft"] == 0.0 and provider_name != "codex":
-                                        _is_anthropic_content = (
-                                            '"text_delta"' in _c or
-                                            '"content_block_delta"' in _c or
-                                            '"message_delta"' in _c or
-                                            '"thinking_delta"' in _c or
-                                            '"input_json_delta"' in _c
-                                        )
-                                        if _is_anthropic_fmt:
-                                            if _is_anthropic_content:
-                                                stats["ttft"] = time.time() - start_time
-                                        else:
-                                            _is_openai_content = _openai_chunk_carries_output(_c)
-                                            _is_gemini_content = (
-                                                '"candidates"' in _c or
-                                                '"parts"' in _c or
-                                                '"role":"' in _c
+                            _gem_tg = _transport_guarded(_pump(resp.aiter_raw(), _emit, 0, "gemini"), stats, _emit)
+                            try:
+                                async for chunk in _gem_tg:
+                                    _detector.feed(chunk)
+                                    if await _client_disconnected():
+                                        if _should_mark_client_disconnected(stats):
+                                            stats["error"] = stats["error"] or "client_disconnected"
+                                            stats["status"] = 499
+                                        break
+                                    try:
+                                        _c = _raw_utf8_dec.decode(chunk)
+                                        if stats["ttft"] == 0.0 and provider_name != "codex":
+                                            _is_anthropic_content = (
+                                                '"text_delta"' in _c or
+                                                '"content_block_delta"' in _c or
+                                                '"message_delta"' in _c or
+                                                '"thinking_delta"' in _c or
+                                                '"input_json_delta"' in _c
                                             )
-                                            if _is_openai_content or _is_gemini_content or _is_anthropic_content:
-                                                stats["ttft"] = time.time() - start_time
-                                    buffer += _c
-                                    lines = buffer.split("\n")
-                                    buffer = lines.pop()
-                                    for line in lines:
-                                        stripped = line.strip()
-                                        if stripped == "data: [DONE]":
-                                            stats["stream_completed"] = True
-                                            continue
-                                        if not stripped.startswith("data:"):
-                                            continue
-                                        try:
-                                            dj = json.loads(stripped[5:].lstrip())
-                                        except json.JSONDecodeError:
-                                            continue
-                                        if _is_responses_provider(provider_name, provider_config) and _codex_event_carries_output(dj):
-                                            if stats["ttft"] == 0.0:
-                                                stats["ttft"] = time.time() - start_time
-                                        _expl_fail = _explicit_sse_failure_event(dj)
-                                        if _expl_fail is not None:
-                                            _rf_sc, _rf_msg = _expl_fail
-                                            _log_upstream_http_error_forensics(
-                                                _rf_sc, provider_name, target_model,
-                                                active_conn, _active_conn_index, _rf_msg,
-                                            )
-                                            if not _emit.emitted and _is_responses_provider(provider_name, provider_config) and _rf_sc == 503 and _codex_overload_attempt < _CODEX_OVERLOAD_MAX:
-                                                _codex_overload_attempt += 1
-                                                _codex_retry_overload = True
-                                                print(
-                                                    f"[CodexOverloadRetry] {provider_name}/{target_model} conn={_active_conn_index} "
-                                                    f"transient 503 ({_rf_msg[:120]}) — retrying same account "
-                                                    f"({_codex_overload_attempt}/{_CODEX_OVERLOAD_MAX})",
-                                                    flush=True,
+                                            if _is_anthropic_fmt:
+                                                if _is_anthropic_content:
+                                                    stats["ttft"] = time.time() - start_time
+                                            else:
+                                                _is_openai_content = _openai_chunk_carries_output(_c)
+                                                _is_gemini_content = (
+                                                    '"candidates"' in _c or
+                                                    '"parts"' in _c or
+                                                    '"role":"' in _c
                                                 )
-                                                break
-                                            stats["status"] = _rf_sc
-                                            stats["error"] = _rf_msg
-                                            if not _emit.emitted:
+                                                if _is_openai_content or _is_gemini_content or _is_anthropic_content:
+                                                    stats["ttft"] = time.time() - start_time
+                                        buffer += _c
+                                        lines = buffer.split("\n")
+                                        buffer = lines.pop()
+                                        for line in lines:
+                                            stripped = line.strip()
+                                            if stripped == "data: [DONE]":
+                                                stats["stream_completed"] = True
+                                                continue
+                                            if not stripped.startswith("data:"):
+                                                continue
+                                            try:
+                                                dj = json.loads(stripped[5:].lstrip())
+                                            except json.JSONDecodeError:
+                                                continue
+                                            if _is_responses_provider(provider_name, provider_config) and _codex_event_carries_output(dj):
+                                                if stats["ttft"] == 0.0:
+                                                    stats["ttft"] = time.time() - start_time
+                                            _expl_fail = _explicit_sse_failure_event(dj)
+                                            if _expl_fail is not None:
+                                                _rf_sc, _rf_msg = _expl_fail
+                                                _log_upstream_http_error_forensics(
+                                                    _rf_sc, provider_name, target_model,
+                                                    active_conn, _active_conn_index, _rf_msg,
+                                                )
+                                                if not _emit.emitted and _is_responses_provider(provider_name, provider_config) and _rf_sc == 503 and _codex_overload_attempt < _CODEX_OVERLOAD_MAX:
+                                                    _codex_overload_attempt += 1
+                                                    _codex_retry_overload = True
+                                                    print(
+                                                        f"[CodexOverloadRetry] {provider_name}/{target_model} conn={_active_conn_index} "
+                                                        f"transient 503 ({_rf_msg[:120]}) — retrying same account "
+                                                        f"({_codex_overload_attempt}/{_CODEX_OVERLOAD_MAX})",
+                                                        flush=True,
+                                                    )
+                                                    break
+                                                stats["status"] = _rf_sc
+                                                stats["error"] = _rf_msg
+                                                if not _emit.emitted:
+                                                    _fel_v7_guard_sse_refusal(
+                                                        "gemini/explicit",
+                                                        _rf_sc, _rf_msg,
+                                                        body=body, _retry_state=_retry_state,
+                                                        config=config, request=request,
+                                                        provider_name=provider_name,
+                                                        target_model=target_model,
+                                                    )
+                                                bench_leaf(config, provider_name, target_model, _rf_sc, _rf_msg, 0)
+                                                if not _emit.emitted:
+                                                    _raise_gemini_combo_fallback(_rf_sc, _rf_msg, _emit)
+                                                else:
+                                                    # REQ-1 (P0, 2026-10-30): post-content explicit
+                                                    # failure — same-provider continuation only.
+                                                    _flag_post_content_explicit_sse_failure(stats, _emit)
+                                            _inl_gem = _detect_inline_upstream_error_from_sse_event(dj) if not _emit.emitted else None
+                                            if _inl_gem is not None:
+                                                _inl_sc, _inl_msg = _inl_gem
+                                                stats["ttft"] = 0.0
+                                                stats["status"] = _inl_sc
+                                                stats["error"] = _inl_msg
+                                                _codex_pre_buf.clear()
                                                 _fel_v7_guard_sse_refusal(
-                                                    "gemini/explicit",
-                                                    _rf_sc, _rf_msg,
+                                                    "gemini/inline",
+                                                    _inl_sc, _inl_msg,
                                                     body=body, _retry_state=_retry_state,
                                                     config=config, request=request,
                                                     provider_name=provider_name,
                                                     target_model=target_model,
                                                 )
-                                            bench_leaf(config, provider_name, target_model, _rf_sc, _rf_msg, 0)
-                                            if not _emit.emitted:
-                                                _raise_gemini_combo_fallback(_rf_sc, _rf_msg, _emit)
-                                            else:
-                                                # REQ-1 (P0, 2026-10-30): post-content explicit
-                                                # failure — same-provider continuation only.
-                                                _flag_post_content_explicit_sse_failure(stats, _emit)
-                                        _inl_gem = _detect_inline_upstream_error_from_sse_event(dj) if not _emit.emitted else None
-                                        if _inl_gem is not None:
-                                            _inl_sc, _inl_msg = _inl_gem
-                                            stats["ttft"] = 0.0
-                                            stats["status"] = _inl_sc
-                                            stats["error"] = _inl_msg
+                                                bench_leaf(config, provider_name, target_model, _inl_sc, _inl_msg, 0)
+                                                if not _emit.emitted:
+                                                    _raise_gemini_combo_fallback(_inl_sc, _inl_msg, _emit)
+                                                    break
+                                            _mark_stream_completed_if_terminal(stats, dj)
+                                            _u_gem = _usage_from_sse_data(dj)
+                                            if _u_gem:
+                                                _merge_usage_into_stats(stats, _u_gem)
+                                                record_cache_warmth(provider_name, _active_conn_index, _u_gem, tools_config=config.get("tools", {}))
+                                    except (_ComboFallbackNeeded, _ComboWrapRestart, _DeadlineRetryNeeded, _RefusalSameModelRetryNeeded, _TerminalClassifierRefusalSSE):
+                                        raise
+                                    except Exception:
+                                        pass
+                                    if _codex_retry_overload:
+                                        break
+                                    if (
+                                        isinstance(stats.get("error"), str)
+                                        and stats["error"].startswith("inline_upstream_error:")
+                                        and not _emit.emitted
+                                    ):
+                                        break
+                                    if _is_responses_provider(provider_name, provider_config):
+                                        if stats["ttft"] > 0.0 or stats.get("stream_completed") or stats.get("error"):
+                                            for _pb in _codex_pre_buf:
+                                                yield _pb
                                             _codex_pre_buf.clear()
-                                            _fel_v7_guard_sse_refusal(
-                                                "gemini/inline",
-                                                _inl_sc, _inl_msg,
-                                                body=body, _retry_state=_retry_state,
-                                                config=config, request=request,
-                                                provider_name=provider_name,
-                                                target_model=target_model,
-                                            )
-                                            bench_leaf(config, provider_name, target_model, _inl_sc, _inl_msg, 0)
-                                            if not _emit.emitted:
-                                                _raise_gemini_combo_fallback(_inl_sc, _inl_msg, _emit)
-                                                break
-                                        _mark_stream_completed_if_terminal(stats, dj)
-                                        _u_gem = _usage_from_sse_data(dj)
-                                        if _u_gem:
-                                            _merge_usage_into_stats(stats, _u_gem)
-                                            record_cache_warmth(provider_name, _active_conn_index, _u_gem, tools_config=config.get("tools", {}))
-                                except (_ComboFallbackNeeded, _ComboWrapRestart, _DeadlineRetryNeeded, _RefusalSameModelRetryNeeded, _TerminalClassifierRefusalSSE):
-                                    raise
-                                except Exception:
-                                    pass
-                                if _codex_retry_overload:
-                                    break
-                                if (
-                                    isinstance(stats.get("error"), str)
-                                    and stats["error"].startswith("inline_upstream_error:")
-                                    and not _emit.emitted
-                                ):
-                                    break
-                                if _is_responses_provider(provider_name, provider_config):
-                                    if stats["ttft"] > 0.0 or stats.get("stream_completed") or stats.get("error"):
-                                        for _pb in _codex_pre_buf:
-                                            yield _pb
-                                        _codex_pre_buf.clear()
-                                        yield chunk
+                                            yield chunk
+                                        else:
+                                            _codex_pre_buf.append(chunk)
                                     else:
-                                        _codex_pre_buf.append(chunk)
-                                else:
-                                    yield chunk
+                                        yield chunk
+                            finally:
+                                await _close_agen_shielded(_gem_tg)
                             if _codex_retry_overload:
                                 try:
                                     await resp.aclose()
@@ -17605,8 +18306,11 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         openai_source = _raw_ok()
 
                     async def _openai_source_chain():
-                        async for _c in openai_source:
-                            yield _c
+                        try:
+                            async for _c in openai_source:
+                                yield _c
+                        finally:
+                            await _close_agen_shielded(openai_source)
                         if should_splice_continuation(
                             truncated=_detector.truncated,
                             transport_died_partial=stats.get(TRANSPORT_DIED_PARTIAL_FLAG),
@@ -17636,6 +18340,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                     )
                                     _cont_chunks = 0
                                     _cont_bytes = 0
+                                    _cont_raw = None
+                                    _cont_src = None
                                     try:
                                         _cont_raw = _transport_guarded(_pump(_cont_resp.aiter_raw(), _emit, 0, "gemini-cont"), stats, _emit)
                                         if _is_responses_provider(provider_name, provider_config):
@@ -17654,10 +18360,10 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                             _cont_bytes += len(_cc) if _cc else 0
                                             yield _cc
                                     finally:
-                                        try:
-                                            await _cont_resp.aclose()
-                                        except Exception:
-                                            pass
+                                        await _close_agen_shielded(_cont_src)
+                                        if _cont_raw is not _cont_src:
+                                            await _close_agen_shielded(_cont_raw)
+                                        await _close_agen_shielded(_cont_resp)
                                     # Successful splice: restore the death's 502 to 200 (DEFECT
                                     # B2) so the finally-log and the 4xx terminal-frame guard
                                     # below report the truth. A failed splice keeps 502 truthfully.
@@ -17672,8 +18378,9 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
 
                     async def _drain_openai_source():
                         nonlocal _drain_err
+                        _chain_gen = _openai_source_chain()
                         try:
-                            async for _c in _openai_source_chain():
+                            async for _c in _chain_gen:
                                 await _q.put(_c)
                         except (_ComboFallbackNeeded, _ComboWrapRestart, _DeadlineRetryNeeded) as _cf:
                             _drain_err = _cf
@@ -17687,6 +18394,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         except Exception as _de:
                             _drain_err = _de
                         finally:
+                            await _close_agen_shielded(_chain_gen)
                             await _q.put(_SENTINEL)
 
                     _drain_task = asyncio.ensure_future(_drain_openai_source())
@@ -17924,13 +18632,16 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                                 yield _payload
                                                 continue
                                             if _is_thought_only:
-                                                if _thought_buf_bytes + len(_payload) <= GEMINI_THOUGHT_BUFFER_CAP_BYTES:
+                                                if (
+                                                    not is_uncensored_abliterated_model(target_model)
+                                                    and _thought_buf_bytes + len(_payload) <= GEMINI_THOUGHT_BUFFER_CAP_BYTES
+                                                ):
                                                     _thought_buf.append(_payload)
                                                     _thought_buf_bytes += len(_payload)
                                                     continue
-                                                # Cap exceeded: flush held thoughts and commit reasoning pane,
-                                                # while keeping _delivered_body_or_tool=False so RC-1 still
-                                                # protects end-of-stream against empty body/tool turns.
+                                                # Uncensored/abliterated models (e.g. kimi-k3-abliterated) or cap exceeded:
+                                                # flush held thoughts and commit reasoning pane immediately so Lite receives
+                                                # live `{thought: true}` frames and extends TTFT instead of 499-aborting.
                                                 for _held in _thought_buf:
                                                     yield _held
                                                 _thought_buf.clear()
@@ -17964,7 +18675,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
 
                                         # _is_body_content is True here.
                                         if not emitted_model_data:
-                                            if not _has_tool_or_media:
+                                            if not _has_tool_or_media and not is_uncensored_abliterated_model(target_model):
                                                 _precommit_vis_text_acc += _frame_vis_text
                                                 _g_is_ref, _g_ref_rsn = detect_upstream_refusal(
                                                     _precommit_vis_text_acc,
@@ -18508,6 +19219,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                 # retries are converted to terminal frames here after one raise.
                 # Combo fallback still advances via _ComboFallbackNeeded as usual.
                 _source = gemini_egress_stream()
+                _active_sub_iter = None
                 try:
                     async for _c in _source:
                         yield _c
@@ -18537,7 +19249,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     stats["ttft"] = 0.0
                     stats["out"] = 0
                     stats["error"] = None
-                    async for _fc in _dispatch_fel_v7_same_model_stream(
+                    _active_sub_iter = _dispatch_fel_v7_same_model_stream(
                         _rr_gem,
                         client_wants_anthropic=client_wants_anthropic,
                         client_wants_gemini=client_wants_gemini,
@@ -18549,7 +19261,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         original_model=original_model,
                         chain_deadline=_chain_deadline,
                         request=request,
-                    ):
+                    )
+                    async for _fc in _active_sub_iter:
                         yield _fc
                     return
                 except _TerminalClassifierRefusalSSE as _tcr_gem:
@@ -18622,6 +19335,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                     yield _G_SSE_FB2
                                 return
                             _checked_prefix = not bool(_prefixed)
+                            _active_sub_iter = _ns_iter
                             async for _fc in _ns_iter:
                                 if not _checked_prefix:
                                     _fc_txt = _fc.decode("utf-8", "replace") if isinstance(_fc, (bytes, bytearray)) else str(_fc)
@@ -18642,6 +19356,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                 yield _fc
                             return
                         except _ComboWrapRestart as _ns_wrap:
+                            await _close_agen_shielded(_active_sub_iter)
+                            _active_sub_iter = None
                             if _retry_state is None:
                                 _ns_backoff = float(getattr(_ns_wrap, "backoff", 0) or 0)
                                 _ns_state = _ns_wrap.retry_state
@@ -18713,10 +19429,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         pass
                     return
                 finally:
-                    try:
-                        await _source.aclose()
-                    except BaseException:
-                        pass
+                    await _close_agen_shielded(_active_sub_iter)
+                    await _close_agen_shielded(_source)
 
             _afz_sid = next_stream_id()
             # FREEZE FIX (2026-08-04): protocol="gemini" makes the hard-deadline
@@ -18957,7 +19671,11 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         )
                         _a2o_ref_buf = (
                             StreamRefusalPreCommitBuffer()
-                            if (provider_name != "kiro" and _is_fel_v7_same_model_recovery_enabled(config, request))
+                            if (
+                                provider_name != "kiro"
+                                and _is_fel_v7_same_model_recovery_enabled(config, request)
+                                and not is_uncensored_abliterated_model(target_model)
+                            )
                             else None
                         )
 
@@ -19378,12 +20096,18 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     async def _a2o_openai_chain():
                         _saw_done_a2o = False
                         _held_done_a2o = None
-                        async for _c in normalizer.convert_anthropic_to_openai(_raw_anthropic_ok()):
-                            if isinstance(_c, (bytes, bytearray)) and _c.strip() == b"data: [DONE]":
-                                _saw_done_a2o = True
-                                _held_done_a2o = _c
-                                continue
-                            yield _c
+                        _a2o_raw_gen = _raw_anthropic_ok()
+                        _a2o_norm_gen = normalizer.convert_anthropic_to_openai(_a2o_raw_gen)
+                        try:
+                            async for _c in _a2o_norm_gen:
+                                if isinstance(_c, (bytes, bytearray)) and _c.strip() == b"data: [DONE]":
+                                    _saw_done_a2o = True
+                                    _held_done_a2o = _c
+                                    continue
+                                yield _c
+                        finally:
+                            await _close_agen_shielded(_a2o_norm_gen)
+                            await _close_agen_shielded(_a2o_raw_gen)
                         if should_splice_continuation(
                             truncated=_detector.truncated,
                             transport_died_partial=stats.get(TRANSPORT_DIED_PARTIAL_FLAG),
@@ -19406,6 +20130,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                     )
                                     _cont_chunks = 0
                                     _cont_bytes = 0
+                                    _cont_raw = None
+                                    _cont_src = None
                                     try:
                                         _cont_raw = _transport_guarded(_pump(_cont_resp.aiter_raw(), _emit, _attempt, "a2o-cont"), stats, _emit)
                                         _cont_norm = StreamNormalizer(
@@ -19415,17 +20141,17 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                             post_block_ping_idle_s=_kiro_ping_idle_seconds(config, provider_name, target_model),
                                             tool_choice_required=_a2o_req_tc,
                                         )
-                                        async for _cc in _cont_norm.convert_anthropic_to_openai(_cont_raw):
+                                        _cont_src = _cont_norm.convert_anthropic_to_openai(_cont_raw)
+                                        async for _cc in _cont_src:
                                             _detector.feed(_cc)
                                             _cont_chunks += 1
                                             _cont_bytes += len(_cc) if _cc else 0
                                             yield _cc
                                         _saw_done_a2o = False
                                     finally:
-                                        try:
-                                            await _cont_resp.aclose()
-                                        except Exception:
-                                            pass
+                                        await _close_agen_shielded(_cont_src)
+                                        await _close_agen_shielded(_cont_raw)
+                                        await _close_agen_shielded(_cont_resp)
                                     _cont_commit(_cont_chunks, _cont_bytes)
                             except Exception as _ce:
                                 print(f"[AntiStop] a2o continuation failed (fail-open): {_ce}", flush=True)
@@ -19601,6 +20327,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             pass
                         return
                     _anthr_source = anthropic_to_openai_egress_stream(_attempt)
+                    _active_sub_iter = None
                     _retry_again = False
                     try:
                         async for _c in _anthr_source:
@@ -19623,7 +20350,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         stats["ttft"] = 0.0
                         stats["out"] = 0
                         stats["error"] = None
-                        async for _fc in _dispatch_fel_v7_same_model_stream(
+                        _active_sub_iter = _dispatch_fel_v7_same_model_stream(
                             _rr_anthr,
                             client_wants_anthropic=client_wants_anthropic,
                             client_wants_gemini=client_wants_gemini,
@@ -19635,7 +20362,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             original_model=original_model,
                             chain_deadline=_chain_deadline,
                             request=request,
-                        ):
+                        )
+                        async for _fc in _active_sub_iter:
                             yield _fc
                         return
                     except _TerminalClassifierRefusalSSE as _tcr_anthr:
@@ -19692,10 +20420,13 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                         yield f'data: {{"error": {{"message": "fallback_failed", "type": "proxy_error"}}}}\n\n'.encode("utf-8")
                                         yield b"data: [DONE]\n\n"
                                     return
+                                _active_sub_iter = _ns_iter
                                 async for _fc in _ns_iter:
                                     yield _fc
                                 return
                             except _ComboWrapRestart as _ns_wrap:
+                                await _close_agen_shielded(_active_sub_iter)
+                                _active_sub_iter = None
                                 if _retry_state is None:
                                     _ns_backoff = float(getattr(_ns_wrap, "backoff", 0) or 0)
                                     _ns_state = _ns_wrap.retry_state
@@ -19750,13 +20481,10 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         # Re-raising here terminates the generator before bytes flush -> IDE hangs.
                         return
                     finally:
-                        # LEAK FIX (2026-08-02): close the source generator so a
-                        # client disconnect reaches its finally and closes the
-                        # upstream response. `async for` alone does NOT do this.
-                        try:
-                            await _anthr_source.aclose()
-                        except BaseException:
-                            pass
+                        # LEAK FIX (2026-08-02) + ANYIO SHIELD FIX: close active fallback
+                        # and source generators under CancelScope(shield=True).
+                        await _close_agen_shielded(_active_sub_iter)
+                        await _close_agen_shielded(_anthr_source)
                     if not _retry_again:
                         return
 
@@ -19808,9 +20536,17 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                 model=target_model, provider=provider_name, request_id=request_id
             )
             return StreamingResponse(_ka_body, media_type="text/event-stream")
+        _raw_stream_for_client = raw_upstream_guarded()
+        if not client_wants_anthropic and not client_wants_gemini and not _is_anthropic_fmt:
+            _oai_has_tools = isinstance(upstream_payload, dict) and bool(upstream_payload.get("tools"))
+            _raw_stream_for_client = StreamNormalizer.sanitize_openai_sse_stream(
+                _raw_stream_for_client,
+                tools_in_request=_oai_has_tools,
+                model_name=target_model,
+            )
         _afz_sid = next_stream_id()
         _ka_body = _wrap_client_stream(
-            raw_upstream_guarded(),
+            _raw_stream_for_client,
             _afz_sid,
             protocol="anthropic" if client_wants_anthropic else "openai",
             deadline_s=0,
@@ -20029,10 +20765,13 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             try:
                                 _fel_cls = fel_stream_final(_assembled, model=target_model, provider=provider_name)
                                 if _fel_cls:
+                                    from app.middleware.fel_wiring import response_visible_text, resolve_telemetry_refusal_class
+                                    _vis_t, _vis_tc = response_visible_text(_assembled)
+                                    _tel_cls = resolve_telemetry_refusal_class(_fel_cls, _vis_t, _vis_tc)
                                     obs.note_fel_context(
                                         request_id,
                                         fel=_fel_sf_family,
-                                        refusal_class=_fel_cls,
+                                        refusal_class=_tel_cls,
                                     )
                             except Exception:
                                 pass
@@ -20336,6 +21075,9 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         timeout=max(1.0, min(NONSTREAM_TOTAL_BUDGET, _chain_budget_remaining())),
                     )
                     await _old_resp.aclose()
+                except asyncio.CancelledError:
+                    await _close_agen_shielded(_old_resp, timeout=DRAIN_CLEANUP_TIMEOUT_S)
+                    raise
                 except Exception as _oauth_retry_err:
                     print(
                         f"[OAuth-401Retry] {provider_name} refresh+retry failed: "
@@ -20819,13 +21561,21 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             # "recovered" when the re-dispatch engaged, the
                             # second verdict when the wall was real.
                             try:
+                                _fel_r_tel = _fel_r_verdict
+                                if _fel_r_verdict == "unknown":
+                                    from app.middleware.fel_wiring import resolve_telemetry_refusal_class
+                                    _fel_r_tel = resolve_telemetry_refusal_class(
+                                        _fel_r_verdict,
+                                        locals().get("_fel_r_visible", ""),
+                                        bool(locals().get("_fel_r_had_tools", False)),
+                                    )
                                 obs.note_fel_context(
                                     request_id,
                                     fel=getattr(request.state, "bsl_fel_family", "") or _fel_family_tag,
                                     refusal_class=(
                                         "recovered"
                                         if _fel_r_verdict == "clean"
-                                        else _fel_r_verdict
+                                        else _fel_r_tel
                                     ),
                                 )
                             except Exception:
@@ -21417,6 +22167,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
             if resp.status_code == 200:
                 try:
                     _passthrough_json = _normalized_json if _normalized_json is not None else resp.json()
+                    if client_wants_anthropic and _is_anthropic_fmt:
+                        try:
+                            from app.middleware.glm_tools import sanitize_anthropic_message_json
+                            _passthrough_json, _ = sanitize_anthropic_message_json(_passthrough_json)
+                        except Exception:
+                            pass
                     # ANTHROPIC TOOL REPAIR (2026-09-03, non-stream): repair
                     # malformed GLM tool_use.input before an Anthropic client
                     # (Claude Code) sees it. Same gate as the streaming site.
@@ -21698,6 +22454,125 @@ def _fold_top_level_system_into_messages(payload: dict) -> dict:
             return payload
     messages.insert(0, {"role": "system", "content": text})
     return payload
+
+
+def _sanitize_openai_egress_messages(payload: dict) -> dict:
+    """OpenAI-wire message hygiene before upstream dispatch.
+
+    Live forensics (2026-12-01) against `numesai/uniboshi/kimi-k3-abliterated-v1:free`:
+      1. Any `role: "tool"` message whose `tool_call_id` was NOT emitted by a
+         preceding `role: "assistant"` message's `tool_calls[].id` (e.g. after
+         client model switches or history compaction that stripped assistant
+         turns) crashes the upstream chat-template parser and returns Cloudflare
+         `502: Bad gateway` in ~1.2-3.8s, while properly paired `assistant` +
+         `tool` turns return `200`.
+      2. A list-content block carrying `{"text": "..."}` without `"type": "text"`
+         likewise triggers `502: Bad gateway`.
+
+    Degrades orphaned `role: "tool"` messages into `role: "user"` with a
+    `[tool_result id=...]` header (matching `codex_adapter.py`) and adds
+    `"type": "text"` to typeless text blocks. Strictly zero-mutation no-op when
+    all messages are already well-formed so KV prefix caches are untouched.
+    """
+    if not isinstance(payload, dict):
+        return payload
+    messages = payload.get("messages")
+    if not isinstance(messages, list) or not messages:
+        return payload
+
+    seen_call_ids: set[str] = set()
+    needs_repair = False
+    for msg in messages:
+        if not isinstance(msg, dict):
+            continue
+        role = msg.get("role")
+        if role == "assistant":
+            tcs = msg.get("tool_calls")
+            if isinstance(tcs, list):
+                for tc in tcs:
+                    if isinstance(tc, dict):
+                        tc_id = tc.get("id")
+                        if isinstance(tc_id, str) and tc_id:
+                            seen_call_ids.add(tc_id)
+        elif role == "tool":
+            tid = msg.get("tool_call_id")
+            if not (isinstance(tid, str) and tid and tid in seen_call_ids):
+                needs_repair = True
+        content = msg.get("content")
+        if isinstance(content, list):
+            for part in content:
+                if isinstance(part, dict) and "text" in part and not part.get("type"):
+                    needs_repair = True
+                    break
+
+    if not needs_repair:
+        return payload
+
+    seen_call_ids.clear()
+    repaired: list = []
+    orphan_count = 0
+    fixed_parts = 0
+    for msg in messages:
+        if not isinstance(msg, dict):
+            repaired.append(msg)
+            continue
+        role = msg.get("role")
+        content = msg.get("content")
+        norm_content = content
+        if isinstance(content, list):
+            new_parts = []
+            parts_changed = False
+            for part in content:
+                if isinstance(part, dict) and "text" in part and not part.get("type"):
+                    new_parts.append({"type": "text", **part})
+                    parts_changed = True
+                    fixed_parts += 1
+                else:
+                    new_parts.append(part)
+            if parts_changed:
+                norm_content = new_parts
+
+        if role == "assistant":
+            tcs = msg.get("tool_calls")
+            if isinstance(tcs, list):
+                for tc in tcs:
+                    if isinstance(tc, dict):
+                        tc_id = tc.get("id")
+                        if isinstance(tc_id, str) and tc_id:
+                            seen_call_ids.add(tc_id)
+            repaired.append({**msg, "content": norm_content} if norm_content is not content else msg)
+            continue
+
+        if role == "tool":
+            tid = msg.get("tool_call_id")
+            if isinstance(tid, str) and tid and tid in seen_call_ids:
+                repaired.append({**msg, "content": norm_content} if norm_content is not content else msg)
+            else:
+                orphan_count += 1
+                tname = msg.get("name")
+                header = f"[tool_result{f' name={tname}' if tname else ''}{f' id={tid}' if tid else ''}]"
+                if isinstance(norm_content, str):
+                    user_content: Any = f"{header}\n{norm_content}" if norm_content else header
+                elif isinstance(norm_content, list):
+                    user_content = [{"type": "text", "text": header}, *norm_content]
+                elif norm_content is None:
+                    user_content = header
+                else:
+                    user_content = f"{header}\n{norm_content}"
+                repaired.append({"role": "user", "content": user_content})
+            continue
+
+        repaired.append({**msg, "content": norm_content} if norm_content is not content else msg)
+
+    out = dict(payload)
+    out["messages"] = repaired
+    if orphan_count or fixed_parts:
+        print(
+            f"[OpenAI-Hygiene] Repaired {orphan_count} orphan tool msg(s), "
+            f"{fixed_parts} typeless content part(s) for model={payload.get('model')}",
+            flush=True,
+        )
+    return out
 
 async def _poll_qwen_task(
     client: httpx.AsyncClient,

@@ -50,6 +50,63 @@ TOOL_BATCHING_PROMPT = """⚠️ EFFICIENCY: You are making tool calls ONE AT A 
 _CONSOLIDATION_MARKER = "EXECUTION RULES (MANDATORY"
 _MILD_MARKER = "EFFICIENCY GUIDANCE"
 _TOOL_BATCHING_MARKER = "TOOL CALL EFFICIENCY (MANDATORY)"
+TOOL_BATCHING_MAX_CONTEXT_TOKENS = 16_000
+
+# Providers with native prefix KV-caching where stateless mid-history tail
+# injections on Turn N disappear on Turn N+1 and invalidate the cached suffix.
+_NATIVE_CACHE_PROVIDERS = frozenset({
+    "anthropic",
+    "claude",
+    "kilocode",
+    "claude_code",
+    "openai",
+    "codex",
+    "openai_codex",
+    "azure",
+    "opencode-go",
+    "gemini",
+    "vertex",
+    "vertex-partner",
+    "vertex_ai",
+    "vertex_partner",
+})
+
+
+def _estimate_prompt_tokens(messages: List[Message]) -> int:
+    """Fast char/4 prompt token estimate across text content and tool calls."""
+    total_chars = 0
+    for message in messages or []:
+        total_chars += len(_content_text(message))
+        for tc in getattr(message, "tool_calls", None) or []:
+            fn = getattr(tc, "function", None) or (tc.get("function") if isinstance(tc, dict) else None)
+            if isinstance(fn, dict):
+                total_chars += len(str(fn.get("name") or "")) + len(str(fn.get("arguments") or ""))
+            elif fn is not None:
+                total_chars += len(str(getattr(fn, "name", "") or "")) + len(str(getattr(fn, "arguments", "") or ""))
+    return total_chars // 4
+
+
+def _clone_message(message: Message) -> Message:
+    if hasattr(message, "model_copy"):
+        return message.model_copy(deep=True)
+    return message.copy(deep=True)
+
+
+def _append_tail_user_nudge(messages: List[Message], prompt: str) -> List[Message]:
+    """Attach a transient nudge to the tail without inserting a hoistable system message."""
+    new_messages = list(messages)
+    if new_messages and new_messages[-1].role == "user":
+        last = _clone_message(new_messages[-1])
+        if isinstance(last.content, str):
+            last.content = f"{last.content}\n\n{prompt}" if last.content else prompt
+            new_messages[-1] = last
+            return new_messages
+        if isinstance(last.content, list):
+            last.content = list(last.content) + [{"type": "text", "text": prompt}]
+            new_messages[-1] = last
+            return new_messages
+    new_messages.append(Message(role="user", content=prompt))
+    return new_messages
 
 
 def _is_opus(model_id: str) -> bool:
@@ -122,19 +179,71 @@ def inject_turn_consolidation(messages: List[Message], model_id: str) -> List[Me
     return new_messages
 
 
-def inject_tool_batching(messages: List[Message], model_id: str) -> List[Message]:
-    """Inject a corrective prompt after repeated sequential single-tool calls."""
-    if classify_for_consolidation(model_id) is None or not messages:
+def inject_tool_batching_tail(
+    messages: List[Message],
+    model_id: str,
+    *,
+    max_context_tokens: int = TOOL_BATCHING_MAX_CONTEXT_TOKENS,
+    enabled: bool = True,
+    provider_name: Optional[str] = None,
+    allow_cached_providers: bool = False,
+) -> List[Message]:
+    """Attach a non-hoisted tail user batching nudge after consecutive single-tool calls.
+
+    KV-Cache Invariants (RC-1):
+      - MUST NOT emit `role="system"` (which `apply_static_first_sort` would hoist
+        to index 1 of the system prefix, invalidating 100% of upstream KV cache).
+      - Skips native prefix-cached providers (`_NATIVE_CACHE_PROVIDERS`) by default
+        unless explicitly opted in (`allow_cached_providers=True`), because stateless
+        tail nudges on Turn N are absent in client Turn N+1 history and invalidate
+        the suffix KV cache from Turn N onward.
+      - Skips when estimated prompt tokens >= `max_context_tokens` (default 16k),
+        where prefix stability outweighs one additional cached tool turn.
+      - Triggers ONLY on >= 2 CONSECUTIVE trailing single-tool assistant turns.
+      - Intended to run AFTER `PromptCachingAdapter.apply_static_first_sort`.
+    """
+    if not enabled or classify_for_consolidation(model_id) is None or not messages:
         return list(messages or [])
+    if (
+        provider_name
+        and not allow_cached_providers
+        and provider_name.strip().lower() in _NATIVE_CACHE_PROVIDERS
+    ):
+        return list(messages)
     if _has_prompt(messages, _TOOL_BATCHING_MARKER):
         return list(messages)
-
-    recent_assistant = [message for message in messages if message.role == "assistant"][-4:]
-    sequential_single_tools = sum(1 for message in recent_assistant if len(message.tool_calls or []) == 1)
-
-    if sequential_single_tools < 2:
+    if max_context_tokens > 0 and _estimate_prompt_tokens(messages) >= max_context_tokens:
         return list(messages)
 
-    new_messages = list(messages)
-    new_messages.append(Message(role="system", content=TOOL_BATCHING_PROMPT))
-    return new_messages
+    assistants = [message for message in messages if message.role == "assistant"]
+    consecutive_single_tools = 0
+    for message in reversed(assistants):
+        if len(message.tool_calls or []) == 1:
+            consecutive_single_tools += 1
+        else:
+            break
+
+    if consecutive_single_tools < 2:
+        return list(messages)
+
+    return _append_tail_user_nudge(messages, TOOL_BATCHING_PROMPT)
+
+
+def inject_tool_batching(
+    messages: List[Message],
+    model_id: str,
+    *,
+    max_context_tokens: int = TOOL_BATCHING_MAX_CONTEXT_TOKENS,
+    enabled: bool = True,
+    provider_name: Optional[str] = None,
+    allow_cached_providers: bool = False,
+) -> List[Message]:
+    """Backward-compatible alias delegating to cache-safe `inject_tool_batching_tail`."""
+    return inject_tool_batching_tail(
+        messages,
+        model_id,
+        max_context_tokens=max_context_tokens,
+        enabled=enabled,
+        provider_name=provider_name,
+        allow_cached_providers=allow_cached_providers,
+    )

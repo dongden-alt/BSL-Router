@@ -626,3 +626,771 @@ async def apply_compaction(
         f"(saved ~{saved_tokens:,} tokens)"
     )
     return request
+
+
+# ─── NumesAI `:free` >64k Uncached Context Ceiling Guard ─────────────────────
+NUMESAI_FREE_CONTEXT_CEILING_TOKENS = 65536
+_NUMESAI_STALE_TOOL_KEEP_RECENT_MSGS = 6
+_NUMESAI_STALE_TOOL_CHAR_CAP = 2400
+_NUMESAI_RECENT_TOOL_CHAR_CAP = 16000
+
+
+def _trim_head_tail_text(text: str, max_chars: int = _NUMESAI_STALE_TOOL_CHAR_CAP) -> str:
+    if not isinstance(text, str) or len(text) <= max_chars:
+        return text
+    head_n = int(max_chars * 0.55)
+    tail_n = int(max_chars * 0.35)
+    omitted = max(0, len(text) - head_n - tail_n)
+    return (
+        f"{text[:head_n]}\n"
+        f"...[numesai >64k context guard: trimmed {omitted:,} chars]...\n"
+        f"{text[-tail_n:]}"
+    )
+
+
+def _trim_msg_content(msg: Message, max_chars: int) -> tuple[Message, bool]:
+    """Return `(msg_or_copy, did_change)` trimming `str` or multi-part `list` text content."""
+    content = getattr(msg, "content", None)
+    if isinstance(content, str):
+        if len(content) <= max_chars:
+            return msg, False
+        cloned = msg.model_copy(deep=True) if hasattr(msg, "model_copy") else msg.copy(deep=True)
+        cloned.content = _trim_head_tail_text(content, max_chars)
+        return cloned, True
+    if isinstance(content, list):
+        total_len = sum(
+            len(item.get("text", ""))
+            for item in content
+            if isinstance(item, dict) and isinstance(item.get("text"), str)
+        ) + sum(len(item) for item in content if isinstance(item, str))
+        if total_len <= max_chars:
+            return msg, False
+        cloned = msg.model_copy(deep=True) if hasattr(msg, "model_copy") else msg.copy(deep=True)
+        new_parts = []
+        per_part_cap = max(400, max_chars // max(1, len(content)))
+        did_any = False
+        for item in cloned.content:
+            if isinstance(item, dict) and isinstance(item.get("text"), str) and len(item["text"]) > per_part_cap:
+                new_item = dict(item)
+                new_item["text"] = _trim_head_tail_text(item["text"], per_part_cap)
+                new_parts.append(new_item)
+                did_any = True
+            elif isinstance(item, str) and len(item) > per_part_cap:
+                new_parts.append(_trim_head_tail_text(item, per_part_cap))
+                did_any = True
+            else:
+                new_parts.append(item)
+        if did_any:
+            cloned.content = new_parts
+            return cloned, True
+    return msg, False
+
+
+def _is_tool_result_msg(msg: Message) -> bool:
+    role = str(getattr(msg, "role", "") or "").lower()
+    if role == "tool":
+        return True
+    if role == "user":
+        content = getattr(msg, "content", None)
+        if isinstance(content, str) and content.startswith("[tool_result"):
+            return True
+        if isinstance(content, list):
+            for item in content:
+                if isinstance(item, dict) and str(item.get("type") or "").lower() == "tool_result":
+                    return True
+                if isinstance(item, dict) and isinstance(item.get("text"), str) and item["text"].startswith("[tool_result"):
+                    return True
+    return False
+
+
+def compact_for_numesai_free_ceiling(
+    request: ChatCompletionRequest,
+    *,
+    provider_name: str = "",
+    target_model: str = "",
+    ceiling_tokens: int = NUMESAI_FREE_CONTEXT_CEILING_TOKENS,
+) -> ChatCompletionRequest:
+    """Enforce a deterministic `<=64k` token ceiling before routing to `numesai/*:free`.
+
+    `numesai` free-tier leaves (`kimi-k3-abliterated-v1:free`, `glm-5.3-uncensored-fp8:free`)
+    stall 95s-230s TTFT and trigger 503 retry storms when uncached prompt tokens exceed
+    64k-80k (on both Gemini-wire and OpenAI/Anthropic-wire IDE requests).
+    Strictly scoped to `provider_name == 'numesai'` + `':free'` model IDs; zero-mutation
+    no-op below `ceiling_tokens` so prefix KV cache hints stay intact.
+    """
+    try:
+        prov = str(provider_name or "").strip().lower()
+        mdl = str(target_model or getattr(request, "model", "") or "").strip().lower()
+        if prov != "numesai" and not mdl.startswith("numesai/"):
+            return request
+        if ":free" not in mdl and not mdl.endswith("-free"):
+            return request
+        messages = getattr(request, "messages", None)
+        if not isinstance(messages, list) or len(messages) <= 2:
+            return request
+
+        eff_model = target_model or request.model or ""
+        before_tokens = _calibrated_count_tokens(messages, eff_model)
+        if before_tokens <= ceiling_tokens:
+            return request
+
+        # Pass 1: Deterministically compress stale oversized tool outputs (str OR list)
+        # older than the most recent 6 messages while preserving `tool_call_id` 100% intact.
+        cutoff = max(0, len(messages) - _NUMESAI_STALE_TOOL_KEEP_RECENT_MSGS)
+        trimmed_msgs: List[Message] = []
+        changed = False
+        for idx, msg in enumerate(messages):
+            if idx < cutoff and _is_tool_result_msg(msg):
+                m2, did = _trim_msg_content(msg, _NUMESAI_STALE_TOOL_CHAR_CAP)
+                trimmed_msgs.append(m2)
+                if did:
+                    changed = True
+            else:
+                trimmed_msgs.append(msg)
+
+        after_pass1 = _calibrated_count_tokens(trimmed_msgs, eff_model) if changed else before_tokens
+        if after_pass1 <= ceiling_tokens:
+            request.messages = trimmed_msgs
+            print(
+                f"[Compaction:NumesAI-64k] Trimmed stale tool outputs for {mdl}: "
+                f"{before_tokens:,} -> ~{after_pass1:,} tokens (ceiling={ceiling_tokens:,})",
+                flush=True,
+            )
+            return request
+
+        # Pass 2: Drop compactable older non-tool prose turns (keeping system, first-user,
+        # all tool-call chains, and recent 2 turn pairs intact).
+        _, compactable, _ = _identify_compactable_tail(trimmed_msgs, pin_turns=2)
+        if compactable:
+            compact_ids = {id(m) for m in compactable}
+            marker = Message(
+                role="user",
+                content=(
+                    f"[CONTEXT SUMMARY]\n"
+                    f"--- NumesAI >64k Context Ceiling Guard: elided {len(compactable)} older turns ---"
+                ),
+            )
+            rebuilt: List[Message] = []
+            inserted = False
+            for m in trimmed_msgs:
+                if id(m) in compact_ids:
+                    if not inserted:
+                        rebuilt.append(marker)
+                        inserted = True
+                    continue
+                rebuilt.append(m)
+            if _validate_reconstruction(trimmed_msgs, rebuilt):
+                trimmed_msgs = rebuilt
+                changed = True
+
+        after_pass2 = _calibrated_count_tokens(trimmed_msgs, eff_model) if changed else before_tokens
+        if after_pass2 > ceiling_tokens:
+            # Pass 3: Trim oversized stale non-system prose and massive recent tool outputs
+            # (>16k chars) so transcripts dominated by giant tool dumps still converge <=64k
+            # without dropping any tool_call_id or breaking message ordering. Protect the
+            # first user prompt with the 16k recent cap rather than 2.4k.
+            cutoff3 = max(0, len(trimmed_msgs) - _NUMESAI_STALE_TOOL_KEEP_RECENT_MSGS)
+            first_user_idx = next(
+                (i for i, m in enumerate(trimmed_msgs) if str(getattr(m, "role", "") or "").lower() == "user"),
+                -1,
+            )
+            pass3_msgs: List[Message] = []
+            for idx, msg in enumerate(trimmed_msgs):
+                role = str(getattr(msg, "role", "") or "").lower()
+                if role == "system":
+                    pass3_msgs.append(msg)
+                    continue
+                if idx == first_user_idx:
+                    cap = _NUMESAI_RECENT_TOOL_CHAR_CAP
+                elif idx < cutoff3:
+                    cap = _NUMESAI_STALE_TOOL_CHAR_CAP
+                elif _is_tool_result_msg(msg):
+                    cap = _NUMESAI_RECENT_TOOL_CHAR_CAP
+                else:
+                    cap = 0
+                if cap > 0:
+                    m2, did = _trim_msg_content(msg, cap)
+                    pass3_msgs.append(m2)
+                    if did:
+                        changed = True
+                else:
+                    pass3_msgs.append(msg)
+            trimmed_msgs = pass3_msgs
+
+        if changed:
+            after_final = _calibrated_count_tokens(trimmed_msgs, eff_model)
+            request.messages = trimmed_msgs
+            print(
+                f"[Compaction:NumesAI-64k] Compacted {mdl}: "
+                f"{before_tokens:,} -> ~{after_final:,} tokens (ceiling={ceiling_tokens:,})",
+                flush=True,
+            )
+        return request
+    except Exception as exc:
+        print(f"[Compaction:NumesAI-64k] fail-open: {exc}", flush=True)
+        return request
+
+
+# ─── 32K Uncensored / Small-Window Context Ceiling Guard ─────────────────────
+UNCENSORED_32K_CONTEXT_CEILING_TOKENS = 22000
+UNCENSORED_32K_THINKING_OFF_TOKENS = 16000
+UNCENSORED_32K_MAX_OUTPUT_CAP_TOKENS = 8192
+UNCENSORED_32K_HARD_WINDOW_TOKENS = 30720
+
+_32K_KEEP_RECENT_MSGS = 6
+_32K_STALE_TOOL_CHAR_CAP = 1200
+_32K_RECENT_TOOL_CHAR_CAP = 8000
+_32K_TIGHT_FIRST_USER_CHAR_CAP = 5000
+_32K_TIGHT_RECENT_TOOL_CHAR_CAP = 4000
+_32K_TIGHT_OLD_MSG_CHAR_CAP = 1000
+
+_SMALL_PARAM_UNCENSORED_RE = re.compile(
+    r"\b(?:7|8|9|12|14|20|22|24|27|30|32)b\b",
+    re.IGNORECASE,
+)
+
+
+def is_32k_uncensored_or_small_window_model(
+    provider_name: str = "",
+    target_model: str = "",
+    req_model: str = "",
+) -> bool:
+    """Return True when the resolved route is a 32K-window uncensored/free lane
+    (`laguna-xs-2.1-uncensored:free`, `qwen3.8-27b-uncensored:free`,
+    `particle-1-uncensored:free`, `dolphin-mistral-24b-venice-edition`, etc.)."""
+    prov = str(provider_name or "").strip().lower()
+    mdl = str(target_model or req_model or "").strip().lower()
+    if not mdl:
+        return False
+    combined = f"{prov}/{mdl}" if prov else mdl
+
+    # Inferway self-hosts qwen3.8-27b-uncensored at 262,144 context (verified live
+    # >175k prompt_tokens HTTP 200); do not falsely cap it with the 32K guard.
+    if "inferway" in combined:
+        return False
+
+    is_free_or_unc = (
+        ":free" in combined
+        or combined.endswith("-free")
+        or "-free/" in combined
+        or any(
+            tok in combined
+            for tok in (
+                "uncensored",
+                "abliterated",
+                "abliteration",
+                "dealignai",
+                "heretic",
+                "obliteratus",
+                "dolphin-",
+                "venice-edition",
+            )
+        )
+    )
+
+    # 1. Poolside Laguna family on free / uncensored lanes
+    if "laguna" in combined and is_free_or_unc:
+        return True
+
+    # 2. Particle-1 family on free / uncensored lanes
+    if "particle" in combined and is_free_or_unc:
+        return True
+
+    # 3. Dolphin / Venice-Edition 24B uncensored lanes
+    if "dolphin-mistral-24b" in combined or "venice-edition" in combined:
+        return True
+
+    # 4. Qwen <=32B (e.g. qwen3.8-27b-uncensored:free, qwen-free/qwen3.8-27b)
+    if "qwen" in combined and _SMALL_PARAM_UNCENSORED_RE.search(combined) and is_free_or_unc:
+        return True
+
+    # 5. Any other <=32B free/uncensored open-weight model (excluding >=70B/MoE giants)
+    if (
+        is_free_or_unc
+        and _SMALL_PARAM_UNCENSORED_RE.search(combined)
+        and not any(big in combined for big in ("550b", "375b", "235b", "120b", "70b", "72b"))
+    ):
+        return True
+
+    return False
+
+
+def _trim_head_tail_32k(text: str, max_chars: int) -> str:
+    if not isinstance(text, str) or len(text) <= max_chars:
+        return text
+    head_n = int(max_chars * 0.55)
+    tail_n = int(max_chars * 0.35)
+    omitted = max(0, len(text) - head_n - tail_n)
+    return (
+        f"{text[:head_n]}\n"
+        f"...[32k context guard: trimmed {omitted:,} chars]...\n"
+        f"{text[-tail_n:]}"
+    )
+
+
+def _trim_msg_content_32k(msg: Message, max_chars: int) -> tuple[Message, bool]:
+    """Return `(msg_or_copy, did_change)` with `[32k context guard]` marker."""
+    content = getattr(msg, "content", None)
+    if isinstance(content, str):
+        if len(content) <= max_chars:
+            return msg, False
+        cloned = msg.model_copy(deep=True) if hasattr(msg, "model_copy") else msg.copy(deep=True)
+        cloned.content = _trim_head_tail_32k(content, max_chars)
+        return cloned, True
+    if isinstance(content, list):
+        total_len = sum(
+            len(item.get("text", ""))
+            for item in content
+            if isinstance(item, dict) and isinstance(item.get("text"), str)
+        ) + sum(len(item) for item in content if isinstance(item, str))
+        if total_len <= max_chars:
+            return msg, False
+        cloned = msg.model_copy(deep=True) if hasattr(msg, "model_copy") else msg.copy(deep=True)
+        new_parts = []
+        per_part_cap = max(300, max_chars // max(1, len(content)))
+        did_any = False
+        for item in cloned.content:
+            if isinstance(item, dict) and isinstance(item.get("text"), str) and len(item["text"]) > per_part_cap:
+                new_item = dict(item)
+                new_item["text"] = _trim_head_tail_32k(item["text"], per_part_cap)
+                new_parts.append(new_item)
+                did_any = True
+            elif isinstance(item, str) and len(item) > per_part_cap:
+                new_parts.append(_trim_head_tail_32k(item, per_part_cap))
+                did_any = True
+            else:
+                new_parts.append(item)
+        if did_any:
+            cloned.content = new_parts
+            return cloned, True
+    return msg, False
+
+
+def _drop_old_turns_and_completed_tool_pairs(
+    messages: List[Message],
+    pin_turns: int = 3,
+) -> tuple[List[Message], int, int]:
+    """Atomically drop older prose turns AND completed old tool-call pairs prior to
+    the last `pin_turns` turns while strictly preserving:
+      1. All `system` messages,
+      2. The first `user` message,
+      3. Any unresolved `tool_use` (trailing/in-flight tool call without result yet),
+      4. Full `tool_use` <-> `tool_result` pairing for every kept tool call,
+      5. Original relative ordering (`_validate_reconstruction` verified).
+    Returns `(rebuilt_or_original, dropped_msg_count, dropped_tool_pair_count)`.
+    """
+    non_sys_indices = [i for i, m in enumerate(messages) if m.role != "system"]
+    if len(non_sys_indices) <= 2:
+        return messages, 0, 0
+
+    # Determine boundary of the last `pin_turns` user/assistant turns in `messages`
+    recent_boundary = messages_len = len(messages)
+    ua_count = 0
+    for idx in range(messages_len - 1, -1, -1):
+        role = str(getattr(messages[idx], "role", "") or "").lower()
+        if role in ("user", "assistant"):
+            ua_count += 1
+        if ua_count >= pin_turns * 2:
+            recent_boundary = idx
+            break
+    else:
+        recent_boundary = 0
+
+    if recent_boundary <= 0:
+        return messages, 0, 0
+
+    first_user_idx = next(
+        (i for i, m in enumerate(messages) if str(getattr(m, "role", "") or "").lower() == "user"),
+        None,
+    )
+
+    # Map tool_use IDs -> emitter message idx, and tool_use ID -> result message indices
+    use_to_emitter: dict[str, int] = {}
+    emitter_to_tids: dict[int, set[str]] = {}
+    tid_to_names: dict[str, str] = {}
+    res_by_tid: dict[str, set[int]] = {}
+    msg_to_res_tids: dict[int, set[str]] = {}
+
+    for i, msg in enumerate(messages):
+        if msg.tool_calls:
+            for tc in msg.tool_calls:
+                tid = getattr(tc, "id", None) or (tc.get("id") if isinstance(tc, dict) else "")
+                fn = getattr(tc, "function", None) or (tc.get("function") if isinstance(tc, dict) else None)
+                fname = getattr(fn, "name", None) if fn is not None and not isinstance(fn, dict) else (fn.get("name") if isinstance(fn, dict) else "")
+                if tid:
+                    use_to_emitter[tid] = i
+                    emitter_to_tids.setdefault(i, set()).add(tid)
+                    if fname:
+                        tid_to_names[tid] = str(fname)
+        if isinstance(msg.content, list):
+            for part in msg.content:
+                if isinstance(part, dict):
+                    ptype = part.get("type")
+                    if ptype == "tool_use":
+                        tid = str(part.get("id") or "")
+                        if tid:
+                            use_to_emitter[tid] = i
+                            emitter_to_tids.setdefault(i, set()).add(tid)
+                            if part.get("name"):
+                                tid_to_names[tid] = str(part.get("name"))
+                    elif ptype == "tool_result":
+                        tid = str(part.get("tool_use_id") or "")
+                        if tid:
+                            res_by_tid.setdefault(tid, set()).add(i)
+                            msg_to_res_tids.setdefault(i, set()).add(tid)
+        if msg.tool_call_id:
+            tid = str(msg.tool_call_id)
+            res_by_tid.setdefault(tid, set()).add(i)
+            msg_to_res_tids.setdefault(i, set()).add(tid)
+
+    # Seed pinned indices: system messages, first user message, recent tail, and
+    # any emitter with an unresolved tool_use (in-flight tool call).
+    pinned: set[int] = set()
+    for i, msg in enumerate(messages):
+        if msg.role == "system" or i == first_user_idx or i >= recent_boundary:
+            pinned.add(i)
+    for tid, em_idx in use_to_emitter.items():
+        if tid not in res_by_tid:
+            pinned.add(em_idx)
+
+    # Fixed-point closure over tool-call edges so we NEVER split a kept tool pair
+    changed_closure = True
+    while changed_closure:
+        changed_closure = False
+        for idx in list(pinned):
+            for tid in emitter_to_tids.get(idx, ()):
+                for r_idx in res_by_tid.get(tid, ()):
+                    if r_idx not in pinned:
+                        pinned.add(r_idx)
+                        changed_closure = True
+            for tid in msg_to_res_tids.get(idx, ()):
+                em_idx = use_to_emitter.get(tid)
+                if em_idx is not None and em_idx not in pinned:
+                    pinned.add(em_idx)
+                    changed_closure = True
+
+    dropped_indices = [i for i in range(len(messages)) if i not in pinned]
+    if not dropped_indices:
+        return messages, 0, 0
+
+    dropped_tids = [
+        tid for tid, em_idx in use_to_emitter.items() if em_idx not in pinned
+    ]
+    elided_tool_names: List[str] = []
+    for tid in dropped_tids:
+        nm = tid_to_names.get(tid) or "tool"
+        if len(elided_tool_names) < 12:
+            elided_tool_names.append(nm)
+    tools_note = (
+        f" (including {len(dropped_tids)} completed tool calls: {', '.join(elided_tool_names)}"
+        f"{', ...' if len(dropped_tids) > 12 else ''})"
+        if dropped_tids
+        else ""
+    )
+    marker = Message(
+        role="user",
+        content=(
+            "[CONTEXT SUMMARY]\n"
+            f"--- 32K Context Ceiling Guard: elided {len(dropped_indices)} older messages{tools_note} "
+            f"to fit 32K context window; recent turns and active state preserved below ---"
+        ),
+    )
+
+    dropped_set = set(dropped_indices)
+    rebuilt: List[Message] = []
+    inserted = False
+    for i, msg in enumerate(messages):
+        if i in dropped_set:
+            if not inserted:
+                rebuilt.append(marker)
+                inserted = True
+            continue
+        rebuilt.append(msg)
+
+    if not _validate_reconstruction(messages, rebuilt):
+        return messages, 0, 0
+    return rebuilt, len(dropped_indices), len(dropped_tids)
+
+
+def compact_for_32k_uncensored_ceiling(
+    request: ChatCompletionRequest,
+    *,
+    provider_name: str = "",
+    target_model: str = "",
+    ceiling_tokens: int = UNCENSORED_32K_CONTEXT_CEILING_TOKENS,
+) -> ChatCompletionRequest:
+    """Enforce a deterministic `<=22,000` token ceiling on 32K uncensored/free lanes.
+
+    Prevents:
+      - `crowllm/laguna-xs-2.1-uncensored:free` 40k-184k context collapse
+        (`DegenerateGuard` out=1..225 / `thought_only_or_zero_body_output`),
+      - `oneaiapikey/qwen3.8-27b-uncensored:free` HTTP 400 `"This request cannot fit
+        the currently available context"`,
+      - `crowllm/particle-1-uncensored:free` HTTP 400 context overflows when
+        `apply_compaction` skips due to pinned historical tool chains (`savings < 30%`).
+    Zero-mutation no-op at or below `ceiling_tokens`. Fail-open on any exception.
+    """
+    try:
+        req_model = str(getattr(request, "model", "") or "")
+        if not is_32k_uncensored_or_small_window_model(provider_name, target_model, req_model):
+            return request
+        messages = getattr(request, "messages", None)
+        if not isinstance(messages, list) or len(messages) <= 1:
+            return request
+
+        eff_model = target_model or req_model or ""
+        before_tokens = _calibrated_count_tokens(messages, eff_model)
+        if before_tokens <= ceiling_tokens:
+            return request
+
+        # Pass 1: Trim stale tool outputs (older than last 6 msgs -> 1.2k chars)
+        # and cap massive recent tool outputs (-> 8k chars).
+        cutoff = max(0, len(messages) - _32K_KEEP_RECENT_MSGS)
+        work_msgs: List[Message] = []
+        changed = False
+        for idx, msg in enumerate(messages):
+            if _is_tool_result_msg(msg):
+                cap = _32K_STALE_TOOL_CHAR_CAP if idx < cutoff else _32K_RECENT_TOOL_CHAR_CAP
+                m2, did = _trim_msg_content_32k(msg, cap)
+                work_msgs.append(m2)
+                if did:
+                    changed = True
+            else:
+                work_msgs.append(msg)
+
+        cur_tokens = _calibrated_count_tokens(work_msgs, eff_model) if changed else before_tokens
+        dropped_msgs_total = 0
+        dropped_tools_total = 0
+
+        # Pass 2: Atomically drop completed old tool-call pairs + old prose turns
+        # beyond the last 3 turns (and tighten to 1 turn if still above ceiling).
+        if cur_tokens > ceiling_tokens:
+            rebuilt3, d_msgs, d_tools = _drop_old_turns_and_completed_tool_pairs(work_msgs, pin_turns=3)
+            if d_msgs > 0:
+                work_msgs = rebuilt3
+                dropped_msgs_total += d_msgs
+                dropped_tools_total += d_tools
+                changed = True
+                cur_tokens = _calibrated_count_tokens(work_msgs, eff_model)
+
+        if cur_tokens > ceiling_tokens:
+            rebuilt1, d_msgs1, d_tools1 = _drop_old_turns_and_completed_tool_pairs(work_msgs, pin_turns=1)
+            if d_msgs1 > 0:
+                work_msgs = rebuilt1
+                dropped_msgs_total += d_msgs1
+                dropped_tools_total += d_tools1
+                changed = True
+                cur_tokens = _calibrated_count_tokens(work_msgs, eff_model)
+
+        # Pass 3: Tight content cap on surviving oversized messages (e.g. huge
+        # <CONTEXT_SUMMARY> first-user message or giant recent file read) without
+        # altering message count, roles, or tool_call_id pairing.
+        if cur_tokens > ceiling_tokens:
+            cutoff3 = max(0, len(work_msgs) - _32K_KEEP_RECENT_MSGS)
+            first_u_idx = next(
+                (i for i, m in enumerate(work_msgs) if str(getattr(m, "role", "") or "").lower() == "user"),
+                -1,
+            )
+            tight_msgs: List[Message] = []
+            for idx, msg in enumerate(work_msgs):
+                role = str(getattr(msg, "role", "") or "").lower()
+                if role == "system":
+                    tight_msgs.append(msg)
+                    continue
+                if idx == first_u_idx:
+                    cap3 = _32K_TIGHT_FIRST_USER_CHAR_CAP
+                elif idx < cutoff3:
+                    cap3 = _32K_TIGHT_OLD_MSG_CHAR_CAP
+                elif _is_tool_result_msg(msg):
+                    cap3 = _32K_TIGHT_RECENT_TOOL_CHAR_CAP
+                else:
+                    cap3 = _32K_RECENT_TOOL_CHAR_CAP
+                m3, did3 = _trim_msg_content_32k(msg, cap3)
+                tight_msgs.append(m3)
+                if did3:
+                    changed = True
+            work_msgs = tight_msgs
+            cur_tokens = _calibrated_count_tokens(work_msgs, eff_model)
+
+        if changed:
+            request.messages = work_msgs
+            mdl_lbl = target_model or req_model
+            print(
+                f"[Compaction:32k-Uncensored] Compacted {mdl_lbl}: "
+                f"{before_tokens:,} -> ~{cur_tokens:,} tokens "
+                f"(dropped_msgs={dropped_msgs_total}, dropped_tool_pairs={dropped_tools_total}, "
+                f"ceiling={ceiling_tokens:,})",
+                flush=True,
+            )
+        return request
+    except Exception as exc:
+        print(f"[Compaction:32k-Uncensored] fail-open: {exc}", flush=True)
+        return request
+
+
+# ─── Pillar 4B: Stepped Block-Aligned Zero-LLM Observation Masking (180k) ────
+STEPPED_MASK_THRESHOLD_TOKENS = 180_000
+STEPPED_MASK_KEEP_RECENT_TURNS = 12
+STEPPED_MASK_BLOCK_MSGS = 24
+STEPPED_MASK_MIN_CHARS = 2_000
+_STEPPED_MASK_MARKER = "[BSL Stepped Observation Mask:"
+
+
+def _format_stepped_mask_stub(raw_text: str) -> str:
+    digest = hashlib.sha1(raw_text.encode("utf-8", errors="ignore")).hexdigest()[:12]
+    preview = " ".join(raw_text[:160].split()).replace('"', "'")
+    return (
+        f'{_STEPPED_MASK_MARKER} sha1={digest}, orig_chars={len(raw_text)}, '
+        f'preview="{preview}"]'
+    )
+
+
+def _mask_tool_result_msg_stepped(msg: Message, min_chars: int) -> tuple[Message, bool]:
+    """Deterministically mask oversized tool-result payloads while preserving
+    role, tool_call_id, tool_use_id, and message structure."""
+    content = getattr(msg, "content", None)
+    if isinstance(content, str):
+        if len(content) <= min_chars or _STEPPED_MASK_MARKER in content:
+            return msg, False
+        cloned = msg.model_copy(deep=True) if hasattr(msg, "model_copy") else msg.copy(deep=True)
+        cloned.content = _format_stepped_mask_stub(content)
+        return cloned, True
+
+    if isinstance(content, list):
+        did_any = False
+        new_parts = []
+        for item in content:
+            if isinstance(item, dict):
+                if item.get("type") == "tool_result":
+                    sub = item.get("content")
+                    if isinstance(sub, str) and len(sub) > min_chars and _STEPPED_MASK_MARKER not in sub:
+                        new_item = dict(item)
+                        new_item["content"] = _format_stepped_mask_stub(sub)
+                        new_parts.append(new_item)
+                        did_any = True
+                        continue
+                    if isinstance(sub, list):
+                        sub_changed = False
+                        new_sub = []
+                        for sp in sub:
+                            if (
+                                isinstance(sp, dict)
+                                and isinstance(sp.get("text"), str)
+                                and len(sp["text"]) > min_chars
+                                and _STEPPED_MASK_MARKER not in sp["text"]
+                            ):
+                                nsp = dict(sp)
+                                nsp["text"] = _format_stepped_mask_stub(sp["text"])
+                                new_sub.append(nsp)
+                                sub_changed = True
+                            else:
+                                new_sub.append(sp)
+                        if sub_changed:
+                            new_item = dict(item)
+                            new_item["content"] = new_sub
+                            new_parts.append(new_item)
+                            did_any = True
+                            continue
+                elif (
+                    isinstance(item.get("text"), str)
+                    and len(item["text"]) > min_chars
+                    and _STEPPED_MASK_MARKER not in item["text"]
+                ):
+                    new_item = dict(item)
+                    new_item["text"] = _format_stepped_mask_stub(item["text"])
+                    new_parts.append(new_item)
+                    did_any = True
+                    continue
+                new_parts.append(item)
+            elif isinstance(item, str) and len(item) > min_chars and _STEPPED_MASK_MARKER not in item:
+                new_parts.append(_format_stepped_mask_stub(item))
+                did_any = True
+            else:
+                new_parts.append(item)
+        if did_any:
+            cloned = msg.model_copy(deep=True) if hasattr(msg, "model_copy") else msg.copy(deep=True)
+            cloned.content = new_parts
+            return cloned, True
+
+    return msg, False
+
+
+def apply_stepped_observation_masking(
+    request: ChatCompletionRequest,
+    tools_config: Optional[dict] = None,
+    *,
+    target_model: str = "",
+) -> ChatCompletionRequest:
+    """Zero-LLM, cache-safe stepped observation masking at discrete 180k boundaries.
+
+    Anti-Regression Invariant (arXiv:2607.12161v5):
+      - Zero mutation below `threshold_tokens` (default 180,000).
+      - Above threshold, quantizes the mask horizon `cutoff_idx` down to discrete
+        `block_msgs` multiples (default 24 messages = 12 turns). Because every
+        masked stub is a deterministic function of message content and `cutoff_idx`
+        stays constant for 24 messages at a time, consecutive turns between step
+        boundaries remain 100% byte-identical -> full KV prefix cache hits!
+      - Never drops messages, never mutates system/first-user messages, never
+        breaks tool_call_id pairing. Fail-open on any error.
+    """
+    try:
+        t = tools_config if isinstance(tools_config, dict) else {}
+        if not t.get("stepped_observation_masking", True):
+            return request
+
+        messages = getattr(request, "messages", None)
+        if not isinstance(messages, list) or len(messages) <= 4:
+            return request
+
+        eff_model = target_model or str(getattr(request, "model", "") or "")
+        threshold = int(t.get("stepped_mask_threshold_tokens", STEPPED_MASK_THRESHOLD_TOKENS) or STEPPED_MASK_THRESHOLD_TOKENS)
+        before_tokens = _calibrated_count_tokens(messages, eff_model)
+        if before_tokens < threshold:
+            return request
+
+        keep_recent_turns = max(2, int(t.get("stepped_mask_keep_recent_turns", STEPPED_MASK_KEEP_RECENT_TURNS) or STEPPED_MASK_KEEP_RECENT_TURNS))
+        keep_recent_msgs = keep_recent_turns * 2
+        block_msgs = max(4, int(t.get("stepped_mask_block_msgs", STEPPED_MASK_BLOCK_MSGS) or STEPPED_MASK_BLOCK_MSGS))
+        min_chars = max(500, int(t.get("stepped_mask_min_chars", STEPPED_MASK_MIN_CHARS) or STEPPED_MASK_MIN_CHARS))
+
+        raw_cutoff = len(messages) - keep_recent_msgs
+        if raw_cutoff <= 0:
+            return request
+        cutoff_idx = (raw_cutoff // block_msgs) * block_msgs
+        if cutoff_idx <= 0:
+            return request
+
+        first_user_idx = next(
+            (i for i, m in enumerate(messages) if str(getattr(m, "role", "") or "").lower() == "user"),
+            -1,
+        )
+
+        work_msgs: List[Message] = []
+        masked_count = 0
+        for idx, msg in enumerate(messages):
+            role = str(getattr(msg, "role", "") or "").lower()
+            if idx < cutoff_idx and role != "system" and idx != first_user_idx and _is_tool_result_msg(msg):
+                m2, did = _mask_tool_result_msg_stepped(msg, min_chars)
+                work_msgs.append(m2)
+                if did:
+                    masked_count += 1
+            else:
+                work_msgs.append(msg)
+
+        if masked_count == 0:
+            return request
+        if not _validate_reconstruction(messages, work_msgs):
+            return request
+
+        after_tokens = _calibrated_count_tokens(work_msgs, eff_model)
+        request.messages = work_msgs
+        print(
+            f"[Compaction:SteppedMask] Masked {masked_count} tool outputs "
+            f"(cutoff_idx={cutoff_idx}/{len(messages)}, {before_tokens:,} -> ~{after_tokens:,} tok, "
+            f"threshold={threshold:,})",
+            flush=True,
+        )
+        return request
+    except Exception as exc:
+        print(f"[Compaction:SteppedMask] fail-open: {exc}", flush=True)
+        return request
