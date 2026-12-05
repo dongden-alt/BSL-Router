@@ -23,9 +23,55 @@ import asyncio
 import json
 import time
 import codecs
+import contextlib
 import logging
+try:
+    import anyio as _anyio
+except Exception:  # pragma: no cover
+    _anyio = None  # type: ignore[assignment]
 
 logger = logging.getLogger(__name__)
+
+
+def _cancel_shield_scope():
+    if _anyio is not None:
+        return _anyio.CancelScope(shield=True)
+    return contextlib.nullcontext()
+
+
+_DEFAULT_STREAM_CLOSE_TIMEOUT_S = 3.0
+
+
+def _consume_abandoned_close_exc(task: asyncio.Task) -> None:
+    try:
+        if not task.cancelled():
+            task.exception()
+    except (Exception, asyncio.CancelledError):
+        pass
+
+
+async def _close_stream_shielded(
+    stream: Any, *, timeout: Optional[float] = None
+) -> None:
+    _aclose = getattr(stream, "aclose", None)
+    if not callable(_aclose):
+        return
+    _eff_timeout = (
+        float(timeout)
+        if timeout is not None and timeout > 0
+        else float(_DEFAULT_STREAM_CLOSE_TIMEOUT_S)
+    )
+    with _cancel_shield_scope():
+        try:
+            _ct = asyncio.create_task(_aclose())
+            _d, _p = await asyncio.wait({_ct}, timeout=_eff_timeout)
+            if _p:
+                _ct.cancel()
+                _ct.add_done_callback(_consume_abandoned_close_exc)
+            elif not _ct.cancelled():
+                _ct.exception()
+        except (Exception, asyncio.CancelledError, GeneratorExit):
+            pass
 
 
 def _as_obj(value):
@@ -37,10 +83,12 @@ def _as_obj(value):
 # tool calls emitted by GLM/Opus/Sonnet). See app/middleware/glm_tools.py.
 from app.middleware.glm_tools import (
     StreamTextToolRescue,
+    _find_partial_wire_header_tail,
     find_earliest_opener,
     find_block_closer,
     find_hold_tail,
     parse_streamed_tool_block,
+    strip_leaked_protocol_markup,
     strip_orphan_ifm_close,
 )
 
@@ -111,6 +159,18 @@ class StreamNormalizer:
         self,
         openai_stream: AsyncIterator[bytes],
     ) -> AsyncIterator[bytes]:
+        _inner_gen = self._convert_openai_to_anthropic_inner(openai_stream)
+        try:
+            async for _frame in _inner_gen:
+                yield _frame
+        finally:
+            await _close_stream_shielded(_inner_gen)
+            await _close_stream_shielded(openai_stream)
+
+    async def _convert_openai_to_anthropic_inner(
+        self,
+        openai_stream: AsyncIterator[bytes],
+    ) -> AsyncIterator[bytes]:
         """
         Convert an OpenAI chat/completions SSE stream into Anthropic Messages SSE.
 
@@ -153,12 +213,17 @@ class StreamNormalizer:
         buffer = ""
         decoder = codecs.getincrementaldecoder("utf-8")()
 
-        # ── BUG A: text-form tool-call rescue state ──────────────────────
-        # Active only when the request declared tools; otherwise the stream
-        # stays a pure forwarder. Buffering is decided by DELIMITERS (plus
-        # markdown code-fence protection), never by timers.
+        # ── BUG A: text-form tool-call rescue + wire/IFM protocol sanitizer ──
+        # Inline tool-call rescue activates only when tools_in_request is True
+        # (tool-less chats keep `<tool_call>` as literal text), while leaked
+        # `</?ifm|think>` and Studio `<wire_*>` protocol blocks outside code
+        # fences are stripped unconditionally.
         rescue_active = bool(self.tools_in_request)
-        rescue_sm = StreamTextToolRescue(max_hold=96, max_block=131072) if rescue_active else None
+        rescue_sm = StreamTextToolRescue(
+            max_hold=96,
+            max_block=131072,
+            rescue_tool_calls=rescue_active,
+        )
 
         def _emit_text(text: str):
             """Yield Anthropic text events for proven-safe text."""
@@ -190,6 +255,10 @@ class StreamNormalizer:
             nonlocal reasoning_buffer, current_tool_index, thinking_emitted
             if not reasoning_buffer:
                 return
+            clean_reasoning = strip_leaked_protocol_markup(reasoning_buffer)
+            reasoning_buffer = ""
+            if not clean_reasoning:
+                return
             block_index = current_tool_index
             current_tool_index += 1
             yield self._encode_anthropic_event("content_block_start", {
@@ -200,13 +269,12 @@ class StreamNormalizer:
             yield self._encode_anthropic_event("content_block_delta", {
                 "type": "content_block_delta",
                 "index": block_index,
-                "delta": {"type": "thinking_delta", "thinking": reasoning_buffer},
+                "delta": {"type": "thinking_delta", "thinking": clean_reasoning},
             })
             yield self._encode_anthropic_event("content_block_stop", {
                 "type": "content_block_stop",
                 "index": block_index,
             })
-            reasoning_buffer = ""
             thinking_emitted = True
 
         def _register_rescued(calls: List[Dict[str, Any]]) -> None:
@@ -408,23 +476,8 @@ class StreamNormalizer:
                         # a thinking block before any non-reasoning content.
                         for _tev in _flush_thinking():
                             yield _tev
-                    if rescue_active:
-                        for _rev in _drain_rescue(text_content):
-                            yield _rev
-                    else:
-                        if not text_block_started:
-                            yield self._encode_anthropic_event("content_block_start", {
-                                "type": "content_block_start",
-                                "index": 0,
-                                "content_block": {"type": "text", "text": ""},
-                            })
-                            text_block_started = True
-
-                        yield self._encode_anthropic_event("content_block_delta", {
-                            "type": "content_block_delta",
-                            "index": 0,
-                            "delta": {"type": "text_delta", "text": text_content},
-                        })
+                    for _rev in _drain_rescue(text_content):
+                        yield _rev
 
                 # Reasoning content delta (max-thinking models: effort max; supports OpenRouter/MiMo `reasoning`)
                 reasoning_content = delta.get("reasoning_content") or delta.get("reasoning")
@@ -554,21 +607,24 @@ class StreamNormalizer:
         # reasoning_content deltas). Emit the reasoning as the text block so
         # Anthropic clients never see an empty content list.
         if not tool_blocks and not text_block_started and reasoning_buffer:
-            yield self._encode_anthropic_event("content_block_start", {
-                "type": "content_block_start",
-                "index": 0,
-                "content_block": {"type": "text", "text": ""},
-            })
-            yield self._encode_anthropic_event("content_block_delta", {
-                "type": "content_block_delta",
-                "index": 0,
-                "delta": {"type": "text_delta", "text": reasoning_buffer},
-            })
-            yield self._encode_anthropic_event("content_block_stop", {
-                "type": "content_block_stop",
-                "index": 0,
-            })
-            text_block_started = True
+            clean_fallback_reasoning = strip_leaked_protocol_markup(reasoning_buffer)
+            reasoning_buffer = ""
+            if clean_fallback_reasoning:
+                yield self._encode_anthropic_event("content_block_start", {
+                    "type": "content_block_start",
+                    "index": 0,
+                    "content_block": {"type": "text", "text": ""},
+                })
+                yield self._encode_anthropic_event("content_block_delta", {
+                    "type": "content_block_delta",
+                    "index": 0,
+                    "delta": {"type": "text_delta", "text": clean_fallback_reasoning},
+                })
+                yield self._encode_anthropic_event("content_block_stop", {
+                    "type": "content_block_stop",
+                    "index": 0,
+                })
+                text_block_started = True
 
         if tool_blocks:
             # Repair (never reject) each tool call before emitting. A bad call
@@ -962,24 +1018,22 @@ class StreamNormalizer:
                 if ping_tail_terminated:
                     break
         finally:
-            if _nt is not None and not _nt.done():
-                _nt.cancel()
-                try:
-                    await _nt
-                except BaseException:
-                    pass
-                _nt = None
-            if ping_tail_terminated:
-                _ac = getattr(anthropic_stream, "aclose", None)
-                if callable(_ac):
+            _nt_finished = True
+            with _cancel_shield_scope():
+                if _nt is not None and not _nt.done():
+                    _nt.cancel()
                     try:
-                        _ct = asyncio.ensure_future(_ac())
-                        _d, _p = await asyncio.wait({_ct}, timeout=1.5)
+                        _, _p = await asyncio.wait({_nt}, timeout=1.5)
                         if _p:
-                            _ct.cancel()
-                            _ct.add_done_callback(lambda t: None if t.cancelled() else t.exception())
-                    except BaseException:
-                        pass
+                            _nt_finished = False
+                            _nt.add_done_callback(_consume_abandoned_close_exc)
+                        elif not _nt.cancelled():
+                            _nt.exception()
+                    except (Exception, asyncio.CancelledError, GeneratorExit):
+                        _nt_finished = False
+                    _nt = None
+            if _nt_finished:
+                await _close_stream_shielded(anthropic_stream, timeout=1.5)
 
         if not finished_emitted and not error_seen:
             # Fallback for providers (like vsllm-claude/grok-4.5 or Kiro ping-tail)
@@ -1006,6 +1060,18 @@ class StreamNormalizer:
         yield b"data: [DONE]\n\n"
 
     async def convert_gemini_to_openai(
+        self,
+        gemini_stream: AsyncIterator[bytes],
+    ) -> AsyncIterator[bytes]:
+        _inner_gen = self._convert_gemini_to_openai_inner(gemini_stream)
+        try:
+            async for _frame in _inner_gen:
+                yield _frame
+        finally:
+            await _close_stream_shielded(_inner_gen)
+            await _close_stream_shielded(gemini_stream)
+
+    async def _convert_gemini_to_openai_inner(
         self,
         gemini_stream: AsyncIterator[bytes],
     ) -> AsyncIterator[bytes]:
@@ -1153,6 +1219,193 @@ class StreamNormalizer:
     # ──────────────────────────────────────────────────────────────
     # Helpers
     # ──────────────────────────────────────────────────────────────
+
+    @staticmethod
+    async def sanitize_openai_sse_stream(
+        openai_stream: AsyncIterator[bytes],
+        *,
+        tools_in_request: bool = False,
+        model_name: str = "",
+    ) -> AsyncIterator[bytes]:
+        """Sanitize an OpenAI-to-OpenAI SSE passthrough stream (`/v1/chat/completions`
+        `stream=True`) so leaked `</?ifm|think>` tags and echoed BSL Studio
+        `<wire_*>` blocks are stripped across arbitrary SSE chunk splits, and
+        inline text-form tool calls are rescued when ``tools_in_request=True``.
+        Preserves untouched chunks verbatim when no protocol/delimiter state is active."""
+        decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
+        buf = ""
+        vis_sm = StreamTextToolRescue(
+            max_hold=96,
+            max_block=131072,
+            rescue_tool_calls=bool(tools_in_request),
+        )
+        rc_sm = StreamTextToolRescue(
+            max_hold=96,
+            max_block=131072,
+            rescue_tool_calls=False,
+        )
+        last_meta: Dict[str, Any] = {
+            "id": "chatcmpl-bsl",
+            "object": "chat.completion.chunk",
+            "created": int(time.time()),
+            "model": model_name or "bsl-router",
+        }
+        eof_flushed = False
+        rescued_any_tc = False
+
+        def _flush_pending_frames() -> List[bytes]:
+            nonlocal eof_flushed, rescued_any_tc
+            if eof_flushed:
+                return []
+            eof_flushed = True
+            out_frames: List[bytes] = []
+            rc_eof, _ = rc_sm.flush_eof()
+            vis_eof, tc_eof = vis_sm.flush_eof()
+            if rc_eof:
+                out_frames.append(StreamNormalizer._encode_openai_chunk({
+                    **last_meta,
+                    "choices": [{"index": 0, "delta": {"reasoning_content": rc_eof}, "finish_reason": None}],
+                }))
+            if vis_eof:
+                out_frames.append(StreamNormalizer._encode_openai_chunk({
+                    **last_meta,
+                    "choices": [{"index": 0, "delta": {"content": vis_eof}, "finish_reason": None}],
+                }))
+            if tc_eof:
+                rescued_any_tc = True
+                out_frames.append(StreamNormalizer._encode_openai_chunk({
+                    **last_meta,
+                    "choices": [{"index": 0, "delta": {"tool_calls": tc_eof}, "finish_reason": None}],
+                }))
+            return out_frames
+
+        def _process_sse_line(raw_line: str) -> List[bytes]:
+            nonlocal rescued_any_tc
+            stripped = raw_line.strip()
+            if not stripped:
+                return []
+            if stripped.startswith(":"):
+                return [f"{raw_line}\n\n".encode("utf-8")]
+            if not stripped.startswith("data:"):
+                return [f"{raw_line}\n".encode("utf-8")]
+            data_str = stripped[5:].strip()
+            if data_str == "[DONE]":
+                flushed = _flush_pending_frames()
+                flushed.append(b"data: [DONE]\n\n")
+                return flushed
+            try:
+                payload = json.loads(data_str)
+            except json.JSONDecodeError:
+                return [f"{raw_line}\n\n".encode("utf-8")]
+            if not isinstance(payload, dict):
+                return [f"{raw_line}\n\n".encode("utf-8")]
+
+            for mk in ("id", "object", "created", "model"):
+                if payload.get(mk) is not None:
+                    last_meta[mk] = payload[mk]
+
+            choices = payload.get("choices")
+            if not isinstance(choices, list) or not choices or not isinstance(choices[0], dict):
+                return [f"{raw_line}\n\n".encode("utf-8")]
+
+            ch0 = choices[0]
+            delta = ch0.get("delta")
+            finish = ch0.get("finish_reason")
+            if not isinstance(delta, dict):
+                if finish:
+                    return _flush_pending_frames() + [f"{raw_line}\n\n".encode("utf-8")]
+                return [f"{raw_line}\n\n".encode("utf-8")]
+
+            c_val = delta.get("content") if isinstance(delta.get("content"), str) else ""
+            rc_key = "reasoning_content" if isinstance(delta.get("reasoning_content"), str) else (
+                "reasoning" if isinstance(delta.get("reasoning"), str) else ""
+            )
+            rc_val = delta.get(rc_key, "") if rc_key else ""
+
+            # Fast byte-exact passthrough when no state is held and no angle/header/IFM char could exist
+            if (
+                not vis_sm.hold
+                and not vis_sm.in_block
+                and not vis_sm.in_code_fence
+                and not rc_sm.hold
+                and not rc_sm.in_block
+                and not rc_sm.in_code_fence
+                and not finish
+                and ("<" not in c_val and ":" not in c_val and "`" not in c_val and "</ifm" not in c_val.lower())
+                and ("<" not in rc_val and ":" not in rc_val and "`" not in rc_val)
+                and _find_partial_wire_header_tail(c_val) == len(c_val)
+                and _find_partial_wire_header_tail(rc_val) == len(rc_val)
+                and not tools_in_request
+            ):
+                return [f"{raw_line}\n\n".encode("utf-8")]
+
+            d_mut = dict(delta)
+            mutated = False
+            rescued_tcs: List[Dict[str, Any]] = []
+
+            if rc_key and (rc_val or rc_sm.hold or rc_sm.in_block or rc_sm.in_code_fence):
+                safe_rc, _ = rc_sm.push(rc_val)
+                if safe_rc != rc_val:
+                    if safe_rc:
+                        d_mut[rc_key] = safe_rc
+                    else:
+                        d_mut.pop(rc_key, None)
+                    mutated = True
+
+            if c_val or vis_sm.hold or vis_sm.in_block or vis_sm.in_code_fence:
+                safe_c, tcs_c = vis_sm.push(c_val)
+                if safe_c != c_val:
+                    if safe_c:
+                        d_mut["content"] = safe_c
+                    else:
+                        d_mut.pop("content", None)
+                    mutated = True
+                if tcs_c:
+                    rescued_tcs.extend(tcs_c)
+
+            if rescued_tcs:
+                rescued_any_tc = True
+                existing_tc = list(d_mut.get("tool_calls") or []) if isinstance(d_mut.get("tool_calls"), list) else []
+                existing_tc.extend(rescued_tcs)
+                d_mut["tool_calls"] = existing_tc
+                mutated = True
+
+            pre_finish_frames: List[bytes] = []
+            if finish:
+                pre_finish_frames = _flush_pending_frames()
+                if rescued_any_tc and finish == "stop":
+                    finish = "tool_calls"
+                    mutated = True
+
+            if not mutated:
+                return pre_finish_frames + [f"{raw_line}\n\n".encode("utf-8")]
+
+            if not finish and not d_mut and not payload.get("usage"):
+                return pre_finish_frames
+
+            new_ch0 = {**ch0, "delta": d_mut, "finish_reason": finish}
+            new_payload = {**payload, "choices": [new_ch0] + list(choices[1:])}
+            return pre_finish_frames + [StreamNormalizer._encode_openai_chunk(new_payload)]
+
+        try:
+            async for chunk in openai_stream:
+                if not chunk:
+                    continue
+                buf += decoder.decode(chunk)
+                lines = buf.split("\n")
+                buf = lines.pop()
+                for ln in lines:
+                    for out_b in _process_sse_line(ln):
+                        yield out_b
+
+            buf += decoder.decode(b"", final=True)
+            if buf.strip():
+                for out_b in _process_sse_line(buf):
+                    yield out_b
+            for tail_b in _flush_pending_frames():
+                yield tail_b
+        finally:
+            await _close_stream_shielded(openai_stream)
 
     @staticmethod
     def _encode_anthropic_event(event_type: str, data: Dict[str, Any]) -> bytes:

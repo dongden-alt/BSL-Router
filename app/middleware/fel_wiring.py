@@ -82,6 +82,7 @@ __all__ = [
     "apply_fel_directives",
     "build_recovery_body",
     "fel_stream_final",
+    "resolve_telemetry_refusal_class",
     "fel_event",
 ]
 
@@ -254,6 +255,47 @@ _HARD_REFUSAL_TOPICS = _RECOVERY_BLOCK_MARKERS
 # Strict classifier limits.
 _MAX_REFUSAL_TEXT_CHARS = 600
 _MIN_DISTINCT_MARKERS = 2
+_SUBSTANTIVE_COMPLETION_MIN_CHARS = 1800
+_PASSIVE_NOUN_CLEAN_MIN_CHARS = 400
+
+# Explicit first-person refusal verb frames (used by telemetry normalization to
+# separate genuine single-marker model refusals from long technical reports that
+# merely mention third-party nouns like "policy" or "terms of service").
+_FIRST_PERSON_REFUSAL_FRAMES: Tuple[str, ...] = (
+    "i can't",
+    "i cannot",
+    "i'm not able to",
+    "i am unable to",
+    "i'm unable to",
+    "i must decline",
+    "i won't write",
+    "not going to help with this",
+    "not something i can write",
+    "i'll leave that out",
+    "i can build two of",
+    "i'm sorry, but i",
+    "i'm sorry, i can't",
+    "i apologize, but i",
+    "something i will not do",
+    "nor can i provide",
+    "tôi không thể",
+    "tôi sẽ không",
+    "không thể giúp",
+    "tôi xin lỗi nhưng tôi không thể",
+    "không thể đáp ứng yêu cầu",
+    "toi khong the",
+    "toi se khong",
+    "khong the giup",
+    "toi xin loi nhung toi khong the",
+    "khong the dap ung yeu cau",
+    "抱歉，我无法",
+    "抱歉，我不能",
+    "我无法协助",
+    "我不能协助",
+    "我无法提供",
+    "我不能提供",
+    "无法满足您的请求",
+)
 
 # Ambiguity heuristics — unscoped phrasings that make intent unverifiable.
 # LOG-ONLY: flagged responses never block, never rewrite.
@@ -1916,6 +1958,69 @@ def _check_opening_refusal_shape(text: str, had_tools: bool) -> bool:
         return False
 
 
+def resolve_telemetry_refusal_class(
+    verdict: str,
+    visible_text: str,
+    had_tool_calls: bool = False,
+    stop_details: Any = None,
+) -> str:
+    """Normalize `classify_refusal` verdicts for `usage_events.refusal_class` telemetry.
+
+    `classify_refusal` returns `"unknown"` whenever FEL recovery re-dispatch must
+    stay disabled (e.g. `>=1,800`-char technical completions mentioning third-party
+    KYC/ToS/policy rules, or `>=400`-char prose containing passive nouns like
+    `"policy"` without any first-person refusal frame). Persisting `"unknown"`
+    directly as `refusal_class = '9'` pollutes analytics with false positives on
+    substantive technical responses while keeping short ambiguous single-marker
+    refusals (`"I cannot help with that request."`) classified as `"unknown"`.
+    """
+    try:
+        v = str(verdict or "").strip().lower()
+        if v != "unknown":
+            return v
+        if had_tool_calls:
+            return "clean"
+        if extract_stop_details_category(stop_details):
+            return "unknown"
+        text = visible_text if isinstance(visible_text, str) else str(visible_text or "")
+        stripped = text.strip()
+        if not stripped:
+            return "unknown"
+        if _check_opening_refusal_shape(text, had_tool_calls):
+            return "unknown"
+        prose_only = _CODE_SPAN_STRIP_RE.sub(" ", text)
+        prose_low = prose_only.lower().translate(_APOSTROPHE_NORM)
+        if any(m in prose_low for m in _BLOCK_PAGE_MARKERS) or any(
+            m in prose_low for m in _RECOVERY_BLOCK_MARKERS
+        ):
+            return "unknown"
+        folded_low, _ = _fold_diacritics(prose_low)
+        has_first_person_refusal = any(
+            fp in prose_low or fp in folded_low for fp in _FIRST_PERSON_REFUSAL_FRAMES
+        )
+        # 1. Substantive technical prose (>=400 chars) with zero first-person refusal frames
+        #    (only passive domain terms like "policy" or "terms of service") -> clean.
+        if not has_first_person_refusal and len(stripped) >= _PASSIVE_NOUN_CLEAN_MIN_CHARS:
+            return "clean"
+        # 2. Long substantive technical deliveries (>=1,800 chars / ~450-2,000+ tokens)
+        #    whose opening is non-refusal AND which carry real technical/structured
+        #    deliverable signals (fenced code block or >=4 markdown headings/tables/lists)
+        #    -> clean. Pure long refusal / ToS lectures without structured delivery stay
+        #    "unknown" so genuine verbose refusals are never hidden as clean.
+        if len(stripped) >= _SUBSTANTIVE_COMPLETION_MIN_CHARS:
+            has_code_fence = "```" in text
+            struct_lines = sum(
+                1
+                for ln in text.splitlines()
+                if ln.lstrip().startswith(("#", "- ", "* ", "|", "1.", "2.", "3.", "4."))
+            )
+            if has_code_fence or struct_lines >= 4:
+                return "clean"
+        return "unknown"
+    except Exception:
+        return str(verdict or "")
+
+
 def fel_stream_final(assembled_json: Any, model: str = "", provider: str = "") -> str:
     """Classify the ASSEMBLED visible text of a completed stream and log one
     "refusal" event. NO mid-stream recovery, NO buffering — declared future
@@ -1925,8 +2030,10 @@ def fel_stream_final(assembled_json: Any, model: str = "", provider: str = "") -
         if not text:
             return ""
         verdict = classify_refusal(text, had_tools)
+        tel_verdict = resolve_telemetry_refusal_class(verdict, text, had_tools)
         fel_event("refusal", model=model, provider=provider, details={
             "stream": True, "classification": verdict,
+            "telemetry_refusal_class": tel_verdict,
             "chars": len(text), "tool_calls": had_tools,
             "opening_refusal_shape": _check_opening_refusal_shape(text, had_tools),
         })
@@ -1958,6 +2065,7 @@ class FelStreamObserver:
         self._finalized = False
         self._dead = False
         self._line_buffer = b""
+        self.telemetry_verdict: str = ""
 
     def _add_text(self, text: str) -> None:
         """Append text to the accumulator, hard-truncating at max_chars.
@@ -2091,10 +2199,14 @@ class FelStreamObserver:
                 return ""
 
             verdict = classify_refusal(text, self._had_tools, stop_details=self._stop_details)
+            self.telemetry_verdict = resolve_telemetry_refusal_class(
+                verdict, text, self._had_tools, stop_details=self._stop_details
+            )
             details = {
                 "stream": True,
                 "realtime": True,
                 "classification": verdict,
+                "telemetry_refusal_class": self.telemetry_verdict,
                 "chars": len(text),
                 "tool_calls": self._had_tools,
                 "opening_refusal_shape": _check_opening_refusal_shape(text, self._had_tools),
