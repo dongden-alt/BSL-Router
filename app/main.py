@@ -1514,8 +1514,19 @@ from app.compat.families._effort import (  # noqa: E402
 )
 
 
-from app.config_state import get_config as cs_get_config, replace_config, init_config, get_mutable_config  # noqa: E402
-from app.security.pool_auth import make_pool_auth_middleware  # noqa: E402
+from app.config_state import (  # noqa: E402
+    get_config as cs_get_config,
+    replace_config,
+    init_config,
+    get_mutable_config,
+    _CONFIG_WRITE_LOCK as cs_write_lock,
+    _YAML_LOADER as _CS_YAML_LOADER,
+    _YAML_DUMPER as _CS_YAML_DUMPER,
+)
+from app.security.pool_auth import (  # noqa: E402
+    make_pool_auth_middleware,
+    PoolAuthASGIMiddleware,
+)
 from app.routing.model_normalizer import maybe_fuzzy_normalize_model  # noqa: E402
 from app.routing.combo_resolver import (  # noqa: E402
     resolve_combo_alias_redirect,
@@ -1545,106 +1556,109 @@ def _replace_runtime_config(new_config: dict) -> None:
     Atomically: persist -> swap canonical -> reconfigure breaker.
     No mirror to forget - there is no mirror. The module-level `config` global
     is deleted; every reader takes a fresh snapshot via `config = cs_get_config()`.
+    Serialized via `cs_write_lock` so concurrent saves/OAuth refreshes/AEP commits
+    never race on config.yaml or drop updates.
     """
-    # Stale-snapshot protection (2026-08-27): server-side holders of OLD config
-    # snapshots (AEP error_prevention's self.config, OAuth rotation callbacks)
-    # commit through here. Without this guard, an AEP auto-disable firing from a
-    # startup-era snapshot silently WIPED providers imported later (observed:
-    # qwen-web import erased minutes later by an AEP commit). Providers present
-    # in the LIVE master but missing from the incoming snapshot are restored,
-    # unless the caller explicitly flags deletion via _deleted_provider.
-    if isinstance(new_config, dict):
-        _deletion = new_config.pop("_deleted_provider", None)
-        new_config.pop("_deleted_connection", None)
-        try:
-            _live = cs_get_config()
-            _live_prov = (_live or {}).get("providers") or {}
-            _new_prov = new_config.setdefault("providers", {})
-            if isinstance(_live_prov, dict) and isinstance(_new_prov, dict):
-                for _pid, _pconf in _live_prov.items():
-                    if _pid in _new_prov or not isinstance(_pconf, dict):
-                        continue
-                    _conns = _pconf.get("connections")
-                    if not (isinstance(_conns, list) and _conns):
-                        continue
-                    if isinstance(_deletion, dict) and _deletion.get("id") == _pid:
-                        continue
-                    if _pid == "chat2api" and ("bslforge" in _new_prov or "bslforge" in _live_prov):
-                        continue
-                    _new_prov[_pid] = _pconf
-                    print(
-                        f"[CONFIG-GUARD] runtime swap restored provider={_pid} "
-                        "(missing from caller snapshot - stale-view protection)",
-                        flush=True,
-                    )
-        except Exception as _guard_err:
-            print(
-                f"[CONFIG-GUARD] stale-snapshot guard failed (proceeding): {_guard_err}",
-                flush=True,
-            )
-    # ── BLANK-API_KEY RESTORATION GUARD (2026-09-24) ─────────────────────
-    # The stale-tab wipe cascade: a dashboard tab loaded with an empty api_key
-    # field POSTs back. _apply_connections_stale_save_guard is now the primary
-    # authority (its dedup-merge carries the server key into a blanked body
-    # row), but callers that bypass update_config -- e.g. OAuth rotation
-    # committing through _replace_runtime_config directly -- still reach here.
-    # This guard is the last line of defense at the atomic swap layer and
-    # restores a live key for an incoming connection whose api_key is "".
-    #
-    # Bug 3 (2026-09-29): the old guard matched by name-then-POSITION. Under
-    # duplicate connection names the positional fallback assigned the WRONG key
-    # (the sibling's), forking a row into a duplicate. Positional restore is now
-    # GONE: this guard restores ONLY by an unambiguous name match (exactly one
-    # live row carries that name). Duplicate names are left to the load-time
-    # _dedup_connection_rows collapse on the next boot rather than guessed at.
-    if isinstance(new_config, dict):
-        try:
-            _live_cfg = cs_get_config()
-            _live_providers = (_live_cfg or {}).get("providers") or {}
-            _new_providers = new_config.setdefault("providers", {})
-            for _pid, _new_prov in _new_providers.items():
-                _live_prov = _live_providers.get(_pid)
-                if not isinstance(_live_prov, dict) or not isinstance(_new_prov, dict):
-                    continue
-                _live_conns = _live_prov.get("connections") or []
-                _new_conns = _new_prov.get("connections") or []
-                if not isinstance(_live_conns, list) or not isinstance(_new_conns, list):
-                    continue
-                for _idx, _new_conn in enumerate(_new_conns):
-                    if not isinstance(_new_conn, dict):
-                        continue
-                    _new_key = str(_new_conn.get("api_key") or "")
-                    if _new_key:
-                        continue  # has a key — no restoration needed
-                    _conn_name = str(_new_conn.get("name") or "").strip()
-                    if not _conn_name:
-                        continue  # nothing to match on; never guess by position
-                    _matches = [
-                        _lc for _lc in _live_conns
-                        if isinstance(_lc, dict)
-                        and str(_lc.get("name") or "").strip() == _conn_name
-                    ]
-                    if len(_matches) != 1:
-                        continue  # ambiguous (0 or >1) — do not guess a wrong key
-                    _live_key = str(_matches[0].get("api_key") or "")
-                    if _live_key:
-                        _new_conn["api_key"] = _live_key
+    with cs_write_lock:
+        # Stale-snapshot protection (2026-08-27): server-side holders of OLD config
+        # snapshots (AEP error_prevention's self.config, OAuth rotation callbacks)
+        # commit through here. Without this guard, an AEP auto-disable firing from a
+        # startup-era snapshot silently WIPED providers imported later (observed:
+        # qwen-web import erased minutes later by an AEP commit). Providers present
+        # in the LIVE master but missing from the incoming snapshot are restored,
+        # unless the caller explicitly flags deletion via _deleted_provider.
+        if isinstance(new_config, dict):
+            _deletion = new_config.pop("_deleted_provider", None)
+            new_config.pop("_deleted_connection", None)
+            try:
+                _live = cs_get_config()
+                _live_prov = (_live or {}).get("providers") or {}
+                _new_prov = new_config.setdefault("providers", {})
+                if isinstance(_live_prov, dict) and isinstance(_new_prov, dict):
+                    for _pid, _pconf in _live_prov.items():
+                        if _pid in _new_prov or not isinstance(_pconf, dict):
+                            continue
+                        _conns = _pconf.get("connections")
+                        if not (isinstance(_conns, list) and _conns):
+                            continue
+                        if isinstance(_deletion, dict) and _deletion.get("id") == _pid:
+                            continue
+                        if _pid == "chat2api" and ("bslforge" in _new_prov or "bslforge" in _live_prov):
+                            continue
+                        _new_prov[_pid] = _pconf
                         print(
-                            f"[CONFIG-GUARD] provider={_pid} conn[{_idx}] "
-                            f"blank api_key restored from live runtime "
-                            f"(stale-client blank-key wipe protection)",
+                            f"[CONFIG-GUARD] runtime swap restored provider={_pid} "
+                            "(missing from caller snapshot - stale-view protection)",
                             flush=True,
                         )
-        except Exception as _bkg_err:
-            print(
-                f"[CONFIG-GUARD] blank-key guard failed (proceeding): {_bkg_err}",
-                flush=True,
-            )
-    # ── END BLANK-API_KEY RESTORATION GUARD ───────────────────────────────
+            except Exception as _guard_err:
+                print(
+                    f"[CONFIG-GUARD] stale-snapshot guard failed (proceeding): {_guard_err}",
+                    flush=True,
+                )
+        # ── BLANK-API_KEY RESTORATION GUARD (2026-09-24) ─────────────────────
+        # The stale-tab wipe cascade: a dashboard tab loaded with an empty api_key
+        # field POSTs back. _apply_connections_stale_save_guard is now the primary
+        # authority (its dedup-merge carries the server key into a blanked body
+        # row), but callers that bypass update_config -- e.g. OAuth rotation
+        # committing through _replace_runtime_config directly -- still reach here.
+        # This guard is the last line of defense at the atomic swap layer and
+        # restores a live key for an incoming connection whose api_key is "".
+        #
+        # Bug 3 (2026-09-29): the old guard matched by name-then-POSITION. Under
+        # duplicate connection names the positional fallback assigned the WRONG key
+        # (the sibling's), forking a row into a duplicate. Positional restore is now
+        # GONE: this guard restores ONLY by an unambiguous name match (exactly one
+        # live row carries that name). Duplicate names are left to the load-time
+        # _dedup_connection_rows collapse on the next boot rather than guessed at.
+        if isinstance(new_config, dict):
+            try:
+                _live_cfg = cs_get_config()
+                _live_providers = (_live_cfg or {}).get("providers") or {}
+                _new_providers = new_config.setdefault("providers", {})
+                for _pid, _new_prov in _new_providers.items():
+                    _live_prov = _live_providers.get(_pid)
+                    if not isinstance(_live_prov, dict) or not isinstance(_new_prov, dict):
+                        continue
+                    _live_conns = _live_prov.get("connections") or []
+                    _new_conns = _new_prov.get("connections") or []
+                    if not isinstance(_live_conns, list) or not isinstance(_new_conns, list):
+                        continue
+                    for _idx, _new_conn in enumerate(_new_conns):
+                        if not isinstance(_new_conn, dict):
+                            continue
+                        _new_key = str(_new_conn.get("api_key") or "")
+                        if _new_key:
+                            continue  # has a key — no restoration needed
+                        _conn_name = str(_new_conn.get("name") or "").strip()
+                        if not _conn_name:
+                            continue  # nothing to match on; never guess by position
+                        _matches = [
+                            _lc for _lc in _live_conns
+                            if isinstance(_lc, dict)
+                            and str(_lc.get("name") or "").strip() == _conn_name
+                        ]
+                        if len(_matches) != 1:
+                            continue  # ambiguous (0 or >1) — do not guess a wrong key
+                        _live_key = str(_matches[0].get("api_key") or "")
+                        if _live_key:
+                            _new_conn["api_key"] = _live_key
+                            print(
+                                f"[CONFIG-GUARD] provider={_pid} conn[{_idx}] "
+                                f"blank api_key restored from live runtime "
+                                f"(stale-client blank-key wipe protection)",
+                                flush=True,
+                            )
+            except Exception as _bkg_err:
+                print(
+                    f"[CONFIG-GUARD] blank-key guard failed (proceeding): {_bkg_err}",
+                    flush=True,
+                )
+        # ── END BLANK-API_KEY RESTORATION GUARD ───────────────────────────────
 
-    _persist_config_snapshot(new_config)
-    replace_config(new_config)
-    reconfigure_breaker(cs_get_config())
+        _persist_config_snapshot(new_config)
+        replace_config(new_config)
+        reconfigure_breaker(cs_get_config())
 
 # Default base URLs per provider — base only, NO path suffix.
 # Backend URL builder appends /messages (anthropic fmt) or /chat/completions (openai fmt).
@@ -2655,6 +2669,12 @@ def _sync_claude_code_settings(config_data):
     return {"ok": True, "path": str(path), "enabled": cfg.get("enabled", True), "models": len(models)}
 
 
+import builtins as _builtins_mod
+
+_ORIG_BUILTIN_OPEN = _builtins_mod.open
+_PERSIST_DISK_COUNTS_CACHE: Dict[tuple, tuple] = {}
+
+
 def _persist_config_snapshot(updated_config: dict) -> None:
     """Write config.yaml atomically, refusing writes that would destroy it.
 
@@ -2680,67 +2700,17 @@ def _persist_config_snapshot(updated_config: dict) -> None:
        perfectly atomically and still destroy the file. This guards the content;
        the gate above only guards the write.
 
-    Failures here are logged and swallowed rather than raised: persistence is a
-    side effect of request handling, and a disk problem must not take down live
-    routing.
+    Performance & Concurrency (Phase 1):
+    - Serialized by `cs_write_lock` so concurrent writers never collide on
+      Windows `os.replace` / `.bak` files.
+    - Combines Protection 2b + 2c into a SINGLE C-accelerated `CSafeLoader` read
+      with `(abspath, mtime_ns, size, ino)` stat caching (0 ms on consecutive
+      saves when disk is unchanged).
+    - Serializes with C-accelerated `CSafeDumper` and shallow-clones only
+      secret-bearing branches before encryption.
     """
     import tempfile
 
-    target = _CONFIG_YAML_PATH
-
-    # --- Protection 2: refuse degenerate snapshots -------------------------
-    providers = (updated_config or {}).get("providers") or {}
-    if not providers:
-        try:
-            existing_size = os.path.getsize(target) if os.path.exists(target) else 0
-        except OSError:
-            existing_size = 0
-        # An empty snapshot is only legitimate when there is nothing to lose
-        # (genuine first run). "{}\n" is 3 bytes, so 8 clears an empty-ish file
-        # without risking a real one.
-        if existing_size > 8:
-            print(
-                "[CONFIG-GUARD] refused to persist a snapshot with no providers "
-                f"over an existing {existing_size}-byte config.yaml — "
-                "this is the 2026-08-03 wipe signature",
-                flush=True,
-            )
-            return
-
-    # --- Protection 2b: refuse massive provider-count regression -----------
-    # The zero-providers check above only catches TOTAL wipes. A 1-provider
-    # snapshot (from a corrupted in-memory config) passes that gate and
-    # atomically destroys a 119-provider file. Refuses any write where the
-    # new provider count is less than 50% of the existing on-disk count,
-    # with a floor of 10 so small legitimate configs are never blocked.
-    # This is the 2026-08-10 wipe signature.
-    if providers:
-        try:
-            if os.path.exists(target):
-                import yaml as _yaml_guard
-                with open(target, 'r', encoding='utf-8') as _f:
-                    _existing = _yaml_guard.safe_load(_f) or {}
-                _existing_provs = _existing.get('providers') or {}
-                _existing_count = len(_existing_provs)
-                _new_count = len(providers)
-                if _existing_count >= 10 and _new_count < _existing_count * 0.5:
-                    print(
-                        '[CONFIG-GUARD] refused to persist a snapshot with '
-                        f'{_new_count} providers over an existing '
-                        f'{_existing_count}-provider config.yaml - '
-                        'this is the 2026-08-10 wipe signature '
-                        '(in-memory config regression)',
-                        flush=True,
-                    )
-                    return
-        except Exception:
-            pass  # Best-effort gate; never block writes on a read failure.
-
-    # --- Protection 2c: refuse key-count regression (2026-09-24 wipe) ----
-    # Today's incident: a stale dashboard tab POSTed a config with all 94
-    # api_keys blanked. Provider count was unchanged (77) so gates 2/2b
-    # passed silently. This gate counts NON-EMPTY sensitive fields and
-    # refuses any write that would drop the total by more than half.
     def _count_nonblank_secrets(cfg_dict) -> int:
         total = 0
         _provs = (cfg_dict or {}).get("providers") or {}
@@ -2755,141 +2725,212 @@ def _persist_config_snapshot(updated_config: dict) -> None:
                         total += 1
         return total
 
-    if providers:
-        try:
-            if os.path.exists(target):
-                import yaml as _yaml_kc
-                with open(target, "r", encoding="utf-8") as _kf:
-                    _existing_cfg = _yaml_kc.safe_load(_kf) or {}
-                _disk_keys = _count_nonblank_secrets(_existing_cfg)
-                _new_keys = _count_nonblank_secrets(updated_config)
-                # Only gate when the existing file has real keys to lose
-                # (first run / genuine wipe-intent starts from 0/blank).
-                # Use integer comparison: refuse if half OR MORE are lost.
-                # Float `< 0.5` misses the exact-50% edge case (5 < 5.0 = False).
-                if _disk_keys >= 10 and _new_keys * 2 <= _disk_keys:
-                    print(
-                        f"[CONFIG-GUARD] refused to persist: secret count would drop "
-                        f"from {_disk_keys} to {_new_keys} ({_disk_keys - _new_keys} lost, "
-                        f">= 50%). "
-                        "This is the 2026-09-24 stale-tab blank-key wipe signature. "
-                        "If intentional, blank the keys in config.yaml manually first.",
-                        flush=True,
-                    )
-                    return
-                if _disk_keys >= 10 and _new_keys < _disk_keys * 0.9:
-                    print(
-                        f"[CONFIG-GUARD] WARNING: secret count dropping "
-                        f"{_disk_keys} -> {_new_keys} ({_disk_keys - _new_keys} lost). "
-                        "Allowed (<50% loss) but verify this was intentional.",
-                        flush=True,
-                    )
-        except Exception as _kc_err:
-            print(f"[CONFIG-GUARD] key-count gate failed (proceeding): {_kc_err}",
-                  flush=True)
+    with cs_write_lock:
+        target = _CONFIG_YAML_PATH
 
-    # --- Protection 1: atomic write ----------------------------------------
-    directory = os.path.dirname(os.path.abspath(target)) or "."
-    tmp_path = None
-    try:
-        fd, tmp_path = tempfile.mkstemp(prefix=".config.", suffix=".tmp", dir=directory)
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
-                # P0-2 FIX: Encrypt sensitive fields BEFORE writing to disk.
-                # The caller passes a decrypted config (from cs_get_config),
-                # so we must encrypt a copy before yaml.dump writes it.
-                from app.crypto import encrypt_config_secrets
-                import copy as _copy
-                enc_config = encrypt_config_secrets(_copy.deepcopy(updated_config))
-                yaml.dump(enc_config, tmp_file, default_flow_style=False, sort_keys=False)
-                tmp_file.flush()
-                # Durability: without fsync the rename can land before the data
-                # on a power loss, producing an atomically-renamed empty file.
-                os.fsync(tmp_file.fileno())
-        except Exception:
-            # fd is closed by the with-block even on failure.
-            raise
-
-        # Keep up to 5 timestamped backups of the last known-good config
-        # before replacing it. Single .bak was overwritten on every save;
-        # a bad save cascading into memory before restart destroys recovery.
-        if os.path.exists(target):
+        # --- Protection 2: refuse degenerate snapshots -------------------------
+        providers = (updated_config or {}).get("providers") or {}
+        if not providers:
             try:
-                import shutil
-                # Latest .bak for instant compat
-                shutil.copy2(target, target + ".bak")
-                # Timestamped rotating backups
-                import datetime
-                ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
-                backup_path = f"{target}.bak-{ts}"
-                shutil.copy2(target, backup_path)
-                # Rotate: keep only the 5 most recent .bak-* files
-                import glob as _glob
-                existing = sorted(_glob.glob(target + ".bak-*"))
-                while len(existing) > 5:
-                    oldest = existing.pop(0)
+                existing_size = os.path.getsize(target) if os.path.exists(target) else 0
+            except OSError:
+                existing_size = 0
+            # An empty snapshot is only legitimate when there is nothing to lose
+            # (genuine first run). "{}\n" is 3 bytes, so 8 clears an empty-ish file
+            # without risking a real one.
+            if existing_size > 8:
+                print(
+                    "[CONFIG-GUARD] refused to persist a snapshot with no providers "
+                    f"over an existing {existing_size}-byte config.yaml — "
+                    "this is the 2026-08-03 wipe signature",
+                    flush=True,
+                )
+                return
+
+        # --- Protection 2b + 2c: provider-count & key-count regression gates ---
+        # Single disk read using CSafeLoader (or O(1) stat-cache hit when unchanged).
+        _pre_stat_key = None
+        _use_stat_cache = _builtins_mod.open is _ORIG_BUILTIN_OPEN
+        _new_keys_cached = None
+        if providers:
+            try:
+                if os.path.exists(target):
+                    _abs_target = os.path.abspath(target)
+                    _cached_counts = None
+                    if _use_stat_cache:
+                        try:
+                            _st = os.stat(target)
+                            _pre_stat_key = (_abs_target, _st.st_mtime_ns, _st.st_size, _st.st_ino)
+                            _cached_counts = _PERSIST_DISK_COUNTS_CACHE.get(_pre_stat_key)
+                        except OSError:
+                            _pre_stat_key = None
+                    if _cached_counts is not None:
+                        _existing_count, _disk_keys = _cached_counts
+                    else:
+                        with open(target, "r", encoding="utf-8") as _f:
+                            _existing = yaml.load(_f, Loader=_CS_YAML_LOADER) or {}
+                        _existing_provs = _existing.get("providers") or {}
+                        _existing_count = len(_existing_provs)
+                        _disk_keys = _count_nonblank_secrets(_existing)
+                        if _use_stat_cache and _pre_stat_key is not None:
+                            if len(_PERSIST_DISK_COUNTS_CACHE) > 16:
+                                _PERSIST_DISK_COUNTS_CACHE.clear()
+                            _PERSIST_DISK_COUNTS_CACHE[_pre_stat_key] = (_existing_count, _disk_keys)
+
+                    _new_count = len(providers)
+                    if _existing_count >= 10 and _new_count < _existing_count * 0.5:
+                        print(
+                            "[CONFIG-GUARD] refused to persist a snapshot with "
+                            f"{_new_count} providers over an existing "
+                            f"{_existing_count}-provider config.yaml - "
+                            "this is the 2026-08-10 wipe signature "
+                            "(in-memory config regression)",
+                            flush=True,
+                        )
+                        return
+
+                    _new_keys = _count_nonblank_secrets(updated_config)
+                    _new_keys_cached = _new_keys
+                    # Only gate when the existing file has real keys to lose
+                    # (first run / genuine wipe-intent starts from 0/blank).
+                    # Use integer comparison: refuse if half OR MORE are lost.
+                    if _disk_keys >= 10 and _new_keys * 2 <= _disk_keys:
+                        print(
+                            f"[CONFIG-GUARD] refused to persist: secret count would drop "
+                            f"from {_disk_keys} to {_new_keys} ({_disk_keys - _new_keys} lost, "
+                            f">= 50%). "
+                            "This is the 2026-09-24 stale-tab blank-key wipe signature. "
+                            "If intentional, blank the keys in config.yaml manually first.",
+                            flush=True,
+                        )
+                        return
+                    if _disk_keys >= 10 and _new_keys < _disk_keys * 0.9:
+                        print(
+                            f"[CONFIG-GUARD] WARNING: secret count dropping "
+                            f"{_disk_keys} -> {_new_keys} ({_disk_keys - _new_keys} lost). "
+                            "Allowed (<50% loss) but verify this was intentional.",
+                            flush=True,
+                        )
+            except Exception as _kc_err:
+                print(
+                    f"[CONFIG-GUARD] sanity/key-count gate failed (proceeding): {_kc_err}",
+                    flush=True,
+                )
+
+        # --- Protection 1: atomic write ----------------------------------------
+        directory = os.path.dirname(os.path.abspath(target)) or "."
+        tmp_path = None
+        try:
+            fd, tmp_path = tempfile.mkstemp(prefix=".config.", suffix=".tmp", dir=directory)
+            try:
+                with os.fdopen(fd, "w", encoding="utf-8") as tmp_file:
+                    # P0-2 FIX: Encrypt sensitive fields BEFORE writing to disk.
+                    # Shallow-clone only secret-bearing branches so we never mutate
+                    # caller state AND never deep-copy 5,000+ model dicts.
+                    from app.crypto import clone_config_for_encryption, encrypt_config_secrets
+                    enc_config = encrypt_config_secrets(clone_config_for_encryption(updated_config))
+                    yaml.dump(
+                        enc_config,
+                        tmp_file,
+                        Dumper=_CS_YAML_DUMPER,
+                        default_flow_style=False,
+                        sort_keys=False,
+                    )
+                    tmp_file.flush()
+                    # Durability: without fsync the rename can land before the data
+                    # on a power loss, producing an atomically-renamed empty file.
+                    os.fsync(tmp_file.fileno())
+            except Exception:
+                # fd is closed by the with-block even on failure.
+                raise
+
+            # Keep up to 5 timestamped backups of the last known-good config
+            # before replacing it. Single .bak was overwritten on every save;
+            # a bad save cascading into memory before restart destroys recovery.
+            if os.path.exists(target):
+                try:
+                    import shutil
+                    # Latest .bak for instant compat
+                    shutil.copy2(target, target + ".bak")
+                    # Timestamped rotating backups
+                    import datetime
+                    ts = datetime.datetime.now().strftime("%Y%m%d-%H%M%S")
+                    backup_path = f"{target}.bak-{ts}"
+                    shutil.copy2(target, backup_path)
+                    # Rotate: keep only the 5 most recent .bak-* files
+                    import glob as _glob
+                    existing = sorted(_glob.glob(target + ".bak-*"))
+                    while len(existing) > 5:
+                        oldest = existing.pop(0)
+                        try:
+                            os.remove(oldest)
+                        except OSError:
+                            pass
+                except Exception:
+                    pass  # Backup is best-effort; never block the real write.
+
+            # os.replace is atomic, but on WINDOWS it raises PermissionError
+            # (WinError 5/32) if ANY other handle holds the target open — antivirus,
+            # Search indexing, a config reader, the UI. Measured: 21 of 200 rapid
+            # writes failed this way on this machine.
+            _replaced = False
+            _last_exc = None
+            for _attempt in range(10):
+                try:
+                    os.replace(tmp_path, target)
+                    _replaced = True
+                    break
+                except PermissionError as _pe:
+                    _last_exc = _pe
+                    time.sleep(0.05 * (_attempt + 1))  # 50ms..500ms, ~2.75s total
+                except OSError as _oe:
+                    _last_exc = _oe
+                    break  # Not a transient sharing violation; stop.
+
+            if _replaced:
+                tmp_path = None  # consumed by replace; nothing to clean up
+                if providers and _use_stat_cache:
                     try:
-                        os.remove(oldest)
+                        _post_st = os.stat(target)
+                        _post_key = (
+                            os.path.abspath(target),
+                            _post_st.st_mtime_ns,
+                            _post_st.st_size,
+                            _post_st.st_ino,
+                        )
+                        if _pre_stat_key is not None:
+                            _PERSIST_DISK_COUNTS_CACHE.pop(_pre_stat_key, None)
+                        if len(_PERSIST_DISK_COUNTS_CACHE) > 16:
+                            _PERSIST_DISK_COUNTS_CACHE.clear()
+                        _PERSIST_DISK_COUNTS_CACHE[_post_key] = (
+                            len(providers),
+                            _new_keys_cached
+                            if _new_keys_cached is not None
+                            else _count_nonblank_secrets(updated_config),
+                        )
                     except OSError:
                         pass
-            except Exception:
-                pass  # Backup is best-effort; never block the real write.
-
-        # os.replace is atomic, but on WINDOWS it raises PermissionError
-        # (WinError 5/32) if ANY other handle holds the target open — antivirus,
-        # Search indexing, a config reader, the UI. Measured: 21 of 200 rapid
-        # writes failed this way on this machine.
-        #
-        # Without this retry the fix would trade a rare config WIPE for frequent
-        # SILENT config-save LOSS, which is arguably worse: the user changes a
-        # setting, sees no error, and the change evaporates on restart. Retry
-        # briefly, then report loudly.
-        _replaced = False
-        _last_exc = None
-        for _attempt in range(10):
-            try:
-                os.replace(tmp_path, target)
-                _replaced = True
-                break
-            except PermissionError as _pe:
-                _last_exc = _pe
-                time.sleep(0.05 * (_attempt + 1))  # 50ms..500ms, ~2.75s total
-            except OSError as _oe:
-                _last_exc = _oe
-                break  # Not a transient sharing violation; stop.
-
-        if _replaced:
-            tmp_path = None  # consumed by replace; nothing to clean up
-        else:
-            # Loud: a dropped config write is a data-loss event, not a warning.
-            print(
-                f"[CONFIG-GUARD] FAILED to persist config.yaml after 10 attempts: "
-                f"{type(_last_exc).__name__}: {_last_exc} — "
-                f"in-memory config is UNSAVED and will be lost on restart",
-                flush=True,
-            )
-            # MUST raise: 4 of 5 callers depend on an exception to stay correct.
-            #   oauth.py:948  pops the new connection and returns HTTP 500
-            #   oauth.py:1844 logs the failed token refresh
-            #   main.py:1441/1599 set `config = new_config` AFTER this returns,
-            #                 so swallowing would leave memory and disk diverged
-            #   main.py:1704  returns HTTP 500
-            # Swallowing here would make the UI report success while nothing was
-            # saved — silent data loss, which is what this function exists to
-            # prevent. Callers catch OSError specifically.
-            raise OSError(
-                f"could not replace config.yaml after 10 attempts: {_last_exc}"
-            ) from _last_exc
-    except Exception as exc:
-        print(f"[CONFIG-GUARD] atomic persist failed: {type(exc).__name__}: {exc}", flush=True)
-        raise  # Preserve the caller contract (see above).
-    finally:
-        # Never leave temp files behind (the round-trip test asserts this).
-        if tmp_path and os.path.exists(tmp_path):
-            try:
-                os.unlink(tmp_path)
-            except Exception:
-                pass
+            else:
+                # Loud: a dropped config write is a data-loss event, not a warning.
+                print(
+                    f"[CONFIG-GUARD] FAILED to persist config.yaml after 10 attempts: "
+                    f"{type(_last_exc).__name__}: {_last_exc} — "
+                    f"in-memory config is UNSAVED and will be lost on restart",
+                    flush=True,
+                )
+                raise OSError(
+                    f"could not replace config.yaml after 10 attempts: {_last_exc}"
+                ) from _last_exc
+        except Exception as exc:
+            print(f"[CONFIG-GUARD] atomic persist failed: {type(exc).__name__}: {exc}", flush=True)
+            raise  # Preserve the caller contract (see above).
+        finally:
+            # Never leave temp files behind (the round-trip test asserts this).
+            if tmp_path and os.path.exists(tmp_path):
+                try:
+                    os.unlink(tmp_path)
+                except Exception:
+                    pass
 
 
 def _integration_endpoint_url() -> str:
@@ -4041,11 +4082,27 @@ def _capture_line(rec: dict) -> None:
         pass  # drop — capture must never stall the request
 
 
+_PREWARM_CONFIG_LOADED_META = None
+
+
 @asynccontextmanager
 async def lifespan(app: FastAPI):
+    global http_client, _PREWARM_CONFIG_LOADED_META
+    _skip_boot_load = False
+    if _PREWARM_CONFIG_LOADED_META is not None:
+        try:
+            _cfg_abs = os.path.abspath(_CONFIG_YAML_PATH)
+            if (
+                _PREWARM_CONFIG_LOADED_META == (_cfg_abs, os.stat(_cfg_abs).st_mtime_ns)
+                and bool((cs_get_config() or {}).get("providers"))
+            ):
+                _skip_boot_load = True
+        except OSError:
+            pass
+        _PREWARM_CONFIG_LOADED_META = None
+    if not _skip_boot_load:
+        load_config()
     config = cs_get_config()
-    global http_client
-    load_config()
     # ── SQLite usage store init ────────────────────────────────────────────────
     # Create usage_events tables + one-shot JSONL→SQLite migration.
     # Without this the Usage tab reads an empty DB (table never created) while
@@ -4247,6 +4304,28 @@ def _is_public_path(path: str) -> bool:
             return True
     return False
 
+def _should_set_loopback_close(path: str, client_host: str) -> bool:
+    is_loopback = client_host in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1", "testclient")
+    return bool(
+        path.startswith("/v1internal")
+        or path == "/GetAvailableModels"
+        or (
+            is_loopback
+            and (
+                path.startswith("/v1/")
+                or path.startswith("/v1beta/")
+                or path.startswith("/v1alpha/")
+                or path.startswith("/anthropic/")
+                or path.startswith("/gemini/")
+                or path.startswith("/api/system/")
+                or path.startswith("/api/version/")
+                or path.startswith("/api/studio-bridge/")
+                or path == "/health"
+            )
+        )
+    )
+
+
 def _with_loopback_close_header(request: Request, response: Response) -> Response:
     """Prevent Go/Node/Python loopback clients (e.g. Antigravity/Blacksand/Studio
     language_server_windows_x64.exe) from pooling idle HTTP/1.1 Keep-Alive sockets
@@ -4255,48 +4334,27 @@ def _with_loopback_close_header(request: Request, response: Response) -> Respons
     try:
         path = request.url.path or ""
         client_host = (request.client.host if request.client else "") or ""
-        is_loopback = client_host in ("127.0.0.1", "::1", "localhost", "::ffff:127.0.0.1", "testclient")
-        if (
-            path.startswith("/v1internal")
-            or path == "/GetAvailableModels"
-            or (
-                is_loopback
-                and (
-                    path.startswith("/v1/")
-                    or path.startswith("/v1beta/")
-                    or path.startswith("/v1alpha/")
-                    or path.startswith("/anthropic/")
-                    or path.startswith("/gemini/")
-                    or path.startswith("/api/system/")
-                    or path.startswith("/api/version/")
-                    or path.startswith("/api/studio-bridge/")
-                    or path == "/health"
-                )
-            )
-        ):
+        if _should_set_loopback_close(path, client_host):
             response.headers["Connection"] = "close"
     except Exception:
         pass
     return response
 
 
-@app.middleware("http")
 async def admin_auth_middleware(request: Request, call_next):
     """Gate management API routes behind password auth when enabled.
-    
-    When admin.password_enabled is True in config:
-    - Proxy routes (/v1/*, /anthropic/*, /gemini/*, /v1internal:*) always pass (API-key protected)
-    - Static files (/admin/*) always pass (needed to render login UI)
-    - /api/auth/* always pass (login/logout/status)
-    - All other /api/* routes require valid session cookie
+
+    Kept as a direct-callable helper for existing unit tests; the live ASGI
+    middleware stack uses :class:`AdminAuthASGIMiddleware` below to avoid
+    Starlette BaseHTTPMiddleware stream buffering and disconnect crashes.
     """
     if not _is_admin_auth_enabled():
         return _with_loopback_close_header(request, await call_next(request))
-    
+
     path = request.url.path
     if _is_public_path(path):
         return _with_loopback_close_header(request, await call_next(request))
-    
+
     # Gate management API routes
     if path.startswith("/api/"):
         session_token = request.cookies.get("bsl_admin_session")
@@ -4306,17 +4364,65 @@ async def admin_auth_middleware(request: Request, call_next):
             {"error": "Unauthorized", "auth_required": True},
             status_code=401,
         )
-    
+
     return _with_loopback_close_header(request, await call_next(request))
 
 
+class AdminAuthASGIMiddleware:
+    """Pure ASGI admin-auth + loopback ``Connection: close`` middleware.
+
+    Eliminates Starlette BaseHTTPMiddleware per-request task groups and stream
+    buffering (which caused ``RuntimeError: No response returned.`` crashes on
+    client disconnects during long SSE streams).
+    """
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope.get("type") != "http":
+            await self.app(scope, receive, send)
+            return
+
+        path = scope.get("path") or ""
+        if _is_admin_auth_enabled() and not _is_public_path(path) and path.startswith("/api/"):
+            session_token = Request(scope).cookies.get("bsl_admin_session")
+            if not _is_valid_admin_session(session_token):
+                resp = JSONResponse(
+                    {"error": "Unauthorized", "auth_required": True},
+                    status_code=401,
+                )
+                await resp(scope, receive, send)
+                return
+
+        client = scope.get("client")
+        client_host = (client[0] if client else "") or ""
+        if _should_set_loopback_close(path, client_host):
+            async def _send_with_close(message):
+                if message.get("type") == "http.response.start":
+                    headers = [
+                        (k, v) for k, v in message.get("headers", [])
+                        if k.lower() != b"connection"
+                    ]
+                    headers.append((b"connection", b"close"))
+                    message = {**message, "headers": headers}
+                await send(message)
+
+            await self.app(scope, receive, _send_with_close)
+            return
+
+        await self.app(scope, receive, send)
+
+
+app.add_middleware(AdminAuthASGIMiddleware)
+
 # ---------------------------------------------------------------------------
-# Shared Pool App Tier-2 inbound Ed25519 verifier (middleware)
+# Shared Pool App Tier-2 inbound Ed25519 verifier (pure ASGI middleware)
 # Only gates /v1/chat/completions POST; config-gated, default OFF.
 # Implementation lives in app.security.pool_auth (single source of truth).
 # ---------------------------------------------------------------------------
 
-app.middleware("http")(make_pool_auth_middleware(cs_get_config))
+app.add_middleware(PoolAuthASGIMiddleware, get_config=cs_get_config)
 
 
 @app.get("/favicon.ico", include_in_schema=False)
@@ -5138,127 +5244,133 @@ def _reconcile_combo_alias_changes(old_config: dict, new_config: dict) -> None:
 @app.post("/api/config")
 async def update_config(request: Request):
     try:
-        config = cs_get_config()
         new_config = await request.json()
 
-        # Preserve server-managed provider metadata that the admin UI does not
-        # round-trip (e.g. the public `namespace` override). Without this, a
-        # normal Save from the dashboard would silently wipe these fields and
-        # reintroduce model-id collisions across providers.
-        _preserve_keys = ("namespace",)
-        old_providers = config.get("providers", {}) if isinstance(config, dict) else {}
-        new_providers = new_config.get("providers", {}) if isinstance(new_config, dict) else {}
-        for prov_id, old_prov in old_providers.items():
-            if not isinstance(old_prov, dict):
-                continue
-            new_prov = new_providers.get(prov_id)
-            if not isinstance(new_prov, dict):
-                continue
-            for k in _preserve_keys:
-                if k not in new_prov and k in old_prov:
-                    new_prov[k] = old_prov[k]
+        def _commit_update_config(incoming_config: dict) -> dict:
+            with cs_write_lock:
+                config = cs_get_config()
 
-        # Connections merge guard (lost-update protection, 2026-08-25): a
-        # stale tab's full-config POST must not delete connections another
-        # tab added. See _apply_connections_stale_save_guard for the incident.
-        _apply_connections_stale_save_guard(config, new_config)
-        # The opt-out flags (_deleted_connection/_deleted_provider) are popped
-        # inside _replace_runtime_config, which must still see them to honor
-        # genuine deletions in its stale-snapshot guard.
+                # Preserve server-managed provider metadata that the admin UI does not
+                # round-trip (e.g. the public `namespace` override). Without this, a
+                # normal Save from the dashboard would silently wipe these fields and
+                # reintroduce model-id collisions across providers.
+                _preserve_keys = ("namespace",)
+                old_providers = config.get("providers", {}) if isinstance(config, dict) else {}
+                new_providers = incoming_config.get("providers", {}) if isinstance(incoming_config, dict) else {}
+                for prov_id, old_prov in old_providers.items():
+                    if not isinstance(old_prov, dict):
+                        continue
+                    new_prov = new_providers.get(prov_id)
+                    if not isinstance(new_prov, dict):
+                        continue
+                    for k in _preserve_keys:
+                        if k not in new_prov and k in old_prov:
+                            new_prov[k] = old_prov[k]
 
-        # Models merge guard (2026-10-15): same lost-update class as the
-        # connections guard, but for providers.<id>.models -- a stale tab's
-        # full-config POST must not replace the server's model list and wipe
-        # rows added server-side after the tab loaded (observed: 4
-        # gemini-4-argon rows wiped this way). The _deleted_model /
-        # _deleted_models deliberate-delete opt-outs are popped inside the
-        # guard itself so they never persist.
-        _apply_models_stale_save_guard(config, new_config)
+                # Connections merge guard (lost-update protection, 2026-08-25): a
+                # stale tab's full-config POST must not delete connections another
+                # tab added. See _apply_connections_stale_save_guard for the incident.
+                _apply_connections_stale_save_guard(config, incoming_config)
+                # The opt-out flags (_deleted_connection/_deleted_provider) are popped
+                # inside _replace_runtime_config, which must still see them to honor
+                # genuine deletions in its stale-snapshot guard.
 
-        # Preserve live ErrorPrevention state so frontend auto-saves don't wipe it
-        if "error_prevention_state" in config:
-            new_config["error_prevention_state"] = config["error_prevention_state"]
+                # Models merge guard (2026-10-15): same lost-update class as the
+                # connections guard, but for providers.<id>.models -- a stale tab's
+                # full-config POST must not replace the server's model list and wipe
+                # rows added server-side after the tab loaded (observed: 4
+                # gemini-4-argon rows wiped this way). The _deleted_model /
+                # _deleted_models deliberate-delete opt-outs are popped inside the
+                # guard itself so they never persist.
+                _apply_models_stale_save_guard(config, incoming_config)
 
-        new_config = normalize_custom_text_provider_urls(new_config)
-        _reconcile_combo_alias_changes(config, new_config)
-        new_config = _validate_antigravity_integration_config(new_config)
-        new_config = _validate_claude_code_integration_config(new_config)
+                # Preserve live ErrorPrevention state so frontend auto-saves don't wipe it
+                if "error_prevention_state" in config:
+                    incoming_config["error_prevention_state"] = config["error_prevention_state"]
 
-        # Remap index-keyed quota & usage state when connections are reordered
-        # (Move Up / Move Down) so Cookie 1 never displays Cookie 2's quota.
-        try:
-            for prov_id, old_prov in old_providers.items():
-                if not isinstance(old_prov, dict):
-                    continue
-                new_prov = new_providers.get(prov_id)
-                if not isinstance(new_prov, dict):
-                    continue
-                old_c_list = old_prov.get("connections") or []
-                new_c_list = new_prov.get("connections") or []
-                if not isinstance(old_c_list, list) or not isinstance(new_c_list, list):
-                    continue
-                old_idx_by_id = {}
-                for o_idx, oc in enumerate(old_c_list):
-                    oid = _connection_identity(oc)
-                    if oid is not None and oid not in old_idx_by_id:
-                        old_idx_by_id[oid] = o_idx
-                idx_remap = {}
-                for n_idx, nc in enumerate(new_c_list):
-                    nid = _connection_identity(nc)
-                    if nid is not None and nid in old_idx_by_id:
-                        idx_remap[old_idx_by_id[nid]] = n_idx
-                if idx_remap and any(k != v for k, v in idx_remap.items()):
-                    if prov_id in _OAUTH_QUOTA and isinstance(_OAUTH_QUOTA[prov_id], dict):
-                        old_q = _OAUTH_QUOTA[prov_id]
-                        _OAUTH_QUOTA[prov_id] = {
-                            new_i: old_q[old_i]
-                            for old_i, new_i in idx_remap.items()
-                            if old_i in old_q
-                        }
-                    with _oauth_antiban._CONNECTION_USAGE_LOCK:
-                        old_u = {
-                            old_i: _oauth_antiban._CONNECTION_USAGE.pop((str(prov_id), old_i), None)
-                            for old_i in list(idx_remap.keys())
-                        }
-                        for old_i, new_i in idx_remap.items():
-                            dq = old_u.get(old_i)
-                            if dq is not None:
-                                _oauth_antiban._CONNECTION_USAGE[(str(prov_id), new_i)] = dq
-            _QUOTA_CACHE["ts"] = 0.0
-            _QUOTA_CACHE["providers"] = {}
-        except Exception:
-            pass
+                incoming_config = normalize_custom_text_provider_urls(incoming_config)
+                _reconcile_combo_alias_changes(config, incoming_config)
+                incoming_config = _validate_antigravity_integration_config(incoming_config)
+                incoming_config = _validate_claude_code_integration_config(incoming_config)
 
-        # Auto-allocate collision-free Proxy Hub lanes for any connection using
-        # the unified link (proxyhub://auto) before persisting config.
-        try:
-            from app.proxy_hub_bridge import apply_proxy_hub_allocations_to_config
+                # Remap index-keyed quota & usage state when connections are reordered
+                # (Move Up / Move Down) so Cookie 1 never displays Cookie 2's quota.
+                try:
+                    for prov_id, old_prov in old_providers.items():
+                        if not isinstance(old_prov, dict):
+                            continue
+                        new_prov = new_providers.get(prov_id)
+                        if not isinstance(new_prov, dict):
+                            continue
+                        old_c_list = old_prov.get("connections") or []
+                        new_c_list = new_prov.get("connections") or []
+                        if not isinstance(old_c_list, list) or not isinstance(new_c_list, list):
+                            continue
+                        old_idx_by_id = {}
+                        for o_idx, oc in enumerate(old_c_list):
+                            oid = _connection_identity(oc)
+                            if oid is not None and oid not in old_idx_by_id:
+                                old_idx_by_id[oid] = o_idx
+                        idx_remap = {}
+                        for n_idx, nc in enumerate(new_c_list):
+                            nid = _connection_identity(nc)
+                            if nid is not None and nid in old_idx_by_id:
+                                idx_remap[old_idx_by_id[nid]] = n_idx
+                        if idx_remap and any(k != v for k, v in idx_remap.items()):
+                            if prov_id in _OAUTH_QUOTA and isinstance(_OAUTH_QUOTA[prov_id], dict):
+                                old_q = _OAUTH_QUOTA[prov_id]
+                                _OAUTH_QUOTA[prov_id] = {
+                                    new_i: old_q[old_i]
+                                    for old_i, new_i in idx_remap.items()
+                                    if old_i in old_q
+                                }
+                            with _oauth_antiban._CONNECTION_USAGE_LOCK:
+                                old_u = {
+                                    old_i: _oauth_antiban._CONNECTION_USAGE.pop((str(prov_id), old_i), None)
+                                    for old_i in list(idx_remap.keys())
+                                }
+                                for old_i, new_i in idx_remap.items():
+                                    dq = old_u.get(old_i)
+                                    if dq is not None:
+                                        _oauth_antiban._CONNECTION_USAGE[(str(prov_id), new_i)] = dq
+                    _QUOTA_CACHE["ts"] = 0.0
+                    _QUOTA_CACHE["providers"] = {}
+                except Exception:
+                    pass
 
-            apply_proxy_hub_allocations_to_config(new_config)
-        except Exception as _ph_alloc_err:
-            print(f"[ProxyHub] config save allocation warning: {_ph_alloc_err}", flush=True)
+                # Auto-allocate collision-free Proxy Hub lanes for any connection using
+                # the unified link (proxyhub://auto) before persisting config.
+                try:
+                    from app.proxy_hub_bridge import apply_proxy_hub_allocations_to_config
 
-        _replace_runtime_config(new_config)
-        if "claude_code_integration" in new_config:
-            _sync_claude_code_settings(new_config)
+                    apply_proxy_hub_allocations_to_config(incoming_config)
+                except Exception as _ph_alloc_err:
+                    print(f"[ProxyHub] config save allocation warning: {_ph_alloc_err}", flush=True)
 
-        # Clear round-robin state so edited/reordered combos start fresh.
-        # Without this, RR counters leak stale indices after combo add/remove/reorder.
-        ROUND_ROBIN_STATE.clear()
-        reset_provider_round_robin_state()
-        # OAuth anti-ban: config edits may reorder/rekey connections — drop
-        # sticky bindings and cached per-account clients so nothing pins to a
-        # stale index or keeps a socket to a removed account. Fail-open.
-        try:
-            _oauth_antiban.reset_all()
-        except Exception:
-            pass
+                _replace_runtime_config(incoming_config)
+                if "claude_code_integration" in incoming_config:
+                    _sync_claude_code_settings(incoming_config)
+
+                # Clear round-robin state so edited/reordered combos start fresh.
+                # Without this, RR counters leak stale indices after combo add/remove/reorder.
+                ROUND_ROBIN_STATE.clear()
+                reset_provider_round_robin_state()
+                # OAuth anti-ban: config edits may reorder/rekey connections — drop
+                # sticky bindings and cached per-account clients so nothing pins to a
+                # stale index or keeps a socket to a removed account. Fail-open.
+                try:
+                    _oauth_antiban.reset_all()
+                except Exception:
+                    pass
+                return incoming_config
+
+        committed = await asyncio.to_thread(_commit_update_config, new_config)
 
         return JSONResponse({
             "status": "success",
-            "combos": new_config.get("combos", []),
-            "antigravity_integration": new_config.get("antigravity_integration"),
-            "claude_code_integration": new_config.get("claude_code_integration"),
+            "combos": committed.get("combos", []),
+            "antigravity_integration": committed.get("antigravity_integration"),
+            "claude_code_integration": committed.get("claude_code_integration"),
         })
     except ValueError as e:
         return JSONResponse({"error": str(e)}, status_code=400)
@@ -5308,7 +5420,7 @@ async def proxy_hub_allocate_provider(provider_id: str, request: Request):
         prov_cfg["auto_proxy_hub"] = True
     conns = prov_cfg.get("connections") if isinstance(prov_cfg, dict) else None
     if not isinstance(conns, list) or not conns:
-        _replace_runtime_config(cfg)
+        await asyncio.to_thread(_replace_runtime_config, cfg)
         return JSONResponse(
             {
                 "status": "success",
@@ -5328,10 +5440,11 @@ async def proxy_hub_allocate_provider(provider_id: str, request: Request):
             if overwrite_existing:
                 c.pop("proxy_lane_meta", None)
 
-    assigned = allocate_provider_lanes(
-        provider_id, conns, config=cfg, auto_assign_unconfigured=True
+    assigned = await asyncio.to_thread(
+        allocate_provider_lanes,
+        provider_id, conns, config=cfg, auto_assign_unconfigured=True,
     )
-    _replace_runtime_config(cfg)
+    await asyncio.to_thread(_replace_runtime_config, cfg)
     try:
         _oauth_antiban.reset_all()
     except Exception:
@@ -5503,7 +5616,7 @@ async def bsl_matrix_apply(request: Request):
                 if isinstance(bsl_models.get(_bsl_key), dict):
                     bsl_models[_bsl_key]["enabled"] = bool(new_config["tools"][_flag_key])
 
-        _replace_runtime_config(new_config)
+        await asyncio.to_thread(_replace_runtime_config, new_config)
         return JSONResponse({"status": "success"})
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
@@ -5614,7 +5727,7 @@ async def _set_antigravity_integration_enabled(enabled: bool):
             # Single sanctioned swap path: persist -> swap canonical -> breaker.
             # A persist failure raises before replace_config, so the running
             # config stays untouched (same contract as the old explicit calls).
-            _replace_runtime_config(updated_config)
+            await asyncio.to_thread(_replace_runtime_config, updated_config)
         except Exception:
             return JSONResponse(
                 {"ok": False, "error": "Could not persist Antigravity integration state."},
@@ -6695,7 +6808,7 @@ async def lift_all_bans():
         # live router still treating the re-enabled models as disabled until restart.
         if models_reenabled > 0:
             try:
-                _replace_runtime_config(config)
+                await asyncio.to_thread(_replace_runtime_config, config)
             except Exception as save_err:
                 print(f"[ErrorPrevention] lift-all-bans config save failed: {save_err}")
 
@@ -6722,7 +6835,7 @@ async def enable_model(request: Request):
         mgr = ep.ErrorPreventionManager(config)
         # manually_enable_model now commits the enable to the live master via
         # _replace_runtime_config (persist + swap + breaker) and returns True.
-        mgr.manually_enable_model(provider, model)
+        await asyncio.to_thread(mgr.manually_enable_model, provider, model)
         return JSONResponse({"status": "enabled", "model": model})
     except Exception as e:
         return JSONResponse({"error": str(e)}, status_code=500)
@@ -22749,7 +22862,7 @@ async def apply_discovered_models_endpoint(provider_id: str):
     # via the single sanctioned swap — atomic, no-wipe-guarded, and LIVE immediately.
     config["providers"][provider_id]["models"] = existing_models
     try:
-        _replace_runtime_config(config)
+        await asyncio.to_thread(_replace_runtime_config, config)
     except Exception as _e:
         return JSONResponse({"error": f"Failed to persist config: {_e}"}, status_code=500)
     return JSONResponse({
@@ -23782,7 +23895,7 @@ async def _auto_register_probe(provider_name: str, requested_model: str) -> None
             "connection_indexes": list(enabled_conn_indexes),
             "enabled": True,
         })
-        _replace_runtime_config(config)
+        await asyncio.to_thread(_replace_runtime_config, config)
         _auto_register_log({
             "ts": time.strftime("%Y-%m-%d %H:%M:%S"),
             "provider": provider_name,

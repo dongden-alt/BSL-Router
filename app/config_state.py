@@ -11,11 +11,15 @@ from __future__ import annotations
 
 import os
 import shutil
+import threading
 
 import yaml
 
 _YAML_LOADER = getattr(yaml, "CSafeLoader", yaml.SafeLoader)
 _YAML_DUMPER = getattr(yaml, "CSafeDumper", yaml.SafeDumper)
+
+_CONFIG_STATE_LOCK = threading.RLock()
+_CONFIG_WRITE_LOCK = threading.RLock()
 
 _config: dict = {}
 _decrypted_cache: dict | None = None
@@ -29,24 +33,41 @@ def get_config() -> dict:
     The internal _config stores encrypted values.
 
     PERFORMANCE: The decrypted result is cached in _decrypted_cache.
-    Invalidation happens in replace_config() and init_config().
-    With 50+ providers and 100+ connections, re-decrypting on every
-    request (50+ call sites in main.py) adds significant latency.
+    Invalidation/refresh happens atomically under _CONFIG_STATE_LOCK in
+    replace_config() and init_config(). With 50+ providers and 100+
+    connections, re-decrypting on every request (50+ call sites in main.py)
+    adds significant latency.
     """
     global _decrypted_cache
-    if _decrypted_cache is not None:
+    cached = _decrypted_cache
+    if cached is not None:
+        return cached
+    with _CONFIG_STATE_LOCK:
+        if _decrypted_cache is not None:
+            return _decrypted_cache
+        from app.crypto import decrypt_config_secrets
+        _decrypted_cache = decrypt_config_secrets(_config)
         return _decrypted_cache
-    from app.crypto import decrypt_config_secrets
-    _decrypted_cache = decrypt_config_secrets(_config)
-    return _decrypted_cache
 
 
 def replace_config(new_config: dict) -> None:
-    """Replace the entire config dict. Secrets are ENCRYPTED before storage."""
+    """Replace the entire config dict. Secrets are ENCRYPTED before storage.
+
+    Pre-builds the decrypted snapshot off-lock before swapping both pointers
+    atomically under _CONFIG_STATE_LOCK so concurrent event-loop readers
+    never observe a stale cache race or pay decrypt cost on the hot path.
+    """
     global _config, _decrypted_cache
-    _decrypted_cache = None  # Invalidate cache — next get_config() re-decrypts.
-    from app.crypto import encrypt_config_secrets
-    _config = encrypt_config_secrets(new_config)
+    from app.crypto import (
+        clone_config_for_encryption,
+        decrypt_config_secrets,
+        encrypt_config_secrets,
+    )
+    encrypted = encrypt_config_secrets(clone_config_for_encryption(new_config))
+    decrypted = decrypt_config_secrets(encrypted)
+    with _CONFIG_STATE_LOCK:
+        _config = encrypted
+        _decrypted_cache = decrypted
 
 
 def get_mutable_config() -> dict:
@@ -178,7 +199,10 @@ def init_config(path: str | None = None) -> None:
               "Backup saved as config.yaml.pre-encryption.bak", flush=True)
 
     # Store encrypted internally
-    from app.crypto import encrypt_config_secrets
+    from app.crypto import decrypt_config_secrets, encrypt_config_secrets
     global _decrypted_cache
-    _decrypted_cache = None  # Invalidate cache after config reload.
-    _config = encrypt_config_secrets(raw)
+    encrypted = encrypt_config_secrets(raw)
+    decrypted = decrypt_config_secrets(encrypted)
+    with _CONFIG_STATE_LOCK:
+        _config = encrypted
+        _decrypted_cache = decrypted

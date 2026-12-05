@@ -724,7 +724,7 @@ def main() -> None:
                 "config.yaml",
             )
             with open(_cfg_path, "r", encoding="utf-8") as _fh:
-                _cfg = yaml.safe_load(_fh) or {}
+                _cfg = yaml.load(_fh, Loader=getattr(yaml, "CSafeLoader", yaml.SafeLoader)) or {}
             if (_cfg.get("watchdog") or {}).get("auto_restart") is True:
                 # SINGLE-INSTANCE PRE-GATE (2026-08-28 fork-bomb fix): never
                 # create a SECOND supervision lineage while a healthy router

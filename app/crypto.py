@@ -19,12 +19,14 @@ from __future__ import annotations
 
 import os
 import copy
+import threading
 
 from cryptography.fernet import Fernet
 
 _ENC_PREFIX = "enc:"
 _APP_SALT = b"BSL-Router-v1-encryption-salt"
 _fernet: Fernet | None = None
+_fernet_lock = threading.Lock()
 
 # Key-wrapping file path (stores DPAPI-wrapped Fernet key)
 _KEY_FILE_DPAPI = ".bsl_key.dpapi"
@@ -121,7 +123,9 @@ def _get_or_create_key() -> bytes:
 def _get_fernet() -> Fernet:
     global _fernet
     if _fernet is None:
-        _fernet = Fernet(_get_or_create_key())
+        with _fernet_lock:
+            if _fernet is None:
+                _fernet = Fernet(_get_or_create_key())
     return _fernet
 
 
@@ -205,6 +209,35 @@ def _decrypt_connection(conn: dict) -> None:
         val = conn.get(field)
         if val and isinstance(val, str) and is_encrypted(val):
             conn[field] = decrypt_value(val)
+
+
+def clone_config_for_encryption(config: dict) -> dict:
+    """Shallow-clone only secret-bearing branches (`providers.*.connections`,
+    `providers.*`, `admin`) so `encrypt_config_secrets` never mutates the
+    caller's dict without deep-copying thousands of read-only model entries."""
+    if not isinstance(config, dict):
+        return config
+    cloned = dict(config)
+    providers = cloned.get("providers")
+    if isinstance(providers, dict):
+        provs_copy = {}
+        for pid, pdata in providers.items():
+            if isinstance(pdata, dict):
+                p_copy = dict(pdata)
+                conns = p_copy.get("connections")
+                if isinstance(conns, list):
+                    p_copy["connections"] = [
+                        dict(c) if isinstance(c, dict) else c
+                        for c in conns
+                    ]
+                provs_copy[pid] = p_copy
+            else:
+                provs_copy[pid] = pdata
+        cloned["providers"] = provs_copy
+    admin = cloned.get("admin")
+    if isinstance(admin, dict):
+        cloned["admin"] = dict(admin)
+    return cloned
 
 
 def encrypt_config_secrets(config: dict) -> dict:

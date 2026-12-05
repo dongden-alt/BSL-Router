@@ -276,6 +276,11 @@ def main() -> None:
     import app.main as router_main
 
     router_main.load_config()
+    try:
+        _cfg_abs = os.path.abspath(router_main._CONFIG_YAML_PATH)
+        router_main._PREWARM_CONFIG_LOADED_META = (_cfg_abs, os.stat(_cfg_abs).st_mtime_ns)
+    except OSError:
+        router_main._PREWARM_CONFIG_LOADED_META = None
     cfg = router_main.cs_get_config()
     port = int(args.port or cfg.get("server", {}).get("port", 6969))
 

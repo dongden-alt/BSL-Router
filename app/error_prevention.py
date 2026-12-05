@@ -12,9 +12,39 @@ import json
 import tempfile
 from typing import Optional, Dict, Any, Tuple
 
-# Top-level import: app.crypto has no app.main dependency, so this cannot
-# form a cycle even though app.main imports this module.
-from app.crypto import encrypt_config_secrets
+# Top-level import: app.crypto and app.config_state have no app.main dependency,
+# so this cannot form a cycle even though app.main imports this module.
+from app.crypto import clone_config_for_encryption, encrypt_config_secrets
+from app.config_state import (
+    _CONFIG_WRITE_LOCK,
+    _YAML_DUMPER,
+    _YAML_LOADER,
+)
+
+# Strong references for fire-and-forget off-loop config persist tasks.
+_BG_PERSIST_TASKS: set = set()
+
+
+def _run_off_loop_or_sync(fn, config: Dict[str, Any]) -> None:
+    """Offload config persistence to a worker thread when running inside an
+    active asyncio event loop (live request path) so `/health` and SSE streams
+    never freeze; execute synchronously when called outside a loop (unit tests)."""
+    import asyncio
+    import copy as _copy
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        fn(config)
+        return
+    # Shallow-clone secret-bearing branches + deep-copy only the small
+    # error_prevention_state dict (<1ms) instead of deepcopying 5,000+ models
+    # on the event loop.
+    snapshot = clone_config_for_encryption(config)
+    if isinstance(snapshot, dict) and "error_prevention_state" in snapshot:
+        snapshot["error_prevention_state"] = _copy.deepcopy(snapshot["error_prevention_state"])
+    task = loop.create_task(asyncio.to_thread(fn, snapshot))
+    _BG_PERSIST_TASKS.add(task)
+    task.add_done_callback(_BG_PERSIST_TASKS.discard)
 
 
 def _config_yaml_path() -> str:
@@ -27,67 +57,82 @@ def _config_yaml_path() -> str:
 
 
 def _persist_config_yaml(config: Dict[str, Any]) -> None:
-    """Atomic, never-wipe config.yaml write (mirrors main._persist_config_snapshot).
+    """Atomic, locked, never-wipe config.yaml write (mirrors main._persist_config_snapshot).
 
     Avoids a circular import with app.main. Refuses to overwrite a rich
     on-disk config with an empty/degenerate providers snapshot.
     """
     import yaml
-    import copy as _copy
-    _cfg_path = _config_yaml_path()
-    providers = (config or {}).get("providers")
-    if not providers:
-        try:
-            if os.path.exists(_cfg_path) and os.path.getsize(_cfg_path) > 64:
-                print(
-                    "[ErrorPrevention] Refusing to overwrite a non-empty config.yaml "
-                    "with an empty providers snapshot — write suppressed.",
-                    flush=True,
-                )
-                return
-        except OSError:
-            pass
 
-    # --- Protection 2b: refuse massive provider-count regression -----------
-    # Mirrors the 2026-08-10 fix in main._persist_config_snapshot. A
-    # corrupted in-memory config with 1 provider must not overwrite a
-    # 119-provider on-disk config. Refuse writes where new count < 50% of
-    # existing, with a floor of 10 so small legitimate configs are safe.
-    if providers:
-        try:
-            if os.path.exists(_cfg_path):
-                with open(_cfg_path, "r", encoding="utf-8") as _f:
-                    _existing = yaml.safe_load(_f) or {}
-                _existing_provs = _existing.get("providers") or {}
-                _existing_count = len(_existing_provs)
-                _new_count = len(providers)
-                if _existing_count >= 10 and _new_count < _existing_count * 0.5:
+    with _CONFIG_WRITE_LOCK:
+        _cfg_path = _config_yaml_path()
+        providers = (config or {}).get("providers")
+        if not providers:
+            try:
+                if os.path.exists(_cfg_path) and os.path.getsize(_cfg_path) > 64:
                     print(
-                        "[ErrorPrevention] Refusing to overwrite a "
-                        f"{_existing_count}-provider config.yaml with only "
-                        f"{_new_count} providers - write suppressed "
-                        "(2026-08-10 wipe signature).",
+                        "[ErrorPrevention] Refusing to overwrite a non-empty config.yaml "
+                        "with an empty providers snapshot — write suppressed.",
                         flush=True,
                     )
                     return
-        except Exception:
-            pass  # Best-effort gate; never block writes on a read failure.
+            except OSError:
+                pass
 
-    tmp_fd, tmp_path = tempfile.mkstemp(prefix="config.yaml.", suffix=".tmp", dir=os.path.dirname(_cfg_path) or ".")
-    try:
-        with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
-            # P0-2: caller passes decrypted config; encrypt a copy before disk.
-            enc_config = encrypt_config_secrets(_copy.deepcopy(config))
-            yaml.dump(enc_config, f, default_flow_style=False, sort_keys=False)
-            f.flush()
-            os.fsync(f.fileno())
-        os.replace(tmp_path, _cfg_path)
-    except Exception:
+        # --- Protection 2b: refuse massive provider-count regression -----------
+        # Mirrors the 2026-08-10 fix in main._persist_config_snapshot. A
+        # corrupted in-memory config with 1 provider must not overwrite a
+        # 119-provider on-disk config. Refuse writes where new count < 50% of
+        # existing, with a floor of 10 so small legitimate configs are safe.
+        if providers:
+            try:
+                if os.path.exists(_cfg_path):
+                    with open(_cfg_path, "r", encoding="utf-8") as _f:
+                        _existing = yaml.load(_f, Loader=_YAML_LOADER) or {}
+                    _existing_provs = _existing.get("providers") or {}
+                    _existing_count = len(_existing_provs)
+                    _new_count = len(providers)
+                    if _existing_count >= 10 and _new_count < _existing_count * 0.5:
+                        print(
+                            "[ErrorPrevention] Refusing to overwrite a "
+                            f"{_existing_count}-provider config.yaml with only "
+                            f"{_new_count} providers - write suppressed "
+                            "(2026-08-10 wipe signature).",
+                            flush=True,
+                        )
+                        return
+            except Exception:
+                pass  # Best-effort gate; never block writes on a read failure.
+
+        tmp_fd, tmp_path = tempfile.mkstemp(prefix="config.yaml.", suffix=".tmp", dir=os.path.dirname(_cfg_path) or ".")
         try:
-            os.unlink(tmp_path)
-        except OSError:
-            pass
-        raise
+            with os.fdopen(tmp_fd, "w", encoding="utf-8") as f:
+                # P0-2: caller passes decrypted config; encrypt a copy before disk.
+                enc_config = encrypt_config_secrets(clone_config_for_encryption(config))
+                yaml.dump(enc_config, f, Dumper=_YAML_DUMPER, default_flow_style=False, sort_keys=False)
+                f.flush()
+                os.fsync(f.fileno())
+            _last_exc = None
+            for _attempt in range(10):
+                try:
+                    os.replace(tmp_path, _cfg_path)
+                    _last_exc = None
+                    break
+                except PermissionError as _pe:
+                    _last_exc = _pe
+                    time.sleep(0.05 * (_attempt + 1))
+                except OSError as _oe:
+                    _last_exc = _oe
+                    break
+            if _last_exc is not None:
+                raise _last_exc
+        except Exception:
+            try:
+                if os.path.exists(tmp_path):
+                    os.unlink(tmp_path)
+            except OSError:
+                pass
+            raise
 
 
 class ErrorPreventionManager:
@@ -655,11 +700,18 @@ def _handle_action(action: Optional[Dict[str, Any]], config: Dict[str, Any]):
         # routable until a restart. Commit it through the single sanctioned swap
         # path (persist -> replace_config -> reconfigure breaker). Fail-open: a
         # swap error must not break error reporting.
+        _swap_committed = False
+        def _commit_disabled(cfg_snapshot: Dict[str, Any]) -> None:
+            try:
+                from app import main as _main
+                _main._replace_runtime_config(cfg_snapshot)
+            except Exception as e:
+                print(f"[ErrorPrevention] live config swap failed (disable stays disk-pending): {e}", flush=True)
         try:
-            from app import main as _main
-            _main._replace_runtime_config(config)
+            _run_off_loop_or_sync(_commit_disabled, config)
+            _swap_committed = True
         except Exception as e:
-            print(f"[ErrorPrevention] live config swap failed (disable stays disk-pending): {e}", flush=True)
+            print(f"[ErrorPrevention] live config swap scheduling failed: {e}", flush=True)
         add_notification(
             'critical',
             f"Model auto-disabled: {model}",
@@ -667,6 +719,7 @@ def _handle_action(action: Optional[Dict[str, Any]], config: Dict[str, Any]):
             f"It has been DISABLED. Re-enable it manually once the underlying issue is fixed.",
             push=action.get('notify', False),
         )
+        return _swap_committed
     elif act == 'critical_warning':
         add_notification(
             'critical',
@@ -675,6 +728,7 @@ def _handle_action(action: Optional[Dict[str, Any]], config: Dict[str, Any]):
             f"Auto-disable is turned off, so the model remains enabled.",
             push=action.get('notify', False),
         )
+    return False
 
 
 def check_ban(config: Dict[str, Any], provider: str, model: str) -> Tuple[bool, Optional[str], Optional[float]]:
@@ -785,7 +839,7 @@ def record_outcome(
         mgr.record_success(provider, model)
         return
     action = mgr.record_error(provider, model, status_code, error_msg)
-    _handle_action(action, config)
+    _already_persisted = bool(_handle_action(action, config))
     
     # Persist ban state to survive server restarts.
     # Part 2b: ephemeral cooldowns go to the small JSON sidecar; only escalated
@@ -796,8 +850,10 @@ def record_outcome(
             entry = mgr.state.get(state_key)
             if entry is not None:
                 _write_ephemeral_ban(state_key, entry)
-        else:
-            try:
-                _persist_config_yaml(config)
-            except Exception as e:
-                print(f"[ErrorPrevention] Failed to persist state to config.yaml: {e}")
+        elif not _already_persisted:
+            def _persist_safe(cfg_snapshot: Dict[str, Any]) -> None:
+                try:
+                    _persist_config_yaml(cfg_snapshot)
+                except Exception as e:
+                    print(f"[ErrorPrevention] Failed to persist state to config.yaml: {e}")
+            _run_off_loop_or_sync(_persist_safe, config)

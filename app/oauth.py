@@ -1234,104 +1234,105 @@ def _save_connection(provider: str, flow_type: str, access_token: str, refresh_t
     failure so memory and disk never diverge.
     """
     from app import main as main_app
-    from app.config_state import get_mutable_config
+    from app.config_state import get_mutable_config, _CONFIG_WRITE_LOCK
 
-    config = get_mutable_config()
-    if not isinstance(config, dict):
-        raise HTTPException(status_code=503, detail="Router configuration is not loaded")
-    providers = config.setdefault("providers", {})
-    provider_config = providers.setdefault(provider, {"type": "oauth", "connections": []})
-    ensure_oauth_provider_defaults(provider, provider_config)
-    connections = provider_config.setdefault("connections", [])
-    if not isinstance(connections, list):
-        raise HTTPException(status_code=500, detail=f"Provider {provider} has an invalid connections configuration")
-    connection_id = secrets.token_urlsafe(12)
-    connection = {
-        "id": connection_id, "name": display_name or email or f"{provider} Account", "api_key": access_token,
-        "refresh_token": refresh_token, "expires_at": expires_at, "email": email, "token_type": "oauth",
-        "auth_method": flow_type, "provider_data": provider_data, "enabled": True,
-        "imported_at": datetime.now(timezone.utc).isoformat(),
-    }
-    _replaced_at = -1
-    _prev_snapshot = None
-    _removed_dups = []  # list[(index, conn)] removed as duplicates — restored on persist failure
-    if email:
-        # FIX 2026-09-16 (duplicate OAuth keys, round 2): the 2026-08-28
-        # upsert only replaced the FIRST email match and broke, so configs that
-        # already had duplicate rows (e.g. antigravity 31x same id, grok-cli
-        # 16x) kept every stale duplicate forever — only row[0] refreshed while
-        # round-robin picked the rest and served 401s. Now: collect ALL matches,
-        # keep the freshest by expires_at as the upsert target, remove the rest.
-        _matches = [
-            _i for _i, _c in enumerate(connections)
-            if isinstance(_c, dict) and _c.get("email") == email
-        ]
-        if _matches:
-            def _exp_key(_i):
-                _v = connections[_i].get("expires_at")
-                return _v if isinstance(_v, str) else ""
-            _keep = max(_matches, key=_exp_key)
-            # Preserve the original id when replacing so external
-            # references (breaker state, rotation) stay coherent.
-            _prev_snapshot = copy.deepcopy(connections[_keep])
-            connection["id"] = connections[_keep].get("id") or connection_id
-            for _pf in ("proxy_url", "proxy_lane_meta", "proxy_bypass"):
-                if _pf in _prev_snapshot and _pf not in connection:
-                    connection[_pf] = copy.deepcopy(_prev_snapshot[_pf])
-            for _i in reversed(_matches):
-                if _i == _keep:
-                    connections[_i] = connection
-                    _replaced_at = _i
-                else:
-                    _removed_dups.append((_i, connections[_i]))
-                    del connections[_i]
-            if _removed_dups:
-                print(
-                    f"[OAuth] Collapsed {len(_removed_dups)} duplicate "
-                    f"{provider} connection(s) for {email} during save",
-                    flush=True,
-                )
-    if _replaced_at < 0:
-        connections.append(connection)
-    try:
-        from app.proxy_hub_bridge import (
-            UNIFIED_PROXY_HUB_URI,
-            allocate_provider_lanes,
-            is_unified_proxy_link,
-        )
-        _prov_proxy = str(provider_config.get("proxy_url") or "").strip()
-        _has_sibling_unified = (
-            bool(provider_config.get("auto_proxy_hub"))
-            or is_unified_proxy_link(_prov_proxy)
-            or any(
-                isinstance(_c, dict) and is_unified_proxy_link(_c.get("proxy_url"))
-                for _c in connections
-                if _c is not connection
-            )
-        )
-        if not connection.get("proxy_url"):
-            if _prov_proxy:
-                connection["proxy_url"] = _prov_proxy
-            elif _has_sibling_unified:
-                connection["proxy_url"] = UNIFIED_PROXY_HUB_URI
-        if _has_sibling_unified or is_unified_proxy_link(connection.get("proxy_url")):
-            allocate_provider_lanes(provider, connections, config=config, auto_assign_unconfigured=True)
-    except Exception as _ph_exc:
-        print(f"[OAuth] Proxy Hub auto-allocation warning for {provider}: {_ph_exc}", flush=True)
-    try:
-        main_app._replace_runtime_config(config)
-    except OSError as exc:
+    with _CONFIG_WRITE_LOCK:
+        config = get_mutable_config()
+        if not isinstance(config, dict):
+            raise HTTPException(status_code=503, detail="Router configuration is not loaded")
+        providers = config.setdefault("providers", {})
+        provider_config = providers.setdefault(provider, {"type": "oauth", "connections": []})
+        ensure_oauth_provider_defaults(provider, provider_config)
+        connections = provider_config.setdefault("connections", [])
+        if not isinstance(connections, list):
+            raise HTTPException(status_code=500, detail=f"Provider {provider} has an invalid connections configuration")
+        connection_id = secrets.token_urlsafe(12)
+        connection = {
+            "id": connection_id, "name": display_name or email or f"{provider} Account", "api_key": access_token,
+            "refresh_token": refresh_token, "expires_at": expires_at, "email": email, "token_type": "oauth",
+            "auth_method": flow_type, "provider_data": provider_data, "enabled": True,
+            "imported_at": datetime.now(timezone.utc).isoformat(),
+        }
+        _replaced_at = -1
+        _prev_snapshot = None
+        _removed_dups = []  # list[(index, conn)] removed as duplicates — restored on persist failure
+        if email:
+            # FIX 2026-09-16 (duplicate OAuth keys, round 2): the 2026-08-28
+            # upsert only replaced the FIRST email match and broke, so configs that
+            # already had duplicate rows (e.g. antigravity 31x same id, grok-cli
+            # 16x) kept every stale duplicate forever — only row[0] refreshed while
+            # round-robin picked the rest and served 401s. Now: collect ALL matches,
+            # keep the freshest by expires_at as the upsert target, remove the rest.
+            _matches = [
+                _i for _i, _c in enumerate(connections)
+                if isinstance(_c, dict) and _c.get("email") == email
+            ]
+            if _matches:
+                def _exp_key(_i):
+                    _v = connections[_i].get("expires_at")
+                    return _v if isinstance(_v, str) else ""
+                _keep = max(_matches, key=_exp_key)
+                # Preserve the original id when replacing so external
+                # references (breaker state, rotation) stay coherent.
+                _prev_snapshot = copy.deepcopy(connections[_keep])
+                connection["id"] = connections[_keep].get("id") or connection_id
+                for _pf in ("proxy_url", "proxy_lane_meta", "proxy_bypass"):
+                    if _pf in _prev_snapshot and _pf not in connection:
+                        connection[_pf] = copy.deepcopy(_prev_snapshot[_pf])
+                for _i in reversed(_matches):
+                    if _i == _keep:
+                        connections[_i] = connection
+                        _replaced_at = _i
+                    else:
+                        _removed_dups.append((_i, connections[_i]))
+                        del connections[_i]
+                if _removed_dups:
+                    print(
+                        f"[OAuth] Collapsed {len(_removed_dups)} duplicate "
+                        f"{provider} connection(s) for {email} during save",
+                        flush=True,
+                    )
         if _replaced_at < 0:
-            connections.pop()
-        elif _prev_snapshot is not None:
-            # Restore the replaced snapshot entry AND any removed duplicates so
-            # memory matches disk exactly after a failed persist.
-            connections[_replaced_at] = _prev_snapshot
-            for _i, _c in sorted(_removed_dups):
-                connections.insert(_i, _c)
-        print(f"[OAuth] failed to persist {provider} connection: {exc}", flush=True)
-        raise HTTPException(status_code=500, detail="Could not save OAuth connection to config.yaml") from exc
-    return {"id": connection["id"], "provider": provider, "email": email, "displayName": display_name or email or f"{provider} Account"}
+            connections.append(connection)
+        try:
+            from app.proxy_hub_bridge import (
+                UNIFIED_PROXY_HUB_URI,
+                allocate_provider_lanes,
+                is_unified_proxy_link,
+            )
+            _prov_proxy = str(provider_config.get("proxy_url") or "").strip()
+            _has_sibling_unified = (
+                bool(provider_config.get("auto_proxy_hub"))
+                or is_unified_proxy_link(_prov_proxy)
+                or any(
+                    isinstance(_c, dict) and is_unified_proxy_link(_c.get("proxy_url"))
+                    for _c in connections
+                    if _c is not connection
+                )
+            )
+            if not connection.get("proxy_url"):
+                if _prov_proxy:
+                    connection["proxy_url"] = _prov_proxy
+                elif _has_sibling_unified:
+                    connection["proxy_url"] = UNIFIED_PROXY_HUB_URI
+            if _has_sibling_unified or is_unified_proxy_link(connection.get("proxy_url")):
+                allocate_provider_lanes(provider, connections, config=config, auto_assign_unconfigured=True)
+        except Exception as _ph_exc:
+            print(f"[OAuth] Proxy Hub auto-allocation warning for {provider}: {_ph_exc}", flush=True)
+        try:
+            main_app._replace_runtime_config(config)
+        except OSError as exc:
+            if _replaced_at < 0:
+                connections.pop()
+            elif _prev_snapshot is not None:
+                # Restore the replaced snapshot entry AND any removed duplicates so
+                # memory matches disk exactly after a failed persist.
+                connections[_replaced_at] = _prev_snapshot
+                for _i, _c in sorted(_removed_dups):
+                    connections.insert(_i, _c)
+            print(f"[OAuth] failed to persist {provider} connection: {exc}", flush=True)
+            raise HTTPException(status_code=500, detail="Could not save OAuth connection to config.yaml") from exc
+        return {"id": connection["id"], "provider": provider, "email": email, "displayName": display_name or email or f"{provider} Account"}
 
 
 async def _complete_connection(provider: str, entry: dict[str, Any], tokens: dict[str, Any]) -> dict[str, Any]:
@@ -1349,7 +1350,8 @@ async def _complete_connection(provider: str, entry: dict[str, Any], tokens: dic
         provider_data["project_id"] = tokens["projectId"]
     if isinstance(tokens.get("apiKey"), str) and tokens["apiKey"]:
         provider_data["api_key"] = tokens["apiKey"]
-    return _save_connection(
+    return await asyncio.to_thread(
+        _save_connection,
         provider, entry["flowType"], access_token,
         refresh_token if isinstance(refresh_token, str) else None, _expires_at(tokens),
         email if isinstance(email, str) else None, display_name if isinstance(display_name, str) else None, provider_data,
@@ -2070,7 +2072,8 @@ async def codex_import_json(request: Request):
     email = mapped.get("email") or extras.get("email")
     email = email if isinstance(email, str) and email else None
     display_name = email or (f"Codex {extras['account_id']}" if isinstance(extras.get("account_id"), str) else None)
-    connection = _save_connection(
+    connection = await asyncio.to_thread(
+        _save_connection,
         provider,
         entry["flowType"],
         access_token,
@@ -2849,52 +2852,53 @@ def _update_connection_token(
     silently lost every refreshed token.
     """
     from app import main as main_app
-    from app.config_state import get_mutable_config
+    from app.config_state import get_mutable_config, _CONFIG_WRITE_LOCK
 
-    config = get_mutable_config()
-    if not isinstance(config, dict):
-        return
-    provider_config = config.get("providers", {}).get(provider, {})
-    connections = provider_config.get("connections", [])
-    updated = 0
-    for conn in connections:
-        if isinstance(conn, dict) and conn.get("id") == connection_id:
-            conn["api_key"] = new_access_token
-            if "access_token" in conn:
-                conn["access_token"] = new_access_token
-            if new_refresh_token:
-                conn["refresh_token"] = new_refresh_token
-            if new_expires_at:
-                conn["expires_at"] = new_expires_at
-            if extra_provider_data:
-                pd = conn.get("provider_data")
-                if isinstance(pd, dict):
-                    pd.update(extra_provider_data)
-                else:
-                    conn["provider_data"] = extra_provider_data
-            updated += 1
-    if not updated:
-        return  # Connection vanished (deleted elsewhere); nothing to persist.
-    if updated > 1:
-        # FIX 2026-09-16 (duplicate OAuth keys, round 2): configs can carry N
-        # rows sharing one connection id (antigravity had 31). Refreshing only
-        # the first left the rest stale, so round-robin picked them and served
-        # 401s. Refresh every matching row so any pick is valid. The load-time
-        # dedup migration and _save_connection collapse remove the dups; this
-        # is the safety net while they still exist.
-        print(
-            f"[OAuth] Refreshed {updated} duplicate {provider} connection(s) "
-            f"sharing id {connection_id}",
-            flush=True,
-        )
-    try:
-        main_app._replace_runtime_config(config)
-    except OSError as exc:
-        print(
-            f"[OAuth] Failed to persist refreshed token for {provider}"
-            f" connection {connection_id}: {exc}",
-            flush=True,
-        )
+    with _CONFIG_WRITE_LOCK:
+        config = get_mutable_config()
+        if not isinstance(config, dict):
+            return
+        provider_config = config.get("providers", {}).get(provider, {})
+        connections = provider_config.get("connections", [])
+        updated = 0
+        for conn in connections:
+            if isinstance(conn, dict) and conn.get("id") == connection_id:
+                conn["api_key"] = new_access_token
+                if "access_token" in conn:
+                    conn["access_token"] = new_access_token
+                if new_refresh_token:
+                    conn["refresh_token"] = new_refresh_token
+                if new_expires_at:
+                    conn["expires_at"] = new_expires_at
+                if extra_provider_data:
+                    pd = conn.get("provider_data")
+                    if isinstance(pd, dict):
+                        pd.update(extra_provider_data)
+                    else:
+                        conn["provider_data"] = extra_provider_data
+                updated += 1
+        if not updated:
+            return  # Connection vanished (deleted elsewhere); nothing to persist.
+        if updated > 1:
+            # FIX 2026-09-16 (duplicate OAuth keys, round 2): configs can carry N
+            # rows sharing one connection id (antigravity had 31). Refreshing only
+            # the first left the rest stale, so round-robin picked them and served
+            # 401s. Refresh every matching row so any pick is valid. The load-time
+            # dedup migration and _save_connection collapse remove the dups; this
+            # is the safety net while they still exist.
+            print(
+                f"[OAuth] Refreshed {updated} duplicate {provider} connection(s) "
+                f"sharing id {connection_id}",
+                flush=True,
+            )
+        try:
+            main_app._replace_runtime_config(config)
+        except OSError as exc:
+            print(
+                f"[OAuth] Failed to persist refreshed token for {provider}"
+                f" connection {connection_id}: {exc}",
+                flush=True,
+            )
 
 
 # Anti-ban: serialize token refreshes per provider AND pace them.
@@ -3157,7 +3161,8 @@ async def ensure_fresh_token(
                 "copilotTokenExpiresAt": ct.get("expires_at") if isinstance(ct, dict) else None,
             }
 
-        _update_connection_token(
+        await asyncio.to_thread(
+            _update_connection_token,
             provider_name,
             connection.get("id", ""),
             new_access_token,
