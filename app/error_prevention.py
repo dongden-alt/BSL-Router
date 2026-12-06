@@ -568,7 +568,8 @@ class ErrorPreventionManager:
     def manually_enable_model(self, provider: str, model: str):
         """Re-enable a disabled model: clear all its ban state + flip config enabled flag."""
         # Clear every error-streak entry for this provider/model
-        for key in [k for k in self.state.keys() if k.startswith(f"{provider}/{model}/")]:
+        cleared_keys = [k for k in self.state.keys() if k.startswith(f"{provider}/{model}/")]
+        for key in cleared_keys:
             self.state[key]['ban_state'] = None
             self.state[key]['ban_until'] = None
             self.state[key]['streak'] = 0
@@ -587,6 +588,8 @@ class ErrorPreventionManager:
             _main._replace_runtime_config(self.config)
         except Exception as e:
             print(f"[ErrorPrevention] live config swap failed (enable stays disk-pending): {e}", flush=True)
+        if cleared_keys:
+            clear_ephemeral_bans_sidecar(cleared_keys)
         return True
 
     
@@ -750,6 +753,36 @@ _AEP_SIDECAR_PATH = os.path.join(
     os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
     ".brain", "state", "aep_runtime.json",
 )
+_DEFAULT_AEP_SIDECAR_PATH = _AEP_SIDECAR_PATH
+
+
+def clear_ephemeral_bans_sidecar(cleared_keys: Optional[list] = None) -> None:
+    """Prune lifted ban keys (or all entries when ``cleared_keys`` is None) from the ephemeral sidecar."""
+    try:
+        if (
+            os.environ.get("BSL_TEST_ISOLATION") == "1"
+            and os.path.abspath(_AEP_SIDECAR_PATH) == os.path.abspath(_DEFAULT_AEP_SIDECAR_PATH)
+        ):
+            return
+        if not os.path.exists(_AEP_SIDECAR_PATH):
+            return
+        if cleared_keys is None:
+            existing = {}
+        else:
+            try:
+                with open(_AEP_SIDECAR_PATH, "r", encoding="utf-8") as f:
+                    existing = json.load(f) or {}
+            except Exception:
+                existing = {}
+            if not isinstance(existing, dict):
+                existing = {}
+            for k in cleared_keys:
+                existing.pop(k, None)
+        os.makedirs(os.path.dirname(_AEP_SIDECAR_PATH), exist_ok=True)
+        with open(_AEP_SIDECAR_PATH, "w", encoding="utf-8") as f:
+            json.dump(existing, f, ensure_ascii=True, separators=(",", ":"))
+    except Exception as e:
+        print(f"[ErrorPrevention] Failed to prune ephemeral ban sidecar: {e}", flush=True)
 
 
 def _write_ephemeral_ban(state_key: str, entry: Dict[str, Any]) -> None:
@@ -859,13 +892,17 @@ def record_outcome(
                     from app.storage.sqlite_store import get_state_store, is_sqlite_enabled
                     from app.storage.yaml_mirror import yaml_mirror
                     if is_sqlite_enabled():
-                        def _persist_ep_row(_cfg_unused: Dict[str, Any]) -> None:
+                        def _persist_ep_row(cfg_snapshot: Dict[str, Any]) -> None:
                             try:
                                 get_state_store(_config_yaml_path()).upsert_error_prevention_entry(state_key, entry)
                                 yaml_mirror.schedule()
                             except Exception as e:
-                                print(f"[ErrorPrevention] SQLite persist failed: {e}", flush=True)
-                        _run_off_loop_or_sync(_persist_ep_row, {"error_prevention_state": {state_key: entry}})
+                                print(f"[ErrorPrevention] SQLite persist failed, falling back to YAML: {e}", flush=True)
+                                try:
+                                    _persist_config_yaml(cfg_snapshot)
+                                except Exception as yaml_err:
+                                    print(f"[ErrorPrevention] Fallback YAML persist failed: {yaml_err}", flush=True)
+                        _run_off_loop_or_sync(_persist_ep_row, config)
                         _sqlite_written = True
                 except Exception:
                     _sqlite_written = False

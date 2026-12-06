@@ -307,13 +307,14 @@ def test_stop_reports_port_not_empty_after_verified_launcher_exit(monkeypatch):
 
 
 def test_lifecycle_source_has_single_authoritative_start_contract():
-    source = Path("app/main.py").read_text(encoding="utf-8")
+    source = Path("app/routers/mitm.py").read_text(encoding="utf-8")
+    main_source = Path("app/main.py").read_text(encoding="utf-8")
     launcher = Path("scripts/bslrouter.ps1").read_text(encoding="utf-8")
 
     assert "_MITM_LIFECYCLE_LOCK = asyncio.Lock()" in source
     assert source.count("async with _MITM_LIFECYCLE_LOCK:") == 3
-    assert "/api/mitm/takeover" not in source
-    assert "takeover_required" not in source
+    assert "/api/mitm/takeover" not in source and "/api/mitm/takeover" not in main_source
+    assert "takeover_required" not in source and "takeover_required" not in main_source
     assert "-Verb RunAs" not in launcher
     assert "$currentOwners = @(Get-ListenerPids $MitmPort)" in launcher
     assert "Stop-AllListeners $MitmPort 'MITM'" in launcher

@@ -248,7 +248,12 @@ def test_egress_guard_wiring_present():
     so a regression that drops a guard fails loudly instead of re-opening the
     infinite-retry loop on a terminal wall."""
     import inspect
-    src = inspect.getsource(main)
+    import app.services.inference_dispatch as dispatch_mod
+    import app.services.stream_pipeline as stream_mod
+
+    src = "\n".join(
+        inspect.getsource(m) for m in (main, stream_mod, dispatch_mod)
+    )
 
     # Gap 1 — _raise_combo_wrap chokepoint (every caller's wrap becomes a no-op
     # on a wall).
@@ -287,9 +292,14 @@ def test_egress_guard_wiring_present():
 
 def test_detector_is_single_definition():
     """The detector must be REUSED, not redefined. There must be exactly one
-    `def _is_terminal_relay_wall(` in the module — the spec forbids a mirror."""
+    `def _is_terminal_relay_wall(` across main / stream_pipeline / inference_dispatch."""
     import inspect
-    src = inspect.getsource(main)
+    import app.services.inference_dispatch as dispatch_mod
+    import app.services.stream_pipeline as stream_mod
+
+    src = "\n".join(
+        inspect.getsource(m) for m in (main, stream_mod, dispatch_mod)
+    )
     assert src.count("def _is_terminal_relay_wall(") == 1, (
         "_is_terminal_relay_wall must be defined exactly once (reuse, not redefine)"
     )

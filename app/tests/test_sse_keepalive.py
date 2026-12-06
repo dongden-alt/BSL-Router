@@ -241,9 +241,11 @@ def test_gate_off_call_site_skips_wrapper():
     Static proof: no call-site wraps when the gate is False."""
     import re
 
-    main_path = Path(ROOT) / "app" / "main.py"
-    src = main_path.read_text(encoding="utf-8")
-    for m in re.finditer(r"if _sse_ka_on:\n(.*?)(?=\n            return|\n        return)", src, re.S):
+    dispatch_path = Path(ROOT) / "app" / "services" / "inference_dispatch.py"
+    src = dispatch_path.read_text(encoding="utf-8")
+    matches = list(re.finditer(r"if _sse_ka_on:\n(.*?)(?=\n            return|\n        return)", src, re.S))
+    assert matches, "expected at least one `if _sse_ka_on:` gate in inference_dispatch.py"
+    for m in matches:
         assert "_sse_keepalive_pre_first_chunk" in m.group(1), (
             "gate branch must construct the keepalive wrapper"
         )

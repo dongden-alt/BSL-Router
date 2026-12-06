@@ -83,6 +83,7 @@ os.environ["BSL_CONFIG_PATH"] = _TEST_CONFIG_PATH
 os.environ.pop("BSL_STATE_DB_PATH", None)
 os.environ["BSL_TEST_ISOLATION"] = "1"
 
+import app.error_prevention as ep  # noqa: E402
 import app.main as main  # noqa: E402
 import app.mitm as mitm  # noqa: E402
 import app.observability as obs  # noqa: E402
@@ -173,6 +174,7 @@ def _isolate_capture_logs(tmp_path, monkeypatch):
     monkeypatch.setattr(main, "_CAPTURE_MITM_DEBUG_LOG_PATH", str(log_dir / "mitm_live_debug.log"))
     monkeypatch.setattr(mitm, "_TELEMETRY_PATH", str(log_dir / "mitm_egress_frames.jsonl"))
     monkeypatch.setattr(mitm, "_DEBUG_LOG", str(log_dir / "mitm_live_debug.log"))
+    monkeypatch.setattr(ep, "_AEP_SIDECAR_PATH", str(log_dir / "aep_runtime.json"))
 
     # A queue left over from an earlier test would make queue-state assertions
     # order-dependent, so start every test from the unset default.

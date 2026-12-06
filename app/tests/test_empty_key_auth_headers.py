@@ -23,25 +23,35 @@ import pytest
 
 from pathlib import Path
 
-MAIN_PY = Path(__file__).resolve().parents[1] / "main.py"
-OBS_PY = Path(__file__).resolve().parents[1] / "observability.py"
+APP_DIR = Path(__file__).resolve().parents[1]
+MAIN_PY = APP_DIR / "main.py"
+UPSTREAM_HEADERS_PY = APP_DIR / "services" / "upstream_headers.py"
+DISPATCH_SOURCES = (
+    MAIN_PY,
+    UPSTREAM_HEADERS_PY,
+    APP_DIR / "services" / "inference_dispatch.py",
+    APP_DIR / "routers" / "inference_openai.py",
+    APP_DIR / "services" / "quota_service.py",
+)
+OBS_PY = APP_DIR / "observability.py"
 
 
 def _load_helper():
-    """Extract _auth_headers_for_key from main.py without importing the app."""
-    src = MAIN_PY.read_text(encoding="utf-8")
-    tree = ast.parse(src)
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name == "_auth_headers_for_key":
-            mod = ast.Module(body=[node], type_ignores=[])
-            ns: dict = {}
-            exec(compile(mod, "<auth-helper>", "exec"), ns)
-            return ns["_auth_headers_for_key"]
-    pytest.fail("_auth_headers_for_key not found in app/main.py")
+    """Extract _auth_headers_for_key from upstream_headers.py without importing the app."""
+    for path in (UPSTREAM_HEADERS_PY, MAIN_PY):
+        src = path.read_text(encoding="utf-8")
+        tree = ast.parse(src)
+        for node in tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name == "_auth_headers_for_key":
+                mod = ast.Module(body=[node], type_ignores=[])
+                ns: dict = {}
+                exec(compile(mod, "<auth-helper>", "exec"), ns)
+                return ns["_auth_headers_for_key"]
+    pytest.fail("_auth_headers_for_key not found in app/services/upstream_headers.py or app/main.py")
 
 
 def _main_source() -> str:
-    return MAIN_PY.read_text(encoding="utf-8")
+    return "\n".join(p.read_text(encoding="utf-8") for p in DISPATCH_SOURCES if p.exists())
 
 
 # ── 1. Unit: blank keys produce NO Authorization header ────────────────────

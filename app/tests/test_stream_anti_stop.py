@@ -119,7 +119,9 @@ def test_deepseek_v4_length_truncation_detected():
 
 def test_main_stream_anti_stop_covers_deepseek():
     main_path = os.path.join(
-        os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "main.py"
+        os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+        "services",
+        "inference_dispatch.py",
     )
     src = open(main_path, encoding="utf-8").read()
     assert 'is_deepseek = matches_contract(f_val, "deepseek-v4")' in src

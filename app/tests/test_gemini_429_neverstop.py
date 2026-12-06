@@ -204,7 +204,9 @@ def test_streamstart_gate_removed_source_pin():
     The gate made the helper's exhausted-case wrap branch unreachable from
     the stream-start site — exactly the 429 force-stop this fix removes.
     """
-    src = inspect.getsource(main)
+    import app.services.inference_dispatch as dispatch_mod
+
+    src = inspect.getsource(main) + "\n" + inspect.getsource(dispatch_mod)
     assert "_next_gemini_combo_retry_state() is not None" not in src, (
         "stream-start handler must call _raise_gemini_combo_fallback "
         "unconditionally: the exhausted case is handled INSIDE the helper "

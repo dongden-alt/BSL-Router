@@ -18,7 +18,7 @@ def _repo_root() -> str:
 
 def test_sg01_kiro_adapter_only_fires_for_kiro_provider():
     root = _repo_root()
-    main_path = os.path.join(root, "app", "main.py")
+    main_path = os.path.join(root, "app", "services", "inference_dispatch.py")
     with open(main_path, "r", encoding="utf-8") as fh:
         src = fh.read()
 
@@ -31,7 +31,7 @@ def test_sg01_kiro_adapter_only_fires_for_kiro_provider():
 
 def test_sg01_config_yaml_uses_ipv4_loopback_for_chat2api():
     root = _repo_root()
-    main_path = os.path.join(root, "app", "main.py")
+    main_path = os.path.join(root, "app", "services", "inference_dispatch.py")
     with open(main_path, "r", encoding="utf-8") as fh:
         src = fh.read()
 

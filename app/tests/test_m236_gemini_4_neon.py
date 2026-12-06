@@ -28,24 +28,20 @@ NEON = {"low": (534, 1), "medium": (533, 2), "high": (532, 3), "xhigh": (535, 10
 
 @pytest.fixture(scope="module")
 def backend():
-    """Execute the actual pure helpers without importing the server lifecycle."""
+    """Load the pure catalog & validation helpers without booting FastAPI lifespan."""
+    from app.services import antigravity_native, integrations_sync
+
     names = {
         "_AG_RESERVED_INDICES", "ANTIGRAVITY_INTEGRATION_SLOTS",
         "_ANTIGRAVITY_GEMINI_4_CARBON_CATALOG", "_DEFAULT_ANTIGRAVITY_QUOTA_SAVER",
         "_validate_app_custom_models", "_validate_antigravity_quota_saver_config",
         "_merge_antigravity_custom_models_catalog", "_is_known_antigravity_mapping_target",
     }
-    tree = ast.parse((ROOT / "app/main.py").read_text(encoding="utf-8-sig"))
-    selected = []
-    for node in tree.body:
-        if isinstance(node, ast.FunctionDef) and node.name in names:
-            selected.append(node)
-        elif isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
-            targets = node.targets if isinstance(node, ast.Assign) else [node.target]
-            if any(isinstance(t, ast.Name) and t.id in names for t in targets):
-                selected.append(node)
     namespace = {"re": re}
-    exec(compile(ast.Module(body=selected, type_ignores=[]), "app/main.py", "exec"), namespace)
+    for mod in (integrations_sync, antigravity_native):
+        for name in names:
+            if hasattr(mod, name):
+                namespace[name] = getattr(mod, name)
     assert names <= namespace.keys()
     return namespace
 

@@ -38,7 +38,7 @@ import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-MAIN_PY = Path(__file__).resolve().parents[2] / "app" / "main.py"
+MAIN_PY = Path(__file__).resolve().parents[2] / "app" / "services" / "inference_dispatch.py"
 
 
 # -- Drain-loop patterns under test -------------------------------------------

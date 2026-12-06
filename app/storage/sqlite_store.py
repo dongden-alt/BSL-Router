@@ -20,6 +20,7 @@ Key guarantees:
 """
 from __future__ import annotations
 
+import collections
 import copy
 import hashlib
 import json
@@ -92,8 +93,29 @@ def _json_dumps(obj: Any) -> str:
     return json.dumps(obj, ensure_ascii=False, separators=(",", ":"))
 
 
+def _canonical_json_dumps(obj: Any) -> str:
+    return json.dumps(obj, ensure_ascii=False, separators=(",", ":"), sort_keys=True)
+
+
 def _sha256_str(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _canonical_conns_digest(conns: List[Any]) -> str:
+    """Hash canonical decrypted connection dicts so fresh Fernet IVs never force rewrites."""
+    parts = [
+        _canonical_json_dumps(_decrypt_conn_copy(c))
+        if isinstance(c, dict)
+        else _canonical_json_dumps(c)
+        for c in (conns or [])
+    ]
+    return _sha256_str("\n".join(parts))
+
+
+def _canonical_meta_digest(meta: Any) -> str:
+    if isinstance(meta, dict):
+        return _sha256_str(_canonical_json_dumps(_decrypt_provider_meta_copy(meta)))
+    return _sha256_str(_canonical_json_dumps(meta))
 
 
 def _encrypt_conn_copy(conn: dict) -> dict:
@@ -422,10 +444,15 @@ class SQLiteConfigStore:
             if already_encrypted
             else encrypt_config_secrets(clone_config_for_encryption(config))
         )
+        raw_provs = config.get("providers")
+        if not isinstance(raw_provs, dict):
+            raw_provs = {}
         now = time.time()
 
         with self._lock:
             conn = self._connect()
+            next_conns_digest = dict(self._conns_digest)
+            next_models_digest = dict(self._models_digest)
             conn.execute("BEGIN IMMEDIATE")
             try:
                 # 1. Settings sections (preserve top-level key ordering)
@@ -448,12 +475,21 @@ class SQLiteConfigStore:
                             "VALUES (?, ?, ?, 1, ?)",
                             (sec_name, sort_i, payload, now),
                         )
-                    elif prev[0] != payload or prev[1] != sort_i:
-                        conn.execute(
-                            "UPDATE settings_sections SET sort_order = ?, json_val = ?, rev = rev + 1, updated_at = ? "
-                            "WHERE section = ?",
-                            (sort_i, payload, now, sec_name),
-                        )
+                    else:
+                        sec_diff = prev[0] != payload
+                        if sec_diff and sec_name == "admin":
+                            try:
+                                prev_obj = _decrypt_section_copy("admin", json.loads(prev[0]))
+                                cur_obj = _decrypt_section_copy("admin", val)
+                                sec_diff = _canonical_json_dumps(prev_obj) != _canonical_json_dumps(cur_obj)
+                            except Exception:
+                                sec_diff = True
+                        if sec_diff or prev[1] != sort_i:
+                            conn.execute(
+                                "UPDATE settings_sections SET sort_order = ?, json_val = ?, rev = rev + 1, updated_at = ? "
+                                "WHERE section = ?",
+                                (sort_i, payload, now, sec_name),
+                            )
                     sort_i += 1
                 for stale_sec in set(existing_secs.keys()) - seen_secs:
                     conn.execute("DELETE FROM settings_sections WHERE section = ?", (stale_sec,))
@@ -477,6 +513,7 @@ class SQLiteConfigStore:
                 for p_idx, (pid, pdata) in enumerate(provs.items()):
                     pid_s = str(pid)
                     seen_pids.add(pid_s)
+                    raw_pdata = raw_provs.get(pid)
                     if isinstance(pdata, dict):
                         has_conns = 1 if "connections" in pdata else 0
                         has_models = 1 if "models" in pdata else 0
@@ -491,47 +528,107 @@ class SQLiteConfigStore:
                         conns_list = []
                         models_list = []
                         meta_only = {}
+                    raw_conns_list = (
+                        raw_pdata.get("connections")
+                        if isinstance(raw_pdata, dict) and isinstance(raw_pdata.get("connections"), list)
+                        else conns_list
+                    )
+                    raw_meta_only = (
+                        {k: v for k, v in raw_pdata.items() if k not in ("connections", "models")}
+                        if isinstance(raw_pdata, dict)
+                        else meta_only
+                    )
                     meta_json = _json_dumps(meta_only)
                     prev_p = existing_provs.get(pid_s)
+                    meta_changed = False
                     if prev_p is None:
                         conn.execute(
                             "INSERT INTO providers(id, sort_order, meta_json, has_connections_key, has_models_key, rev, updated_at) "
                             "VALUES (?, ?, ?, ?, ?, 1, ?)",
                             (pid_s, p_idx, meta_json, has_conns, has_models, now),
                         )
-                    elif prev_p != (p_idx, meta_json, has_conns, has_models):
-                        conn.execute(
-                            "UPDATE providers SET sort_order = ?, meta_json = ?, has_connections_key = ?, "
-                            "has_models_key = ?, rev = rev + 1, updated_at = ? WHERE id = ?",
-                            (p_idx, meta_json, has_conns, has_models, now, pid_s),
-                        )
+                    else:
+                        prev_meta_diff = prev_p[1] != meta_json
+                        if prev_meta_diff:
+                            try:
+                                prev_meta_obj = json.loads(prev_p[1]) if prev_p[1] else {}
+                                prev_meta_diff = _canonical_meta_digest(prev_meta_obj) != _canonical_meta_digest(raw_meta_only)
+                            except Exception:
+                                prev_meta_diff = True
+                        if prev_p[0] != p_idx or prev_meta_diff or prev_p[2] != has_conns or prev_p[3] != has_models:
+                            meta_changed = True
+                            conn.execute(
+                                "UPDATE providers SET sort_order = ?, meta_json = ?, has_connections_key = ?, "
+                                "has_models_key = ?, rev = rev + 1, updated_at = ? WHERE id = ?",
+                                (p_idx, meta_json, has_conns, has_models, now, pid_s),
+                            )
 
-                    # Diff-aware connections sync per provider
-                    conns_serialized = [_json_dumps(c) for c in conns_list]
-                    conns_dig = _sha256_str("\n".join(conns_serialized))
-                    if prev_p is None or self._conns_digest.get(pid_s) != conns_dig:
+                    # Diff-aware connections sync per provider using canonical decrypted digest
+                    # so fresh Fernet IVs never trigger false rewrites or reset connection revs.
+                    conns_dig = _canonical_conns_digest(raw_conns_list)
+                    if prev_p is not None and pid_s not in next_conns_digest:
+                        next_conns_digest[pid_s] = self._compute_db_conns_digest_locked(conn, pid_s)
+                    conns_changed = prev_p is None or next_conns_digest.get(pid_s) != conns_dig
+                    if conns_changed:
+                        existing_conn_rows = []
+                        if prev_p is not None:
+                            existing_conn_rows = conn.execute(
+                                "SELECT seq, sort_order, conn_id, conn_json, rev FROM provider_connections "
+                                "WHERE provider_id = ? ORDER BY sort_order ASC, seq ASC",
+                                (pid_s,),
+                            ).fetchall()
+                        prev_by_id: Dict[str, collections.deque] = collections.defaultdict(collections.deque)
+                        prev_by_idx: Dict[int, sqlite3.Row] = {}
+                        used_prev_seqs = set()
+                        for r_idx, erow in enumerate(existing_conn_rows):
+                            prev_by_idx[r_idx] = erow
+                            if erow["conn_id"]:
+                                prev_by_id[str(erow["conn_id"])].append(erow)
+
+                        conns_serialized = [_json_dumps(c) for c in conns_list]
+                        insert_rows = []
+                        for c_idx, (c, c_json) in enumerate(zip(conns_list, conns_serialized)):
+                            cid_s = str(c.get("id") or "") if isinstance(c, dict) else ""
+                            matched_row = None
+                            if cid_s and prev_by_id.get(cid_s):
+                                q = prev_by_id[cid_s]
+                                while q and int(q[0]["seq"]) in used_prev_seqs:
+                                    q.popleft()
+                                if q:
+                                    matched_row = q.popleft()
+                            if matched_row is None:
+                                cand_row = prev_by_idx.get(c_idx)
+                                if cand_row is not None and int(cand_row["seq"]) not in used_prev_seqs:
+                                    matched_row = cand_row
+                            c_rev = 1
+                            if matched_row is not None:
+                                used_prev_seqs.add(int(matched_row["seq"]))
+                                old_rev = int(matched_row["rev"] or 1)
+                                raw_c = raw_conns_list[c_idx] if c_idx < len(raw_conns_list) else c
+                                try:
+                                    old_dec = _decrypt_conn_copy(json.loads(matched_row["conn_json"]))
+                                    new_dec = _decrypt_conn_copy(raw_c) if isinstance(raw_c, dict) else raw_c
+                                    c_rev = old_rev if _canonical_json_dumps(old_dec) == _canonical_json_dumps(new_dec) else old_rev + 1
+                                except Exception:
+                                    c_rev = old_rev + 1
+                            insert_rows.append((pid_s, c_idx, cid_s, c_json, c_rev, now))
+
                         conn.execute("DELETE FROM provider_connections WHERE provider_id = ?", (pid_s,))
-                        if conns_list:
+                        if insert_rows:
                             conn.executemany(
                                 "INSERT INTO provider_connections(provider_id, sort_order, conn_id, conn_json, rev, updated_at) "
-                                "VALUES (?, ?, ?, ?, 1, ?)",
-                                [
-                                    (
-                                        pid_s,
-                                        c_idx,
-                                        str(c.get("id") or "") if isinstance(c, dict) else "",
-                                        c_json,
-                                        now,
-                                    )
-                                    for c_idx, (c, c_json) in enumerate(zip(conns_list, conns_serialized))
-                                ],
+                                "VALUES (?, ?, ?, ?, ?, ?)",
+                                insert_rows,
                             )
-                        self._conns_digest[pid_s] = conns_dig
+                        next_conns_digest[pid_s] = conns_dig
 
                     # Diff-aware models sync per provider (skips 5,000+ unchanged models!)
                     models_serialized = [_json_dumps(m) for m in models_list]
                     models_dig = _sha256_str("\n".join(models_serialized))
-                    if prev_p is None or self._models_digest.get(pid_s) != models_dig:
+                    if prev_p is not None and pid_s not in next_models_digest:
+                        next_models_digest[pid_s] = self._compute_db_models_digest_locked(conn, pid_s)
+                    models_changed = prev_p is None or next_models_digest.get(pid_s) != models_dig
+                    if models_changed:
                         conn.execute("DELETE FROM provider_models WHERE provider_id = ?", (pid_s,))
                         if models_list:
                             conn.executemany(
@@ -548,12 +645,20 @@ class SQLiteConfigStore:
                                     for m_idx, (m, m_json) in enumerate(zip(models_list, models_serialized))
                                 ],
                             )
-                        self._models_digest[pid_s] = models_dig
+                        next_models_digest[pid_s] = models_dig
+
+                    # Bump providers.rev whenever connections or models changed even if meta did not,
+                    # so optimistic concurrency checks (expected_rev) detect full-save edits.
+                    if prev_p is not None and not meta_changed and (conns_changed or models_changed):
+                        conn.execute(
+                            "UPDATE providers SET rev = rev + 1, updated_at = ? WHERE id = ?",
+                            (now, pid_s),
+                        )
 
                 for stale_pid in set(existing_provs.keys()) - seen_pids:
                     conn.execute("DELETE FROM providers WHERE id = ?", (stale_pid,))
-                    self._conns_digest.pop(stale_pid, None)
-                    self._models_digest.pop(stale_pid, None)
+                    next_conns_digest.pop(stale_pid, None)
+                    next_models_digest.pop(stale_pid, None)
 
                 # 3. Error prevention state
                 has_ep = "error_prevention_state" in enc_cfg
@@ -588,9 +693,12 @@ class SQLiteConfigStore:
                     except OSError:
                         pass
                 conn.execute("COMMIT")
+                self._conns_digest = next_conns_digest
+                self._models_digest = next_models_digest
                 return rev
             except Exception:
-                conn.execute("ROLLBACK")
+                if conn.in_transaction:
+                    conn.execute("ROLLBACK")
                 raise
 
     # ------------------------------------------------------------------
@@ -690,7 +798,6 @@ class SQLiteConfigStore:
                             "WHERE seq = ?",
                             (str(enc_c.get("id") or ""), _json_dumps(enc_c), now, int(crow["seq"])),
                         )
-                    self._refresh_conns_digest_locked(conn, provider_id)
                 new_rev = cur_rev + 1
                 conn.execute(
                     "UPDATE providers SET meta_json = ?, rev = ?, updated_at = ? WHERE id = ?",
@@ -698,6 +805,8 @@ class SQLiteConfigStore:
                 )
                 self._bump_config_rev(conn)
                 conn.execute("COMMIT")
+                if connection_updates is not None:
+                    self._refresh_conns_digest_locked(conn, provider_id)
                 return _decrypt_provider_meta_copy(enc_meta), new_rev
             except Exception:
                 if conn.in_transaction:
@@ -728,8 +837,11 @@ class SQLiteConfigStore:
                     "VALUES (?, ?, ?, ?, ?, 1, ?)",
                     (provider_id, next_order, _json_dumps(enc_meta), has_conns, has_models, now),
                 )
+                next_conns_dig: Optional[str] = None
+                next_models_dig: Optional[str] = None
                 if isinstance(conns_list, list):
-                    enc_conns = [_encrypt_conn_copy(c) for c in conns_list if isinstance(c, dict)]
+                    valid_conns = [c for c in conns_list if isinstance(c, dict)]
+                    enc_conns = [_encrypt_conn_copy(c) for c in valid_conns]
                     conns_ser = [_json_dumps(c) for c in enc_conns]
                     conn.executemany(
                         "INSERT INTO provider_connections(provider_id, sort_order, conn_id, conn_json, rev, updated_at) "
@@ -739,7 +851,7 @@ class SQLiteConfigStore:
                             for idx, (c, cj) in enumerate(zip(enc_conns, conns_ser))
                         ],
                     )
-                    self._conns_digest[provider_id] = _sha256_str("\n".join(conns_ser))
+                    next_conns_dig = _canonical_conns_digest(valid_conns)
                 if isinstance(models_list, list):
                     models_ser = [_json_dumps(m) for m in models_list]
                     conn.executemany(
@@ -756,9 +868,13 @@ class SQLiteConfigStore:
                             for idx, (m, mj) in enumerate(zip(models_list, models_ser))
                         ],
                     )
-                    self._models_digest[provider_id] = _sha256_str("\n".join(models_ser))
+                    next_models_dig = _sha256_str("\n".join(models_ser))
                 self._bump_config_rev(conn)
                 conn.execute("COMMIT")
+                if next_conns_dig is not None:
+                    self._conns_digest[provider_id] = next_conns_dig
+                if next_models_dig is not None:
+                    self._models_digest[provider_id] = next_models_dig
             except Exception:
                 if conn.in_transaction:
                     conn.execute("ROLLBACK")
@@ -775,10 +891,11 @@ class SQLiteConfigStore:
                 cur = conn.execute("DELETE FROM providers WHERE id = ?", (provider_id,))
                 deleted = cur.rowcount > 0
                 if deleted:
-                    self._conns_digest.pop(provider_id, None)
-                    self._models_digest.pop(provider_id, None)
                     self._bump_config_rev(conn)
                 conn.execute("COMMIT")
+                if deleted:
+                    self._conns_digest.pop(provider_id, None)
+                    self._models_digest.pop(provider_id, None)
                 return deleted
             except Exception:
                 if conn.in_transaction:
@@ -807,19 +924,31 @@ class SQLiteConfigStore:
             pass
         return None
 
-    def _refresh_conns_digest_locked(self, conn: sqlite3.Connection, provider_id: str) -> None:
+    def _compute_db_conns_digest_locked(self, conn: sqlite3.Connection, provider_id: str) -> str:
         rows = conn.execute(
             "SELECT conn_json FROM provider_connections WHERE provider_id = ? ORDER BY sort_order ASC, seq ASC",
             (provider_id,),
         ).fetchall()
-        self._conns_digest[provider_id] = _sha256_str("\n".join(str(r["conn_json"]) for r in rows))
+        objs: List[Any] = []
+        for r in rows:
+            try:
+                objs.append(json.loads(r["conn_json"]))
+            except Exception:
+                objs.append(str(r["conn_json"]))
+        return _canonical_conns_digest(objs)
 
-    def _refresh_models_digest_locked(self, conn: sqlite3.Connection, provider_id: str) -> None:
+    def _compute_db_models_digest_locked(self, conn: sqlite3.Connection, provider_id: str) -> str:
         rows = conn.execute(
             "SELECT model_json FROM provider_models WHERE provider_id = ? ORDER BY sort_order ASC, seq ASC",
             (provider_id,),
         ).fetchall()
-        self._models_digest[provider_id] = _sha256_str("\n".join(str(r["model_json"]) for r in rows))
+        return _sha256_str("\n".join(str(r["model_json"]) for r in rows))
+
+    def _refresh_conns_digest_locked(self, conn: sqlite3.Connection, provider_id: str) -> None:
+        self._conns_digest[provider_id] = self._compute_db_conns_digest_locked(conn, provider_id)
+
+    def _refresh_models_digest_locked(self, conn: sqlite3.Connection, provider_id: str) -> None:
+        self._models_digest[provider_id] = self._compute_db_models_digest_locked(conn, provider_id)
 
     def _remap_model_connection_indexes_locked(
         self,
@@ -850,8 +979,6 @@ class SQLiteConfigStore:
                     (_json_dumps(m_obj), int(mr["seq"])),
                 )
                 changed = True
-        if changed:
-            self._refresh_models_digest_locked(conn, provider_id)
         return changed
 
     def add_connection(self, provider_id: str, conn_data: Dict[str, Any]) -> Tuple[Dict[str, Any], int]:
@@ -882,7 +1009,7 @@ class SQLiteConfigStore:
                     (provider_id, next_order, str(enc_item["id"]), _json_dumps(enc_item), now),
                 )
                 # Orphan-key coverage: extend every model's connection_indexes allow-list
-                self._remap_model_connection_indexes_locked(
+                models_remapped = self._remap_model_connection_indexes_locked(
                     conn,
                     provider_id,
                     lambda ci: sorted(set(ci) | {new_list_idx}),
@@ -892,9 +1019,11 @@ class SQLiteConfigStore:
                     "UPDATE providers SET has_connections_key = 1, rev = ?, updated_at = ? WHERE id = ?",
                     (new_rev, now, provider_id),
                 )
-                self._refresh_conns_digest_locked(conn, provider_id)
                 self._bump_config_rev(conn)
                 conn.execute("COMMIT")
+                self._refresh_conns_digest_locked(conn, provider_id)
+                if models_remapped:
+                    self._refresh_models_digest_locked(conn, provider_id)
                 return _decrypt_conn_copy(enc_item), new_rev
             except Exception:
                 if conn.in_transaction:
@@ -957,9 +1086,9 @@ class SQLiteConfigStore:
                     "UPDATE providers SET rev = ?, updated_at = ? WHERE id = ?",
                     (new_rev, now, provider_id),
                 )
-                self._refresh_conns_digest_locked(conn, provider_id)
                 self._bump_config_rev(conn)
                 conn.execute("COMMIT")
+                self._refresh_conns_digest_locked(conn, provider_id)
                 return _decrypt_conn_copy(enc_item), new_rev
             except Exception:
                 if conn.in_transaction:
@@ -996,8 +1125,9 @@ class SQLiteConfigStore:
                 ).fetchall()
                 for idx, r in enumerate(remaining):
                     conn.execute("UPDATE provider_connections SET sort_order = ? WHERE seq = ?", (idx, int(r["seq"])))
+                models_remapped = False
                 if deleted_idx is not None:
-                    self._remap_model_connection_indexes_locked(
+                    models_remapped = self._remap_model_connection_indexes_locked(
                         conn,
                         provider_id,
                         lambda ci, di=deleted_idx: [
@@ -1008,9 +1138,11 @@ class SQLiteConfigStore:
                     )
                 new_rev = int(prow["rev"]) + 1
                 conn.execute("UPDATE providers SET rev = ?, updated_at = ? WHERE id = ?", (new_rev, now, provider_id))
-                self._refresh_conns_digest_locked(conn, provider_id)
                 self._bump_config_rev(conn)
                 conn.execute("COMMIT")
+                self._refresh_conns_digest_locked(conn, provider_id)
+                if models_remapped:
+                    self._refresh_models_digest_locked(conn, provider_id)
                 return True, new_rev
             except Exception:
                 if conn.in_transaction:
@@ -1076,17 +1208,20 @@ class SQLiteConfigStore:
                         "UPDATE provider_connections SET sort_order = ? WHERE seq = ?",
                         (new_idx, int(r["seq"])),
                     )
+                models_remapped = False
                 if any(k != v for k, v in idx_remap.items()):
-                    self._remap_model_connection_indexes_locked(
+                    models_remapped = self._remap_model_connection_indexes_locked(
                         conn,
                         provider_id,
                         lambda ci, rm=idx_remap: [rm.get(x, x) for x in ci],
                     )
                 new_rev = int(prow["rev"]) + 1
                 conn.execute("UPDATE providers SET rev = ?, updated_at = ? WHERE id = ?", (new_rev, now, provider_id))
-                self._refresh_conns_digest_locked(conn, provider_id)
                 self._bump_config_rev(conn)
                 conn.execute("COMMIT")
+                self._refresh_conns_digest_locked(conn, provider_id)
+                if models_remapped:
+                    self._refresh_models_digest_locked(conn, provider_id)
                 return [_decrypt_conn_copy(json.loads(r["conn_json"])) for r in ordered_rows], new_rev
             except Exception:
                 if conn.in_transaction:
@@ -1126,9 +1261,9 @@ class SQLiteConfigStore:
                         updated_obj = m_obj
                 new_rev = int(prow["rev"]) + 1
                 conn.execute("UPDATE providers SET rev = ?, updated_at = ? WHERE id = ?", (new_rev, now, provider_id))
-                self._refresh_models_digest_locked(conn, provider_id)
                 self._bump_config_rev(conn)
                 conn.execute("COMMIT")
+                self._refresh_models_digest_locked(conn, provider_id)
                 return updated_obj, new_rev
             except Exception:
                 if conn.in_transaction:
@@ -1181,9 +1316,9 @@ class SQLiteConfigStore:
                     "UPDATE providers SET has_models_key = 1, rev = ?, updated_at = ? WHERE id = ?",
                     (new_rev, now, provider_id),
                 )
-                self._refresh_models_digest_locked(conn, provider_id)
                 self._bump_config_rev(conn)
                 conn.execute("COMMIT")
+                self._refresh_models_digest_locked(conn, provider_id)
                 return m_obj, new_rev
             except Exception:
                 if conn.in_transaction:
@@ -1209,9 +1344,10 @@ class SQLiteConfigStore:
                 if deleted:
                     new_rev += 1
                     conn.execute("UPDATE providers SET rev = ?, updated_at = ? WHERE id = ?", (new_rev, now, provider_id))
-                    self._refresh_models_digest_locked(conn, provider_id)
                     self._bump_config_rev(conn)
                 conn.execute("COMMIT")
+                if deleted:
+                    self._refresh_models_digest_locked(conn, provider_id)
                 return deleted, new_rev
             except Exception:
                 if conn.in_transaction:
@@ -1250,9 +1386,10 @@ class SQLiteConfigStore:
                     "UPDATE providers SET has_models_key = 1, rev = ?, updated_at = ? WHERE id = ?",
                     (new_rev, now, provider_id),
                 )
-                self._models_digest[provider_id] = _sha256_str("\n".join(models_ser))
+                next_models_dig = _sha256_str("\n".join(models_ser))
                 self._bump_config_rev(conn)
                 conn.execute("COMMIT")
+                self._models_digest[provider_id] = next_models_dig
                 return new_rev
             except Exception:
                 if conn.in_transaction:

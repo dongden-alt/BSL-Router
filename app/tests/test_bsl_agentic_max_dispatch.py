@@ -48,15 +48,16 @@ def test_catalog_registration() -> None:
 
 
 def test_dispatch_branch_exists() -> None:
-    """main.py has a dispatch branch routing to _bsl_agentic_max_dispatch."""
+    """inference_dispatch.py has a dispatch branch routing to _bsl_agentic_max_dispatch."""
     import app.main as main_mod
+    import app.services.inference_dispatch as dispatch_mod
 
-    src = inspect_module_source(main_mod)
+    src = inspect_module_source(main_mod) + "\n" + inspect_module_source(dispatch_mod)
     assert 'model == "blacksand-agentic-max"' in src, (
-        "Dispatch branch for blacksand-agentic-max not found in main.py"
+        "Dispatch branch for blacksand-agentic-max not found in main/inference_dispatch"
     )
     assert "_bsl_agentic_max_dispatch" in src, (
-        "_bsl_agentic_max_dispatch function not found in main.py"
+        "_bsl_agentic_max_dispatch function not found in main/inference_dispatch"
     )
     assert hasattr(main_mod, "_bsl_agentic_max_dispatch"), (
         "_bsl_agentic_max_dispatch not importable from app.main"

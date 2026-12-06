@@ -203,7 +203,7 @@ def test_error_text_is_visible_in_transcript_openai():
 # site was missed. This test FAILS on the pre-fix code and PASSES after the fix.
 # ──────────────────────────────────────────────────────────────────────────────
 
-MAIN_PY = Path(__file__).resolve().parent.parent / "main.py"
+MAIN_PY = Path(__file__).resolve().parent.parent / "services" / "inference_dispatch.py"
 
 
 def _refused_fallback_sites(source: str):

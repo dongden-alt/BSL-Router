@@ -558,18 +558,35 @@ async def add_connection_endpoint(provider_id: str, request: Request):
                     store = _store()
                     conn_dec, rev = store.add_connection(provider_id, body)
                     full_res = store.get_provider(provider_id, include_models=False, decrypt=True)
-                    if full_res is not None and _maybe_allocate_proxy_hub_for_provider(provider_id, full_res[0]):
-                        for c in full_res[0].get("connections") or []:
-                            if isinstance(c, dict) and c.get("id") == conn_dec.get("id"):
-                                conn_dec, rev = store.patch_connection(
-                                    provider_id,
-                                    conn_dec["id"],
-                                    {
-                                        "proxy_url": c.get("proxy_url"),
-                                        "proxy_lane_meta": c.get("proxy_lane_meta"),
-                                    },
+                    if full_res is not None:
+                        before_conns = copy.deepcopy(full_res[0].get("connections") or [])
+                        if _maybe_allocate_proxy_hub_for_provider(provider_id, full_res[0]):
+                            target_id = str(conn_dec.get("id") or "")
+                            for idx, c in enumerate(full_res[0].get("connections") or []):
+                                if not isinstance(c, dict):
+                                    continue
+                                orig_c = (
+                                    before_conns[idx]
+                                    if idx < len(before_conns) and isinstance(before_conns[idx], dict)
+                                    else {}
                                 )
-                                break
+                                lane_changed = (
+                                    c.get("proxy_url") != orig_c.get("proxy_url")
+                                    or c.get("proxy_lane_meta") != orig_c.get("proxy_lane_meta")
+                                )
+                                is_target = bool(target_id) and str(c.get("id") or "") == target_id
+                                if lane_changed or is_target:
+                                    cref_i = c.get("id") if c.get("id") else idx
+                                    updated_c, rev = store.patch_connection(
+                                        provider_id,
+                                        cref_i,
+                                        {
+                                            "proxy_url": c.get("proxy_url"),
+                                            "proxy_lane_meta": c.get("proxy_lane_meta"),
+                                        },
+                                    )
+                                    if is_target:
+                                        conn_dec = updated_c
                     _, rev = _sync_single_provider_after_sqlite(
                         provider_id,
                         reconfigure_cb=True,

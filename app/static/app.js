@@ -789,16 +789,23 @@ let _autoSaveTimer = null;
 let _autoSaveInFlight = false;
 let _pendingSaveCount = 0;
 let _providerRevs = Object.create(null);
+let _providerRevEpoch = 0;
 // Serialize saves; each caller resolves only after its own write is confirmed.
 let _configSaveQueue = Promise.resolve();
 
 function _refreshProviderRevsQuietly() {
+    const epoch = ++_providerRevEpoch;
     _providerRevs = Object.create(null);
     fetch('/api/storage/status')
         .then(r => (r && r.ok) ? r.json() : null)
         .then(st => {
+            if (epoch !== _providerRevEpoch) return;
             if (st && st.provider_revs && typeof st.provider_revs === 'object') {
-                Object.assign(_providerRevs, st.provider_revs);
+                for (const [pid, rev] of Object.entries(st.provider_revs)) {
+                    if (typeof rev === 'number' && rev > (_providerRevs[pid] || 0)) {
+                        _providerRevs[pid] = rev;
+                    }
+                }
             }
         })
         .catch(() => {});
@@ -842,7 +849,11 @@ async function _performFullSaveInPlace(overrides = null) {
         for (const flag of ['_deleted_connection', '_deleted_provider', '_deleted_model', '_deleted_models', '_renamed_combo']) {
             if (JSON.stringify(globalConfig[flag]) === JSON.stringify(snapshot[flag])) delete globalConfig[flag];
         }
-        _refreshProviderRevsQuietly();
+        _providerRevEpoch += 1;
+        _providerRevs = Object.create(null);
+        if (saved && saved.provider_revs && typeof saved.provider_revs === 'object') {
+            Object.assign(_providerRevs, saved.provider_revs);
+        }
         _setSaveIndicator('saved');
         return true;
     } catch (err) {
@@ -919,6 +930,7 @@ async function _performGranularFetchInPlace(url, method, body = undefined, opts 
                 clearTimeout(_autoSaveTimer);
                 _autoSaveTimer = null;
             }
+            _providerRevEpoch += 1;
             _providerRevs = Object.create(null);
             showToast('Settings changed in another tab — refreshing...', true);
             _setSaveIndicator('error');
@@ -10684,6 +10696,7 @@ function _buildLifecycleRows(rawData) {
     for (const route of routeDecisions) {
         const routeMs = new Date(route.timestamp).getTime();
         const matchingStart = startEvents.find(start => {
+            if (start._route_text) return false;
             if (route.request_id && start.request_id === route.request_id) return true;
             return Math.abs(new Date(start.timestamp).getTime() - routeMs) < 100;
         });

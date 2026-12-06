@@ -38,7 +38,14 @@ from app.compat.adapters.gemini import (
 )
 
 
-MAIN_PY = Path(__file__).resolve().parent.parent / "main.py"
+APP_DIR = Path(__file__).resolve().parent.parent
+MAIN_PY = APP_DIR / "main.py"
+GEMINI_EGRESS_SOURCES = (
+    MAIN_PY,
+    APP_DIR / "services" / "inference_dispatch.py",
+    APP_DIR / "services" / "antigravity_native.py",
+    APP_DIR / "routers" / "inference_gemini.py",
+)
 
 
 # ──────────────────────────────────────────────────────────────────────────────
@@ -257,17 +264,23 @@ def _extract_content_block(lines, start_idx, start_col):
 
 
 def test_every_gemini_sse_error_exit_emits_terminal_frame():
-    source = MAIN_PY.read_text(encoding="utf-8")
     offenders = []
-    for (lineno, block) in _content_expressions_with_done(source):
-        if "terminal_error_frame" in block or "_g_term" in block:
+    scanned_exits = 0
+    for path in GEMINI_EGRESS_SOURCES:
+        if not path.exists():
             continue
-        offenders.append(lineno)
+        source = path.read_text(encoding="utf-8")
+        for (lineno, block) in _content_expressions_with_done(source):
+            scanned_exits += 1
+            if "terminal_error_frame" in block or "_g_term" in block:
+                continue
+            offenders.append(f"{path.name}:{lineno}")
+    assert scanned_exits >= 1, "expected at least one Gemini SSE error exit across egress modules"
     if offenders:
         raise AssertionError(
             "Gemini SSE error exits missing a terminal_error_frame/_g_term call "
             "in their content= expression at lines: "
-            + ", ".join(str(x) for x in offenders)
+            + ", ".join(offenders)
             + ". The Antigravity Gemini parser ignores bare error frames + "
             "[DONE], so these exits leave the IDE frozen."
         )
@@ -287,8 +300,6 @@ def test_no_bare_top_level_error_frame_in_gemini_egress():
     the terminal_error_frame helper. Permits error text inside the helper's
     `parts` (candidate-wrapped, not top-level).
     """
-    source = MAIN_PY.read_text(encoding="utf-8")
-    lines = source.splitlines()
     offenders = []
     sse_alias = r"(?:_g_sse_data|gemini_sse_data)"
     # The argument right after the alias `(` — up to the first `,` or `)`.
@@ -298,31 +309,35 @@ def test_no_bare_top_level_error_frame_in_gemini_egress():
         "error", "error_payload", "_err_payload", "_exc_payload",
         "_stall_err_obj", "_drain_err_obj", "err_obj",
     }
-    for i, ln in enumerate(lines):
-        m = pat_yield.search(ln)
-        if not m:
+    for path in GEMINI_EGRESS_SOURCES:
+        if not path.exists():
             continue
-        arg = m.group(1).strip()
-        # First token of the argument expression.
-        first_tok = arg.split("(", 1)[0].split(",", 1)[0].strip().rstrip("}")
-        # Literal dict opening {"error" ...}
-        if first_tok.startswith("{"):
-            inner = first_tok.lstrip("{ ").strip().strip("'\"")
-            if inner == "error":
-                offenders.append(i + 1)
+        lines = path.read_text(encoding="utf-8").splitlines()
+        for i, ln in enumerate(lines):
+            m = pat_yield.search(ln)
+            if not m:
                 continue
-            # {"error": ...} inline on one line
-            if "\"error\"" in first_tok or "'error'" in first_tok:
-                offenders.append(i + 1)
+            arg = m.group(1).strip()
+            # First token of the argument expression.
+            first_tok = arg.split("(", 1)[0].split(",", 1)[0].strip().rstrip("}")
+            # Literal dict opening {"error" ...}
+            if first_tok.startswith("{"):
+                inner = first_tok.lstrip("{ ").strip().strip("'\"")
+                if inner == "error":
+                    offenders.append(f"{path.name}:{i + 1}")
+                    continue
+                # {"error": ...} inline on one line
+                if "\"error\"" in first_tok or "'error'" in first_tok:
+                    offenders.append(f"{path.name}:{i + 1}")
+                    continue
+            # Bare error-payload variable
+            if first_tok in bare_err_sources:
+                offenders.append(f"{path.name}:{i + 1}")
                 continue
-        # Bare error-payload variable
-        if first_tok in bare_err_sources:
-            offenders.append(i + 1)
-            continue
     if offenders:
         raise AssertionError(
             "Gemini egress yields a bare top-level {\"error\": ...} SSE data "
-            "frame at lines: " + ", ".join(str(x) for x in offenders)
+            "frame at lines: " + ", ".join(offenders)
             + ". A top-level error object poisons the Antigravity Gemini parser "
             "(it stops consuming the later finishReason candidate), reproducing "
             "the 2026-08-07 IDE freeze. Emit terminal_error_frame ALONE instead."

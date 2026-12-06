@@ -226,7 +226,8 @@ class TestMainIntegration:
 
     def _main_src(self):
         import app.main as m
-        return inspect.getsource(m)
+        import app.services.inference_dispatch as d
+        return inspect.getsource(m) + "\n" + inspect.getsource(d)
 
     def test_import_wired(self):
         src = self._main_src()

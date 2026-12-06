@@ -649,6 +649,15 @@ def _install_accept_loop_guard() -> bool:
                 # recoverable accept fault from a genuinely wedged loop.
                 global _accept_guard_last_rearm
                 _accept_guard_last_rearm = now
+                try:
+                    from app.core.loop_watchdog import record_disconnect as _rec_disc
+                    _werr = getattr(exc, "winerror", None)
+                    _rec_disc(
+                        "winerror_64" if _werr == 64 else "accept_oserror",
+                        detail=f"port={_port} winerror={_werr} burst={count}",
+                    )
+                except Exception:
+                    pass
                 # F8-A2: make resurrections visible WITHOUT flooding the shared
                 # audit log. An unthrottled line-per-resurrection wrote ~900
                 # lines/second during a real burst (measured 2026-08-29 17:16:
@@ -693,6 +702,39 @@ def _install_accept_loop_guard() -> bool:
 
     BaseProactorEventLoop._start_serving = _guard_start_serving
     return True
+
+
+def _build_uvicorn_config(log_level: str = "info"):
+    """Build uvicorn.Config with explicit keep-alive and socket backlog governance.
+
+    Uvicorn defaults ``timeout_keep_alive`` to 5s, which causes local IDE/CLI
+    HTTP/1.1 connection pools to hit FIN/RST races on idle reuse after 5s.
+    Defaulting to 30s (env ``BSL_UVICORN_KEEPALIVE_S``) eliminates spurious
+    localhost resets while keeping idle sockets bounded.
+    """
+    import uvicorn
+
+    try:
+        keepalive_s = max(5, int(os.environ.get("BSL_UVICORN_KEEPALIVE_S", "30")))
+    except (TypeError, ValueError):
+        keepalive_s = 30
+    limit_concurrency = None
+    raw_limit = os.environ.get("BSL_UVICORN_LIMIT_CONCURRENCY", "").strip()
+    if raw_limit:
+        try:
+            parsed = int(raw_limit)
+            if parsed > 0:
+                limit_concurrency = parsed
+        except (TypeError, ValueError):
+            limit_concurrency = None
+    kwargs = {
+        "log_level": log_level,
+        "timeout_keep_alive": keepalive_s,
+        "backlog": 2048,
+    }
+    if limit_concurrency is not None:
+        kwargs["limit_concurrency"] = limit_concurrency
+    return uvicorn.Config("app.main:app", **kwargs)
 
 
 def main() -> None:
@@ -759,7 +801,7 @@ def main() -> None:
 
     import uvicorn
 
-    config = uvicorn.Config("app.main:app", log_level=args.log_level)
+    config = _build_uvicorn_config(args.log_level)
     server = uvicorn.Server(config)
 
     # SINGLE-INSTANCE LOCK (2026-08-28 fork-bomb fix): exactly ONE serving

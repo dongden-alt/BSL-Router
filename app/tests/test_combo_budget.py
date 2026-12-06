@@ -47,7 +47,7 @@ class TestStaleDeadlineFallback(unittest.TestCase):
         # executing the full HTTP pipeline.
         import ast, inspect, textwrap
 
-        src = inspect.getsource(__import__("app.main", fromlist=[""]))
+        src = inspect.getsource(__import__("app.services.inference_dispatch", fromlist=[""]))
         tree = ast.parse(src)
 
         # Locate the assignment inside _send_stream_with_thinking_fallback
@@ -105,7 +105,7 @@ class TestTimeoutErrorMessageWording(unittest.TestCase):
     def test_no_chain_budget_left_in_error_message(self, mock_time):
         import inspect
 
-        src = inspect.getsource(__import__("app.main", fromlist=[""]))
+        src = inspect.getsource(__import__("app.services.inference_dispatch", fromlist=[""]))
 
         # Find the TimeoutError raise inside the asyncio.TimeoutError except
         # block of _send_stream_with_thinking_fallback.
@@ -141,7 +141,7 @@ class TestSecondEntryFallsBack(unittest.TestCase):
         """
         import inspect
 
-        src = inspect.getsource(__import__("app.main", fromlist=[""]))
+        src = inspect.getsource(__import__("app.services.inference_dispatch", fromlist=[""]))
 
         # Pattern to forbid: (.get('deadline') or (time.monotonic() + ...)
         bad_pattern = ".get('deadline') or ("

@@ -137,6 +137,10 @@ def patch_section_cached(section: str, decrypted_value) -> None:
         pw = enc_val.get("password")
         if pw and isinstance(pw, str) and not is_encrypted(pw):
             enc_val["password"] = encrypt_value(pw)
+    elif section == "providers" and isinstance(dec_copy, dict):
+        from app.crypto import encrypt_config_secrets
+
+        enc_val = encrypt_config_secrets({"providers": copy.deepcopy(dec_copy)})["providers"]
     else:
         enc_val = copy.deepcopy(dec_copy)
 
@@ -185,8 +189,6 @@ def init_config(path: str | None = None) -> None:
     plaintext-migration write below, MUTATED) whatever ``config.yaml`` happened
     to sit in that directory.
     """
-    global _config
-
     use_default_path = path is None
     if use_default_path:
         path = os.environ.get(

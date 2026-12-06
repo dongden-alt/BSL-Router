@@ -49,7 +49,17 @@ from app.antifreeze import (
 import app.main as main
 
 
-MAIN_PY = Path(__file__).resolve().parent.parent / "main.py"
+APP_DIR = Path(__file__).resolve().parent.parent
+MAIN_PY = APP_DIR / "main.py"
+DISPATCH_PY = APP_DIR / "services" / "inference_dispatch.py"
+STREAMING_SOURCES = (
+    MAIN_PY,
+    DISPATCH_PY,
+    APP_DIR / "services" / "antigravity_native.py",
+    APP_DIR / "routers" / "inference_openai.py",
+    APP_DIR / "routers" / "inference_anthropic.py",
+    APP_DIR / "routers" / "inference_gemini.py",
+)
 
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -164,27 +174,30 @@ def _assignment_is_guarded(source_lines: list[str], name: str, start_lineno: int
 
 
 def test_every_streaming_response_body_is_guarded():
-    """Every StreamingResponse body in app/main.py must be wrapped by a guard.
+    """Every StreamingResponse body in app/main.py and extracted inference modules must be wrapped by a guard.
 
-    Fails naming the exact offending line number(s). A test that cannot fail is
+    Fails naming the exact offending file:line(s). A test that cannot fail is
     worthless — see the mutation check in this file's docstring procedure.
     """
-    source = MAIN_PY.read_text(encoding="utf-8")
-    lines = source.splitlines()
-    offenders: list[int] = []
-    for (lineno, arg_text) in _streaming_response_spans(source):
-        if lineno in ALLOWLIST:
+    offenders: list[str] = []
+    for path in STREAMING_SOURCES:
+        if not path.exists():
             continue
-        if _is_guarded_call(arg_text):
-            continue
-        name = _name_of(arg_text)
-        if name is not None and _assignment_is_guarded(lines, name, lineno):
-            continue
-        offenders.append(lineno)
+        source = path.read_text(encoding="utf-8")
+        lines = source.splitlines()
+        for (lineno, arg_text) in _streaming_response_spans(source):
+            if path == MAIN_PY and lineno in ALLOWLIST:
+                continue
+            if _is_guarded_call(arg_text):
+                continue
+            name = _name_of(arg_text)
+            if name is not None and _assignment_is_guarded(lines, name, lineno):
+                continue
+            offenders.append(f"{path.name}:{lineno}")
     if offenders:
         raise AssertionError(
             "Unguarded StreamingResponse body at line(s): "
-            + ", ".join(str(x) for x in offenders)
+            + ", ".join(offenders)
             + ". Every StreamingResponse body must be wrapped in afz_guard(...), "
             "_afz_passthrough_guard(...), or _wrap_client_stream(...) (the "
             "client-boundary chokepoint that routes to afz_guard) — directly "
@@ -413,9 +426,9 @@ def test_wrap_client_stream_routes_to_afz_guard():
     does not. The span runs from the def line to the next top-level
     `def `/`async def ` line, capped at 100 lines.
     """
-    source = MAIN_PY.read_text(encoding="utf-8")
+    source = DISPATCH_PY.read_text(encoding="utf-8")
     anchor = source.find("def _wrap_client_stream(")
-    assert anchor != -1, "app/main.py must define _wrap_client_stream"
+    assert anchor != -1, "app/services/inference_dispatch.py must define _wrap_client_stream"
     lines = source.splitlines()
     start = source[:anchor].count("\n")
     end = min(start + 100, len(lines))

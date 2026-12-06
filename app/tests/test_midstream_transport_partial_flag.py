@@ -19,7 +19,7 @@ import re
 
 from app.middleware.quality import TRANSPORT_DIED_PARTIAL_FLAG
 
-MAIN_PY = pathlib.Path(__file__).resolve().parents[1] / "main.py"
+MAIN_PY = pathlib.Path(__file__).resolve().parents[1] / "services" / "inference_dispatch.py"
 
 _FALLBACK_DEF = r"(?m)^[ \t]*(?:async )?def _midstream_transport_fallback\b"
 _GUARDED_DEF = r"(?m)^[ \t]*(?:async )?def _transport_guarded\b"
@@ -227,7 +227,7 @@ def test_openai_splice_feeds_detector():
     src = _main_source()
     lines = src.splitlines()
     anchor = next(
-        i for i, line in enumerate(lines) if '_attempt, "openai-cont"):' in line
+        i for i, line in enumerate(lines) if '_attempt, "openai-cont")' in line
     )
     # Window the splice loop by LINE, never by raw character count. A fixed
     # character slice starting mid-line at the anchor is silently eaten by any

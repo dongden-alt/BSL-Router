@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-APP = Path(__file__).resolve().parent.parent / "main.py"
+APP = Path(__file__).resolve().parent.parent / "services" / "inference_dispatch.py"
 SOURCE = APP.read_text(encoding="utf-8")
 
 # Pull the helpers out of main.py so we can unit-test them directly without
