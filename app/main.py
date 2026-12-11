@@ -277,6 +277,9 @@ from app.security.pool_auth import (  # noqa: E402
     make_pool_auth_middleware,
     PoolAuthASGIMiddleware,
 )
+from app.security.gateway_guard import (  # noqa: E402
+    GatewayGuardASGIMiddleware,
+)
 from app.routing.model_normalizer import maybe_fuzzy_normalize_model  # noqa: E402
 from app.routing.combo_resolver import (  # noqa: E402
     resolve_combo_alias_redirect,
@@ -1123,6 +1126,8 @@ app.add_middleware(AdminAuthASGIMiddleware)
 # ---------------------------------------------------------------------------
 
 app.add_middleware(PoolAuthASGIMiddleware, get_config=cs_get_config)
+# M282 Phase 4: Pure ASGI Gateway Guard sliding-buffer egress firewall (0ms loopback bypass)
+app.add_middleware(GatewayGuardASGIMiddleware, get_config=cs_get_config)
 
 
 # OAuth callback, /api/config, Proxy Hub & BSL Matrix endpoints extracted to app/routers/providers.py & app/storage/guards.py (Phase 3 Step 3.3)
