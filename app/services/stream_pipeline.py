@@ -754,6 +754,7 @@ def _is_recoverable_content_filter_400(status_code, err_text) -> bool:
         _low = err_text.lower() if isinstance(err_text, str) else str(err_text).lower()
         return (
             "content_filter" in _low
+            or "consumer safety filter" in _low
             or "blocked by content filtering" in _low
             or "content filtering policy" in _low
         )
@@ -2011,6 +2012,12 @@ def _propagate_retry_state(prev_state: Any, next_state: Any) -> dict:
         next_state.setdefault("orig_request_id", prev_state["orig_request_id"])
     if isinstance(prev_state.get("clean_body"), dict):
         next_state.setdefault("clean_body", prev_state["clean_body"])
+    if prev_state.get("no_pass_wrap"):
+        next_state.setdefault("no_pass_wrap", True)
+    if prev_state.get("content_filter_cross_lane_failover"):
+        next_state.setdefault("content_filter_cross_lane_failover", True)
+    if prev_state.get("content_filter_failover_excluded"):
+        next_state.setdefault("content_filter_failover_excluded", list(prev_state["content_filter_failover_excluded"]))
     return next_state
 
 
@@ -2445,6 +2452,8 @@ def _should_allow_pass_wrap(
 ) -> bool:
     """Single authoritative gate for Pass 1 -> Pass 2+ wraps across ALL streaming,
     probe, and non-streaming exhaustion sites."""
+    if isinstance(retry_state, dict) and retry_state.get("no_pass_wrap"):
+        return False
     if _probe_wrap_terminal(status_code, err_text, reason):
         return False
     if not _combo_infinite_retry_enabled(config):
@@ -2967,9 +2976,24 @@ def _emit_terminal_classifier_refusal_sse(
         return [_g_sd(_g_tf(tcr.status_code, msg_txt, target_model)), _G_SD]
     if client_wants_anthropic:
         return list(_anthropic_terminal_error_frames(msg_txt, target_model))
+    now_ts = int(time.time())
     err_env = {"error": {"message": msg_txt, "type": "content_filter_error", "code": tcr.status_code}}
+    visible_chunk = {
+        "id": f"chatcmpl_bslerr_{int(time.time() * 1000)}",
+        "object": "chat.completion.chunk",
+        "created": now_ts,
+        "model": target_model,
+        "choices": [
+            {
+                "index": 0,
+                "delta": {"role": "assistant", "content": f"[BSL Router] {msg_txt}"},
+                "finish_reason": "stop",
+            }
+        ],
+    }
     return [
         f"data: {json.dumps(err_env)}\n\n".encode("utf-8"),
+        f"data: {json.dumps(visible_chunk)}\n\n".encode("utf-8"),
         b"data: [DONE]\n\n",
     ]
 
@@ -3005,6 +3029,214 @@ def _is_fel_v7_same_model_recovery_enabled(config: dict | None, request: Request
         return True
 
 
+_CONSUMER_WEB_FORGE_PROVIDERS = frozenset({"bslforge", "bsl-forge", "chat2api"})
+_CONSUMER_WEB_GEMINI_MODEL_PREFIXES = (
+    "gemini-paid/",
+    "gemini-guest/",
+    "gemini-web/",
+    "gemini-web2/",
+    "gemini-free/",
+)
+
+
+def _is_consumer_web_gemini_content_filter(
+    status_code: Any,
+    err_text: Any,
+    *,
+    provider_name: str,
+    target_model: str,
+) -> bool:
+    """Return True when an upstream HTTP/SSE refusal originates from BSL Forge's
+    consumer Gemini Web relay (`bslforge` + `gemini-paid/*` / `Gemini Web consumer safety filter`).
+
+    Independent of kill-switches and hard-harm checks so consumer-web `content_filter`
+    hits ALWAYS enforce a hard `1`-call cap on that consumer leaf (`0` same-leaf FEL v7
+    Pass-2 re-projections, even when cross-lane failover is disabled or no combo tail exists).
+    """
+    try:
+        sc = int(status_code or 0)
+    except (TypeError, ValueError):
+        return False
+    if sc not in (200, 400, 403, 502) or not err_text:
+        return False
+    low_err = str(err_text).lower()
+    if not any(
+        m in low_err
+        for m in (
+            "content_filter",
+            "consumer safety filter",
+            "blocked by content filtering",
+            "content filtering policy",
+        )
+    ):
+        return False
+    prov_low = str(provider_name or "").strip().lower()
+    mod_low = str(target_model or "").strip().lower()
+    return bool(
+        prov_low in _CONSUMER_WEB_FORGE_PROVIDERS
+        and (
+            mod_low.startswith(_CONSUMER_WEB_GEMINI_MODEL_PREFIXES)
+            or "gemini web consumer safety filter" in low_err
+        )
+    )
+
+
+def _is_consumer_web_content_filter_failover_eligible(
+    status_code: Any,
+    err_text: Any,
+    *,
+    provider_name: str,
+    target_model: str,
+    body: Any = None,
+    retry_state: dict | None = None,
+    config: dict | None = None,
+    request: Request | None = None,
+) -> bool:
+    """Return True when a pre-commit HTTP/SSE `content_filter` comes from BSL Forge's
+    consumer Gemini Web relay (`bslforge` + `gemini-paid/*` / `Gemini Web consumer safety filter`)
+    and is eligible for immediate single-turn cross-lane failover (`0` same-lane retry burst,
+    `0` leaf benching, hard-harm floor enforced)."""
+    try:
+        sc = int(status_code or 0)
+    except (TypeError, ValueError):
+        return False
+    if sc not in (400, 403, 502) or not err_text:
+        return False
+    if not _is_consumer_web_gemini_content_filter(
+        sc,
+        err_text,
+        provider_name=provider_name,
+        target_model=target_model,
+    ):
+        return False
+    if request is not None:
+        if (request.headers.get("x-bsl-authenticity-probe") or "").strip() == "1":
+            return False
+        if (request.headers.get("x-bsl-content-filter-failover") or "").strip().lower() in ("0", "off", "false"):
+            return False
+    cfg = config if isinstance(config, dict) else {}
+    settings = cfg.get("settings") if isinstance(cfg.get("settings"), dict) else {}
+    if settings.get("consumer_web_content_filter_failover") is False:
+        return False
+
+    raw_err = str(err_text)
+    if is_hard_harm_refusal(raw_err):
+        return False
+    base_body = (
+        retry_state.get("clean_body")
+        if (isinstance(retry_state, dict) and isinstance(retry_state.get("clean_body"), dict))
+        else body
+    )
+    if isinstance(base_body, dict) and body_has_hard_harm(base_body):
+        return False
+    return True
+
+
+def _build_consumer_web_content_filter_failover_state(
+    status_code: Any,
+    err_text: Any,
+    *,
+    body: Any,
+    retry_state: dict | None,
+    active_chain: Any,
+    config: dict | None,
+    request: Request | None,
+    provider_name: str,
+    target_model: str,
+    combo_thinking_override: Any = None,
+    cache_bp: Any = None,
+    original_model: str = "",
+    chain_deadline: float = 0.0,
+) -> dict | None:
+    """Build a single-turn, non-wrapping (`no_pass_wrap=True`) failover `retry_state`
+    across the caller's remaining authorized combo entries when `bslforge/gemini-paid/*`
+    hits a consumer-web `502 content_filter`.
+
+    Caps same-lane consumer-web retries at `0` (`1` call max on the blocked leaf),
+    skips `bench_leaf`, deduplicates remaining combo entries so expanded passes never
+    re-hit the blocked consumer leaf, and NEVER invents unauthorized providers when the
+    caller pinned a direct `provider/model` leaf (`active_chain` absent or exhausted)."""
+    if not _is_consumer_web_content_filter_failover_eligible(
+        status_code,
+        err_text,
+        provider_name=provider_name,
+        target_model=target_model,
+        body=body,
+        retry_state=retry_state,
+        config=config,
+        request=request,
+    ):
+        return None
+
+    prev_excl = (retry_state or {}).get("content_filter_failover_excluded") or []
+    excluded: set[tuple[str, str]] = set()
+    for item in prev_excl:
+        if isinstance(item, (list, tuple)) and len(item) == 2:
+            excluded.add((str(item[0]), str(item[1])))
+    excluded.add((str(target_model), str(provider_name)))
+
+    seen: set[tuple[str, str]] = set(excluded)
+    candidates: list[tuple[str, str, Optional[str]]] = []
+
+    def _try_add(cand_model: Any, cand_prov: Any, cand_think: Any) -> None:
+        m_str = str(cand_model or "").strip()
+        p_str = str(cand_prov or "").strip()
+        if not m_str or not p_str or (m_str, p_str) in seen:
+            return
+        seen.add((m_str, p_str))
+        t_str = str(cand_think).strip() if isinstance(cand_think, str) and cand_think.strip() else None
+        candidates.append((m_str, p_str, t_str))
+
+    # Strictly preserve ONLY explicitly configured remaining non-blocked combo entries.
+    # Direct pinned `provider/model` requests (`active_chain` is None or 1-leaf) have no
+    # authorized second recipient and MUST return None (terminating in 1 call on 1 host).
+    cur_idx = int((retry_state or {}).get("idx") or 0) if isinstance(retry_state, dict) else 0
+    if isinstance(active_chain, list) and (cur_idx + 1) < len(active_chain):
+        for entry in active_chain[cur_idx + 1 :]:
+            if isinstance(entry, (list, tuple)) and len(entry) >= 2:
+                _try_add(entry[0], entry[1], entry[2] if len(entry) > 2 else None)
+
+    if not candidates:
+        return None
+
+    eff_deadline = chain_deadline if chain_deadline and chain_deadline > 0 else (time.monotonic() + CHAIN_TOTAL_BUDGET)
+    next_m, next_p, _next_t = candidates[0]
+    print(
+        f"[ContentFilter-CrossLaneFailover] '{original_model or target_model}' consumer-web content_filter "
+        f"({status_code}) on {provider_name}/{target_model} — single-turn failover -> {next_p}/{next_m} "
+        f"(0 same-lane retries, {len(candidates)} orthogonal candidate(s))",
+        flush=True,
+    )
+    try:
+        _hook("fel_event", fel_event)(
+            "consumer_web_content_filter_failover",
+            model=target_model,
+            provider=provider_name,
+            details={
+                "status": int(status_code or 502),
+                "next_provider": next_p,
+                "next_model": next_m,
+                "candidates_count": len(candidates),
+            },
+        )
+    except Exception:
+        pass
+
+    return _propagate_retry_state(
+        retry_state,
+        {
+            "chain": candidates,
+            "idx": 0,
+            "cache_bp": cache_bp,
+            "original_model": original_model or target_model,
+            "deadline": eff_deadline,
+            "no_pass_wrap": True,
+            "content_filter_cross_lane_failover": True,
+            "content_filter_failover_excluded": sorted(list(excluded)),
+        },
+    )
+
+
 def _fel_v7_guard_sse_refusal(
     label: str,
     status_code: Any,
@@ -3016,6 +3248,12 @@ def _fel_v7_guard_sse_refusal(
     request: Request | None,
     provider_name: str,
     target_model: str,
+    active_chain: Any = None,
+    combo_thinking_override: Any = None,
+    cache_bp: Any = None,
+    original_model: str = "",
+    chain_deadline: float = 0.0,
+    emit: Any = None,
 ) -> bool:
     """F3 (2026-11-21): recover an explicit-SSE classifier refusal on the SAME leaf.
 
@@ -3053,6 +3291,24 @@ def _fel_v7_guard_sse_refusal(
         or is_http_or_sse_classifier_refusal(sc, msg)
     ):
         return False
+    if emit is None or emit.may_fallback("consumer_web_content_filter"):
+        _cf_fb_state = _build_consumer_web_content_filter_failover_state(
+            sc,
+            msg,
+            body=body,
+            retry_state=_retry_state,
+            active_chain=active_chain,
+            config=config,
+            request=request,
+            provider_name=provider_name,
+            target_model=target_model,
+            combo_thinking_override=combo_thinking_override,
+            cache_bp=cache_bp,
+            original_model=original_model,
+            chain_deadline=chain_deadline,
+        )
+        if _cf_fb_state is not None:
+            raise _ComboFallbackNeeded(sc, msg[:500], _cf_fb_state, skip_mark_failed=True)
     _ok, _clean, _const = _try_build_fel_v7_same_model_retry(
         body, _retry_state, config, request,
         provider_name=provider_name, target_model=target_model, vis_text=msg,
@@ -3094,6 +3350,16 @@ def _try_build_fel_v7_same_model_retry(
     if reproj_done >= 1:
         return False, None, ""
     if request is not None and getattr(getattr(request, "state", None), "bsl_fel_v7_retried", False):
+        return False, None, ""
+    if _is_consumer_web_gemini_content_filter(
+        200,
+        vis_text,
+        provider_name=provider_name,
+        target_model=target_model,
+    ):
+        # Hard 1-call cap on BSL Forge consumer-web Gemini `content_filter` leaves:
+        # never burn a 2nd Pass-2 same-leaf call when cross-lane failover is disabled,
+        # opted out via header, or absent on a direct `provider/model` call.
         return False, None, ""
     if is_hard_harm_refusal(vis_text, stop_details=stop_details):
         return False, None, ""

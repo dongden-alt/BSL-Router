@@ -196,6 +196,7 @@ from app.services.stream_pipeline import (
     _await_shielded_bounded,
     _backfill_missing_usage,
     _bounded_drain_cleanup,
+    _build_consumer_web_content_filter_failover_state,
     _build_fel_v7_same_model_retry_state,
     _cancel_shield_scope,
     _close_agen_shielded,
@@ -3008,6 +3009,33 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     active_conn, _active_conn_index, _err_text_short,
                 )
                 if is_http_or_sse_classifier_refusal(_probe_resp.status_code, _err_text):
+                    if _chain_budget_remaining() > 0:
+                        _cf_pr_state = _build_consumer_web_content_filter_failover_state(
+                            _probe_resp.status_code,
+                            _err_text,
+                            body=body,
+                            retry_state=_retry_state,
+                            active_chain=active_chain,
+                            config=config,
+                            request=request,
+                            provider_name=provider_name,
+                            target_model=target_model,
+                            combo_thinking_override=combo_thinking_override,
+                            cache_bp=_cache_breakpoints,
+                            original_model=original_model,
+                            chain_deadline=_chain_deadline,
+                        )
+                        if _cf_pr_state is not None:
+                            if await _is_request_disconnected(request):
+                                return Response(status_code=499)
+                            return await _hook("_process_chat_completion", _process_chat_completion)(
+                                body,
+                                client_wants_anthropic,
+                                client_wants_gemini,
+                                _retry_state=_cf_pr_state,
+                                request=request,
+                                _stream_guard=_stream_guard,
+                            )
                     _ok_pr, _clean_pr, _const_pr = _try_build_fel_v7_same_model_retry(
                         body,
                         _retry_state,
@@ -3066,12 +3094,13 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         )
                     if is_stream:
                         async def _sse_cyber_err():
-                            if client_wants_anthropic:
-                                for _tf in _anthropic_terminal_error_frames(_exhausted_msg, target_model):
-                                    yield _tf
-                            else:
-                                yield f"data: {json.dumps({'error': {'message': _exhausted_msg, 'type': 'proxy_error', 'code': _probe_resp.status_code}})}\n\n".encode("utf-8")
-                                yield b"data: [DONE]\n\n"
+                            for _tf in _emit_terminal_classifier_refusal_sse(
+                                _TerminalClassifierRefusalSSE(_probe_resp.status_code, _exhausted_msg),
+                                client_wants_anthropic=client_wants_anthropic,
+                                client_wants_gemini=False,
+                                target_model=target_model,
+                            ):
+                                yield _tf
                         return StreamingResponse(
                             _wrap_client_stream(
                                 _sse_cyber_err(),
@@ -3736,6 +3765,24 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         active_conn, _active_conn_index, err_text,
                     )
                     if is_http_or_sse_classifier_refusal(resp.status_code, err_text):
+                        if not _emit.emitted and _chain_budget_remaining() > 0 and _emit.may_fallback("consumer_web_content_filter"):
+                            _cf_raw_state = _build_consumer_web_content_filter_failover_state(
+                                resp.status_code,
+                                err_text,
+                                body=body,
+                                retry_state=_retry_state,
+                                active_chain=active_chain,
+                                config=config,
+                                request=request,
+                                provider_name=provider_name,
+                                target_model=target_model,
+                                combo_thinking_override=combo_thinking_override,
+                                cache_bp=_cache_breakpoints,
+                                original_model=original_model,
+                                chain_deadline=_chain_deadline,
+                            )
+                            if _cf_raw_state is not None:
+                                raise _ComboFallbackNeeded(resp.status_code, err_text[:500], _cf_raw_state, skip_mark_failed=True)
                         _ok_rr, _clean_rr, _const_rr = _try_build_fel_v7_same_model_retry(
                             body, _retry_state, config, request,
                             provider_name=provider_name, target_model=target_model, vis_text=err_text,
@@ -3743,15 +3790,15 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         if _ok_rr and _clean_rr is not None:
                             _refusal_retry_triggered = True
                             raise _RefusalSameModelRetryNeeded(_clean_rr, f"cyber_policy_{resp.status_code}", _const_rr)
-                        # Pass-2 already ran: surface once without benching or substituting.
+                        # Pass-2 already ran or consumer-web 1-call cap triggered: surface once without benching or substituting.
                         try:
-                            if client_wants_anthropic:
-                                for _tf in _anthropic_terminal_error_frames(err_text or f"upstream_{resp.status_code}", target_model):
-                                    yield _tf
-                            else:
-                                _err_frame = {"error": {"message": err_text or f"upstream_{resp.status_code}", "type": "proxy_error"}}
-                                yield f"data: {json.dumps(_err_frame)}\n\n".encode("utf-8")
-                                yield b"data: [DONE]\n\n"
+                            for _tf in _emit_terminal_classifier_refusal_sse(
+                                _TerminalClassifierRefusalSSE(resp.status_code, err_text or f"upstream_{resp.status_code}"),
+                                client_wants_anthropic=client_wants_anthropic,
+                                client_wants_gemini=False,
+                                target_model=target_model,
+                            ):
+                                yield _tf
                         except Exception:
                             pass
                         return
@@ -3812,8 +3859,23 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             for _tf in _anthropic_terminal_error_frames(err_text or f"upstream_{resp.status_code}", target_model):
                                 yield _tf
                         else:
-                            _err_frame = {"error": {"message": err_text or f"upstream_{resp.status_code}", "type": "proxy_error"}}
+                            _msg_raw_term = err_text or f"upstream_{resp.status_code}"
+                            _err_frame = {"error": {"message": _msg_raw_term, "type": "proxy_error", "code": resp.status_code}}
+                            _vis_raw_term = {
+                                "id": f"chatcmpl_bslerr_{int(time.time() * 1000)}",
+                                "object": "chat.completion.chunk",
+                                "created": int(time.time()),
+                                "model": target_model,
+                                "choices": [
+                                    {
+                                        "index": 0,
+                                        "delta": {"role": "assistant", "content": f"[BSL Router] {_msg_raw_term}"},
+                                        "finish_reason": "stop",
+                                    }
+                                ],
+                            }
                             yield f"data: {json.dumps(_err_frame)}\n\n".encode("utf-8")
+                            yield f"data: {json.dumps(_vis_raw_term)}\n\n".encode("utf-8")
                             yield b"data: [DONE]\n\n"
                     except Exception:
                         pass
@@ -4179,6 +4241,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                                         config=config, request=request,
                                                         provider_name=provider_name,
                                                         target_model=target_model,
+                                                        active_chain=active_chain,
+                                                        combo_thinking_override=combo_thinking_override,
+                                                        cache_bp=_cache_breakpoints,
+                                                        original_model=original_model,
+                                                        chain_deadline=_chain_deadline,
+                                                        emit=_emit,
                                                     )
                                                     bench_leaf(config, provider_name, target_model, _rf_sc, _rf_msg, 0)
                                                     if active_chain and (((_retry_state["idx"] + 1) if _retry_state else 1) < len(active_chain) or _has_untried_sibling_conns()) and _emit.may_fallback("codex_response_failed"):
@@ -4216,6 +4284,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                                     config=config, request=request,
                                                     provider_name=provider_name,
                                                     target_model=target_model,
+                                                    active_chain=active_chain,
+                                                    combo_thinking_override=combo_thinking_override,
+                                                    cache_bp=_cache_breakpoints,
+                                                    original_model=original_model,
+                                                    chain_deadline=_chain_deadline,
+                                                    emit=_emit,
                                                 )
                                                 bench_leaf(config, provider_name, target_model, _inl_sc, _inl_msg, 0)
                                                 if active_chain and (((_retry_state["idx"] + 1) if _retry_state else 1) < len(active_chain) or _has_untried_sibling_conns()) and _emit.may_fallback("inline_upstream_error"):
@@ -4923,7 +4997,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     # stack stays O(1) in pass count.
                     _ns_backoff = float(getattr(_cf_raw, "backoff", 0) or 0)
                     _ns_state = _cf_raw.retry_state
-                    if not _ns_backoff:
+                    if not _ns_backoff and not getattr(_cf_raw, "skip_mark_failed", False):
                         _mark_conn_failed_for_retry(_ns_state, getattr(_cf_raw, "status_code", 502), getattr(_cf_raw, "err_text", ""))
                     while True:
                         if await _is_request_disconnected(request):
@@ -5096,6 +5170,24 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             active_conn, _active_conn_index, err_text[:500],
                         )
                         if is_http_or_sse_classifier_refusal(resp.status_code, err_text):
+                            if not _emit.emitted and _chain_budget_remaining() > 0 and _emit.may_fallback("consumer_web_content_filter"):
+                                _cf_ae_state = _build_consumer_web_content_filter_failover_state(
+                                    resp.status_code,
+                                    err_text,
+                                    body=body,
+                                    retry_state=_retry_state,
+                                    active_chain=active_chain,
+                                    config=config,
+                                    request=request,
+                                    provider_name=provider_name,
+                                    target_model=target_model,
+                                    combo_thinking_override=combo_thinking_override,
+                                    cache_bp=_cache_breakpoints,
+                                    original_model=original_model,
+                                    chain_deadline=_chain_deadline,
+                                )
+                                if _cf_ae_state is not None:
+                                    raise _ComboFallbackNeeded(resp.status_code, err_text[:500], _cf_ae_state, skip_mark_failed=True)
                             _ok_ae, _cln_ae, _cst_ae = _try_build_fel_v7_same_model_retry(
                                 body, _retry_state, config, request,
                                 provider_name=provider_name, target_model=target_model, vis_text=err_text,
@@ -5402,6 +5494,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                                                 config=config, request=request,
                                                                 provider_name=provider_name,
                                                                 target_model=target_model,
+                                                                active_chain=active_chain,
+                                                                combo_thinking_override=combo_thinking_override,
+                                                                cache_bp=_cache_breakpoints,
+                                                                original_model=original_model,
+                                                                chain_deadline=_chain_deadline,
+                                                                emit=_emit,
                                                             )
                                                             bench_leaf(config, provider_name, target_model, _rf_sc, _rf_msg, 0)
                                                             if active_chain and (((_retry_state["idx"] + 1) if _retry_state else 1) < len(active_chain) or _has_untried_sibling_conns()) and _emit.may_fallback("codex_response_failed"):
@@ -5430,6 +5528,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                                             config=config, request=request,
                                                             provider_name=provider_name,
                                                             target_model=target_model,
+                                                            active_chain=active_chain,
+                                                            combo_thinking_override=combo_thinking_override,
+                                                            cache_bp=_cache_breakpoints,
+                                                            original_model=original_model,
+                                                            chain_deadline=_chain_deadline,
+                                                            emit=_emit,
                                                         )
                                                         bench_leaf(config, provider_name, target_model, _inl_sc, _inl_msg, 0)
                                                         if active_chain and (((_retry_state["idx"] + 1) if _retry_state else 1) < len(active_chain) or _has_untried_sibling_conns()) and _emit.may_fallback("inline_upstream_error"):
@@ -5916,7 +6020,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     except _ComboFallbackNeeded as _cf_egr:
                         _ns_backoff = float(getattr(_cf_egr, "backoff", 0) or 0)
                         _ns_state = _cf_egr.retry_state
-                        if not _ns_backoff:
+                        if not _ns_backoff and not getattr(_cf_egr, "skip_mark_failed", False):
                             _mark_conn_failed_for_retry(_ns_state, getattr(_cf_egr, "status_code", 502), getattr(_cf_egr, "err_text", ""))
                         while True:
                             if await _is_request_disconnected(request):
@@ -6348,6 +6452,24 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             active_conn, _active_conn_index, err_text[:500],
                         )
                         if is_http_or_sse_classifier_refusal(resp.status_code, err_text):
+                            if not _emit.emitted and _chain_budget_remaining() > 0 and _emit.may_fallback("consumer_web_content_filter"):
+                                _cf_gm_state = _build_consumer_web_content_filter_failover_state(
+                                    resp.status_code,
+                                    err_text,
+                                    body=body,
+                                    retry_state=_retry_state,
+                                    active_chain=active_chain,
+                                    config=config,
+                                    request=request,
+                                    provider_name=provider_name,
+                                    target_model=target_model,
+                                    combo_thinking_override=combo_thinking_override,
+                                    cache_bp=_cache_breakpoints,
+                                    original_model=original_model,
+                                    chain_deadline=_chain_deadline,
+                                )
+                                if _cf_gm_state is not None:
+                                    raise _ComboFallbackNeeded(resp.status_code, err_text[:500], _cf_gm_state, skip_mark_failed=True)
                             _ok_gm, _cln_gm, _cst_gm = _try_build_fel_v7_same_model_retry(
                                 body, _retry_state, config, request,
                                 provider_name=provider_name, target_model=target_model, vis_text=err_text,
@@ -6466,6 +6588,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                                         config=config, request=request,
                                                         provider_name=provider_name,
                                                         target_model=target_model,
+                                                        active_chain=active_chain,
+                                                        combo_thinking_override=combo_thinking_override,
+                                                        cache_bp=_cache_breakpoints,
+                                                        original_model=original_model,
+                                                        chain_deadline=_chain_deadline,
+                                                        emit=_emit,
                                                     )
                                                 bench_leaf(config, provider_name, target_model, _rf_sc, _rf_msg, 0)
                                                 if not _emit.emitted:
@@ -6488,6 +6616,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                                     config=config, request=request,
                                                     provider_name=provider_name,
                                                     target_model=target_model,
+                                                    active_chain=active_chain,
+                                                    combo_thinking_override=combo_thinking_override,
+                                                    cache_bp=_cache_breakpoints,
+                                                    original_model=original_model,
+                                                    chain_deadline=_chain_deadline,
+                                                    emit=_emit,
                                                 )
                                                 bench_leaf(config, provider_name, target_model, _inl_sc, _inl_msg, 0)
                                                 if not _emit.emitted:
@@ -7791,6 +7925,24 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             active_conn, _active_conn_index, err_text[:500],
                         )
                         if is_http_or_sse_classifier_refusal(resp.status_code, err_text):
+                            if not _emit.emitted and _chain_budget_remaining() > 0 and _emit.may_fallback("consumer_web_content_filter"):
+                                _cf_ao_state = _build_consumer_web_content_filter_failover_state(
+                                    resp.status_code,
+                                    err_text,
+                                    body=body,
+                                    retry_state=_retry_state,
+                                    active_chain=active_chain,
+                                    config=config,
+                                    request=request,
+                                    provider_name=provider_name,
+                                    target_model=target_model,
+                                    combo_thinking_override=combo_thinking_override,
+                                    cache_bp=_cache_breakpoints,
+                                    original_model=original_model,
+                                    chain_deadline=_chain_deadline,
+                                )
+                                if _cf_ao_state is not None:
+                                    raise _ComboFallbackNeeded(resp.status_code, err_text[:500], _cf_ao_state, skip_mark_failed=True)
                             _ok_ao, _cln_ao, _cst_ao = _try_build_fel_v7_same_model_retry(
                                 body, _retry_state, config, request,
                                 provider_name=provider_name, target_model=target_model, vis_text=err_text,
@@ -7798,15 +7950,13 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             if _ok_ao and _cln_ao is not None:
                                 _refusal_retry_triggered = True
                                 raise _RefusalSameModelRetryNeeded(_cln_ao, f"cyber_policy_{resp.status_code}", _cst_ao)
-                            _err_oa_cy = {
-                                "error": {
-                                    "message": f"Upstream error {resp.status_code}: {err_text[:400]}",
-                                    "type": "proxy_error",
-                                    "code": resp.status_code,
-                                }
-                            }
-                            yield f"data: {json.dumps(_err_oa_cy)}\n\n".encode("utf-8")
-                            yield b"data: [DONE]\n\n"
+                            for _tf in _emit_terminal_classifier_refusal_sse(
+                                _TerminalClassifierRefusalSSE(resp.status_code, f"Upstream error {resp.status_code}: {err_text[:400]}"),
+                                client_wants_anthropic=False,
+                                client_wants_gemini=False,
+                                target_model=target_model,
+                            ):
+                                yield _tf
                             return
                         bench_leaf(config, provider_name, target_model, resp.status_code, err_text[:500], stats.get("out", 0))
                         # TERMINAL RELAY WALL (2026-09-24): a hard provider wall never
@@ -7857,14 +8007,29 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         # Emit OpenAI SSE error + [DONE] so the client unblocks.
                         # (Former Gemini candidates[] emission here was wrong — this
                         # path is never reached by Gemini or Anthropic clients.)
+                        _msg_ao_term = f"Upstream error {resp.status_code}: {err_text[:400]}"
                         _err_oa = {
                             "error": {
-                                "message": f"Upstream error {resp.status_code}: {err_text[:400]}",
+                                "message": _msg_ao_term,
                                 "type": "proxy_error",
                                 "code": resp.status_code,
                             }
                         }
+                        _vis_oa = {
+                            "id": f"chatcmpl_bslerr_{int(time.time() * 1000)}",
+                            "object": "chat.completion.chunk",
+                            "created": int(time.time()),
+                            "model": target_model,
+                            "choices": [
+                                {
+                                    "index": 0,
+                                    "delta": {"role": "assistant", "content": f"[BSL Router] {_msg_ao_term}"},
+                                    "finish_reason": "stop",
+                                }
+                            ],
+                        }
                         yield f"data: {json.dumps(_err_oa)}\n\n".encode("utf-8")
+                        yield f"data: {json.dumps(_vis_oa)}\n\n".encode("utf-8")
                         yield b"data: [DONE]\n\n"
                         return
 
@@ -8118,6 +8283,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                                         config=config, request=request,
                                                         provider_name=provider_name,
                                                         target_model=target_model,
+                                                        active_chain=active_chain,
+                                                        combo_thinking_override=combo_thinking_override,
+                                                        cache_bp=_cache_breakpoints,
+                                                        original_model=original_model,
+                                                        chain_deadline=_chain_deadline,
+                                                        emit=_emit,
                                                     )
                                                     bench_leaf(config, provider_name, target_model, _exp_a2o_sc, _exp_a2o_msg, 0)
                                                     if active_chain and (((_retry_state["idx"] + 1) if _retry_state else 1) < len(active_chain) or _has_untried_sibling_conns()) and _emit.may_fallback("explicit_sse_failure"):
@@ -8144,6 +8315,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                                         config=config, request=request,
                                                         provider_name=provider_name,
                                                         target_model=target_model,
+                                                        active_chain=active_chain,
+                                                        combo_thinking_override=combo_thinking_override,
+                                                        cache_bp=_cache_breakpoints,
+                                                        original_model=original_model,
+                                                        chain_deadline=_chain_deadline,
+                                                        emit=_emit,
                                                     )
                                                     bench_leaf(config, provider_name, target_model, _inl_sc, _inl_msg, 0)
                                                     if active_chain and (((_retry_state["idx"] + 1) if _retry_state else 1) < len(active_chain) or _has_untried_sibling_conns()) and _emit.may_fallback("inline_upstream_error"):
@@ -8634,7 +8811,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     except _ComboFallbackNeeded as _cf_anthr:
                         _ns_backoff = float(getattr(_cf_anthr, "backoff", 0) or 0)
                         _ns_state = _cf_anthr.retry_state
-                        if not _ns_backoff:
+                        if not _ns_backoff and not getattr(_cf_anthr, "skip_mark_failed", False):
                             _mark_conn_failed_for_retry(_ns_state, getattr(_cf_anthr, "status_code", 502), getattr(_cf_anthr, "err_text", ""))
                         # Body-level upstream failure (e.g. 524 stall after headers) —
                         # advance the combo chain instead of returning an error to the client.
@@ -9655,6 +9832,38 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         resp.status_code, provider_name, target_model,
                         active_conn, _active_conn_index, resp.text[:500],
                     )
+                    if _chain_budget_remaining() > 0:
+                        _cf_ns_state = _build_consumer_web_content_filter_failover_state(
+                            resp.status_code,
+                            resp.text[:1000],
+                            body=body,
+                            retry_state=_retry_state,
+                            active_chain=active_chain,
+                            config=config,
+                            request=request,
+                            provider_name=provider_name,
+                            target_model=target_model,
+                            combo_thinking_override=combo_thinking_override,
+                            cache_bp=_cache_breakpoints,
+                            original_model=original_model,
+                            chain_deadline=_chain_deadline,
+                        )
+                        if _cf_ns_state is not None:
+                            if await _is_request_disconnected(request):
+                                return Response(status_code=499)
+                            _release_kiro_ns_lock()
+                            _ns_cf_resp = await _hook("_process_chat_completion", _process_chat_completion)(
+                                body,
+                                client_wants_anthropic,
+                                client_wants_gemini,
+                                _retry_state=_cf_ns_state,
+                                request=request,
+                            )
+                            try:
+                                _ns_cf_resp.headers["x-bsl-content-filter-failover"] = "true"
+                            except Exception:
+                                pass
+                            return _ns_cf_resp
                     _ok_ns_cy, _cln_ns_cy, _cst_ns_cy = _try_build_fel_v7_same_model_retry(
                         body,
                         _retry_state,

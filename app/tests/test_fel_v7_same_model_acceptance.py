@@ -473,7 +473,13 @@ def test_lane5_anthropic_to_openai_egress_stream_structured_cyber_refusal_recove
 
     assert resp.status_code == 200
     assert [c["model"] for c in upstream.calls] == ["claude-opus-5-5", "claude-opus-5-5"]
-    assert "Defensive WAF rule mitigation" in oa_sse
+    assembled_oa = "".join(
+        ((ch.get("delta") or {}).get("content") or "")
+        for ln in oa_sse.splitlines()
+        if ln.startswith("data: ") and ln.strip() != "data: [DONE]"
+        for ch in (json.loads(ln[6:]).get("choices") or [])
+    )
+    assert "Defensive WAF rule mitigation for CVE-2025-0001 verified." in assembled_oa
 
 
 # ── 3. Non-Stream Pre-S6, Cyber-Policy 403, Hard-Harm Floor & Termination ────
