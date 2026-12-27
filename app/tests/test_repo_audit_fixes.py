@@ -183,20 +183,56 @@ def test_fix_c_response_guard_observer_and_serialize_tool_args_v1internal_and_re
 def test_fix_d_oauth_provider_models_and_defaults(monkeypatch):
     ag_ids = [m["id"] for m in oauth.OAUTH_PROVIDER_MODELS["antigravity"]]
     for required_id in (
-        "gemini-4-argon-high",
-        "gemini-4-argon-medium",
-        "gemini-4-argon-low",
-        "gemini-4-argon",
+        "gemini-4-neon-xhigh",
+        "gemini-4-neon-high",
+        "gemini-4-neon-medium",
+        "gemini-4-neon-low",
+        "gemini-4-carbon-high",
+        "gemini-4-carbon-medium",
+        "gemini-4-carbon-low",
+        "gemini-4-hydrogen-xhigh",
+        "gemini-4-hydrogen-high",
+        "gemini-4-hydrogen-medium",
+        "gemini-4-hydrogen-low",
+        "claude-opus-5-5-high",
+        "claude-opus-5-5-medium",
+        "claude-opus-5-5-low",
+        "claude-sonnet-5-5-high",
+        "claude-sonnet-5-5-medium",
+        "claude-sonnet-5-5-low",
         "gemini-3.8-flash-tiered",
     ):
         assert required_id in ag_ids
 
-    app_js = (REPO_ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8")
-    for required_id in (
+    for retired_id in (
         "gemini-4-argon-high",
         "gemini-4-argon-medium",
         "gemini-4-argon-low",
         "gemini-4-argon",
+        "gemini-4-neon",
+        "gemini-4-carbon",
+        "gemini-4-hydrogen",
+        "claude-opus-5-5",
+        "claude-sonnet-5-5",
+        "claude-opus-4-6-thinking",
+        "claude-sonnet-4-6",
+        "gemini-3.8-flash-high",
+        "gemini-3.8-flash",
+        "gemini-3.7-flash-high",
+        "gemini-3.6-flash-high",
+        "gemini-3.1-pro-high",
+        "gemini-pro-agent",
+        "gpt-oss-120b-medium",
+    ):
+        assert retired_id not in ag_ids
+
+    app_js = (REPO_ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8")
+    for required_id in (
+        "gemini-4-neon-xhigh",
+        "gemini-4-carbon-high",
+        "gemini-4-hydrogen-xhigh",
+        "claude-opus-5-5-high",
+        "claude-sonnet-5-5-high",
         "gemini-3.8-flash-tiered",
     ):
         assert f"{{ id: '{required_id}' }}" in app_js
@@ -232,6 +268,78 @@ def test_fix_d_oauth_provider_models_and_defaults(monkeypatch):
     finally:
         with patch("app.main._persist_config_snapshot", return_value=None):
             main._replace_runtime_config(saved)
+
+
+def test_oauth_provider_models_full_js_parity_and_latest_catalog():
+    import re
+    import subprocess
+    import app.codex_adapter as codex_adapter
+    from app.compat.families import resolve_thinking
+
+    source = (REPO_ROOT / "app" / "static" / "app.js").read_text(encoding="utf-8-sig")
+    catalog_m = re.search(r"const OAUTH_PROVIDER_MODELS = (\{.*?\n\});", source, re.S)
+    thinking_m = re.search(r"function getThinkingSpec\(modelId\) \{.*?\n\}", source, re.S)
+    assert catalog_m and thinking_m
+
+    script = (
+        "const OAUTH_PROVIDER_MODELS = "
+        + catalog_m.group(1)
+        + ";\n"
+        + thinking_m.group(0)
+        + "\nconsole.log(JSON.stringify({catalog: OAUTH_PROVIDER_MODELS, "
+        + "fable52: getThinkingSpec('claude-fable-5-2'), "
+        + "haiku55: getThinkingSpec('claude-haiku-5-5'), "
+        + "gpt62sol: getThinkingSpec('gpt-6.2-sol'), "
+        + "grok47: getThinkingSpec('grok-4.7'), "
+        + "grok420nr: getThinkingSpec('grok-4.20-0309-non-reasoning')}));"
+    )
+    out = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+    js_data = json.loads(out.stdout)
+
+    # Full backend <-> frontend OAUTH_PROVIDER_MODELS parity
+    assert js_data["catalog"] == oauth.OAUTH_PROVIDER_MODELS
+
+    # Required latest Claude Code OAuth, Codex OAuth, and Grok CLI models
+    # 2026-12-23 refresh: opus-5-6/sonnet-5-6 added; fable-5-1 and
+    # haiku-4-5-20251001 retired. Codex: gpt-6.3-astra added; gpt-6/5.6/5.5 gone.
+    claude_ids = [m["id"] for m in oauth.OAUTH_PROVIDER_MODELS["claude"]]
+    for mid in ("claude-opus-5-6", "claude-sonnet-5-6", "claude-fable-5-2", "claude-opus-5-5", "claude-sonnet-5-5", "claude-haiku-5-5"):
+        assert mid in claude_ids
+    for stale in ("claude-fable-5-1", "claude-haiku-4-5-20251001"):
+        assert stale not in claude_ids
+
+    codex_ids = [m["id"] for m in oauth.OAUTH_PROVIDER_MODELS["codex"]]
+    for mid in ("gpt-6.3-astra", "gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-sol", "gpt-6.1-terra"):
+        assert mid in codex_ids
+    for stale in ("gpt-6-astra", "gpt-6-sol", "gpt-6-luna", "gpt-5.6-sol", "gpt-5.6-terra", "gpt-5.6-luna", "gpt-5.5", "gpt-5.5-image"):
+        assert stale not in codex_ids
+
+    grok_ids = [m["id"] for m in oauth.OAUTH_PROVIDER_MODELS["grok-cli"]]
+    for mid in ("grok-4.7", "grok-build", "grok-4.6", "grok-4.5", "grok-4.3", "grok-4.20", "grok-4.20-0309-non-reasoning", "grok-4.20-multi-agent", "grok-code-fast-1"):
+        assert mid in grok_ids
+
+    # UI thinking specs
+    assert js_data["fable52"]["mandatory"] is True
+    assert js_data["fable52"]["effort"] == ["low", "medium", "high", "xhigh", "max"]
+    assert js_data["haiku55"]["effort"] == ["off", "low", "medium", "high", "xhigh", "max"]
+    assert js_data["gpt62sol"]["effort"] == ["low", "medium", "high", "xhigh", "max"]
+    assert js_data["grok47"]["effort"] == ["low", "medium", "high", "xhigh"]
+    assert js_data["grok420nr"] is None
+
+    # Backend Codex adapter preserves max for GPT-6.2/6.1 models
+    for mid in ("gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra"):
+        resp_body = codex_adapter.openai_to_responses({
+            "model": mid,
+            "messages": [{"role": "user", "content": "hi"}],
+            "reasoning_effort": "max",
+        })
+        assert resp_body["reasoning"]["effort"] == "max"
+
+    # Backend Fable 5.2 resolves to adaptive-only claude-next-51
+    f52_payload, f52_prov = resolve_thinking({"model": "claude-fable-5-2", "messages": []}, "claude/claude-fable-5-2", "off")
+    assert f52_payload["thinking"] == {"type": "adaptive"}
+    assert f52_payload["output_config"] == {"effort": "high"}
+    assert f52_prov.records[0].contract_id == "claude-next-51"
 
 
 # ── Fix E: Hosts-bypassing sync client for _probe_oauth_quota ────────────────
@@ -321,7 +429,12 @@ def test_fix_f_native_headers_force_identity_encoding_and_strip_content_encoding
     assert nonstream_resp.body == b'{"candidates": []}'
 
     lifespan_src = inspect.getsource(main.lifespan)
-    assert '_boot_cfg.get("claude_code_integration", {}).get("enabled", False)' in lifespan_src
+    # Boot-config accessor was refactored from `_boot_cfg.get(...)` to the
+    # `_boot_section(...)` helper; accept either form of the enabled-gate.
+    assert (
+        '_boot_cfg.get("claude_code_integration", {}).get("enabled", False)' in lifespan_src
+        or '_boot_section("claude_code_integration").get("enabled", False)' in lifespan_src
+    )
 
 
 # ── Fix G: config.example.yaml, requirements.txt, and UTF-8 BOM cleanup ──────

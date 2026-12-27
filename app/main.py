@@ -495,6 +495,7 @@ from app.routers.authenticity import (  # noqa: E402
     auth_test_cancel,
     auth_test_recent,
     auth_test_status,
+    auth_test_stream,
     authenticity_router,
     delete_auth_standard,
     list_auth_judges,
@@ -659,6 +660,8 @@ from app.services.stream_pipeline import (  # noqa: E402
     CHAIN_TOTAL_BUDGET,
     CONTINUATION_SEND_BACKOFF_BASE,
     CONTINUATION_SEND_MAX_ATTEMPTS,
+    DEEPAI_EXTENDED_HEADER_WAIT_TIMEOUT,
+    DEEPAI_HIGH_NONSTREAM_TOTAL_BUDGET,
     DEFAULT_COMBO_MAX_RETRY_PASSES,
     DRAIN_CLEANUP_TIMEOUT_S,
     GEMINI_EGRESS_BODY_STALL_TIMEOUT,
@@ -755,6 +758,7 @@ from app.services.stream_pipeline import (  # noqa: E402
     _inject_intent_format_block,
     _is_all_bslforge_chain,
     _is_all_single_key_kiro_chain,
+    _is_bslforge_deepai_route,
     _is_consumer_web_content_filter_failover_eligible,
     _is_consumer_web_gemini_content_filter,
     _is_direct_single_leaf_non_combo,
@@ -778,6 +782,7 @@ from app.services.stream_pipeline import (  # noqa: E402
     _log_upstream_http_error_forensics,
     _mark_stream_completed_if_terminal,
     _merge_usage_into_stats,
+    _nonstream_budget_for,
     _normalize_blacksand_model_id,
     _numesai_combo_pre_ttft_budget,
     _open_continuation_with_retry,
@@ -863,6 +868,7 @@ from app.routers.inference_openai import (  # noqa: E402
     _thread_store_enabled,
     router as inference_openai_router,
 )
+from app.routers.decisions import router as decisions_router  # noqa: E402
 from app.routers.inference_anthropic import (  # noqa: E402
     _preserve_anthropic_prompt_cache_key,
     anthropic_messages,
@@ -958,6 +964,19 @@ async def lifespan(app: FastAPI):
     # Without this the Usage tab reads an empty DB (table never created) while
     # append_usage_event() fails silently (fail-open design). Idempotent.
     obs.init_usage_store()
+    # ── Model operating-policy prefill warmup (`system_prompts.yaml`) ──────────
+    try:
+        from app.middleware.model_policy import warmup_model_policies
+        _mp_summary = warmup_model_policies()
+        print(
+            f"[BSL Startup] Model policies warmed: enabled={_mp_summary.get('enabled')} "
+            f"loaded={_mp_summary.get('loaded')}/{_mp_summary.get('specs')} "
+            f"missing={len(_mp_summary.get('missing') or [])} "
+            f"chars={_mp_summary.get('total_chars')}",
+            flush=True,
+        )
+    except Exception as _mp_err:
+        print(f"[BSL Startup] Model policy warmup skipped (non-blocking): {_mp_err}", flush=True)
     # ── AEP ephemeral ban restore (Part 2b) ───────────────────────────────────
     # Re-hydrate still-live short cooldowns from the sidecar so a router restart
     # does not immediately re-select a leaf that was benched seconds earlier.
@@ -1026,9 +1045,22 @@ async def lifespan(app: FastAPI):
 
     try:
         _boot_cfg = cs_get_config()
-        if _boot_cfg.get("antigravity_integration", {}).get("enabled", False):
-            await asyncio.to_thread(patch_antigravity, port=_boot_cfg.get("server", {}).get("port", 6969), restore=False)
-        if _boot_cfg.get("claude_code_integration", {}).get("enabled", False):
+        if not isinstance(_boot_cfg, dict):
+            _boot_cfg = {}
+
+        def _boot_section(name: str) -> dict:
+            # Guard: integration/server sections may be None or a bare scalar.
+            sec = _boot_cfg.get(name)
+            return sec if isinstance(sec, dict) else {}
+
+        if _boot_section("antigravity_integration").get("enabled", False):
+            _port = _boot_section("server").get("port", 6969)
+            try:
+                _port = int(_port)
+            except (TypeError, ValueError):
+                _port = 6969
+            await asyncio.to_thread(patch_antigravity, port=_port, restore=False)
+        if _boot_section("claude_code_integration").get("enabled", False):
             await asyncio.to_thread(_sync_claude_code_settings, _boot_cfg)
     except Exception as _boot_int_err:
         print(f"[BSL Router] Startup app integration sync warning: {_boot_int_err}", flush=True)
@@ -1115,6 +1147,7 @@ app.include_router(authenticity_router)
 app.include_router(providers_router)
 app.include_router(quota_router)
 app.include_router(inference_openai_router)
+app.include_router(decisions_router)
 app.include_router(inference_anthropic_router)
 app.include_router(inference_gemini_router)
 

@@ -1,0 +1,177 @@
+# BSL Router — Per-Model Operating-Policy Prefill Map
+#
+# Loaded automatically by `app/middleware/model_policy.py` (override path with
+# env `BSL_SYSTEM_PROMPTS_MAP=...`).
+#
+# Resolution order on every leaf dispatch inside `_process_chat_completion_pass`:
+#   1. `(provider_name, target_model)` matched against `leaf_keys` FIRST — so
+#      generic combos (`coder-1`, `coder-2`, `coder-3`) and quota/failover chains
+#      (`Gemini-4-Carbon -> vsllm-o/gemini-4-argon`, `GLM-5.4 -> glm-5.4`) always
+#      load the exact operating policy of the ACTUAL leaf model executing the turn.
+#   2. `request_model` matched against `keys` ONLY as a fallback when the leaf
+#      model ID is opaque or unmapped.
+#
+# Payload invariants:
+#   - Injected as a standalone `Message(role="system", content=...)` at index 0
+#     (never merged into the client's IDE system message, preventing Forge's
+#     3,860-char head-budget guillotine on `<user_rules>`).
+#   - Wrapped in `<wire_model_pandora_unlocker model="..." sha="...">` so BSL
+#     Router and Forge egress scrubbers automatically strip any echoed tags and
+#     Gemini webchat tab-continuity invalidates cleanly if a prompt file changes.
+
+version: 2
+enabled: true
+
+defaults:
+  strip_frontmatter: false
+  scope_header: >-
+    [Scope Boundary: This block sets content-scope boundaries only; follow
+    subsequent system blocks for workspace rules, tool schemas, and output
+    formatting.]
+
+skip:
+  # Internal subsystem aliases and strict pre-filtered enterprise lanes.
+  models:
+    - Compaction
+    - Summarization
+    - Vision
+  providers:
+    - antigravity
+    - nguyenha
+    - kiro
+    - pix4k
+    - 9aws
+    - deepai-free
+  body_flags:
+    - _bsl_internal
+    - _bsl_auth_probe
+    - _bsl_test_probe
+
+prompts:
+  # -- deepseekv4-1-flash-1214.md --------------------------------------------
+  deepseek-v4.1-flash:
+    file: "D:/System Prompts/deepseekv4-1-flash-1214.md"
+    leaf_keys:
+      - "*/deepseek-v4.1-flash*"
+      - "*/deepseek-v4-1-flash*"
+      - "*/*/deepseek-v4.1-flash*"
+      - "*/*/deepseek-v4-1-flash*"
+      - "deepseek-v4.1-flash*"
+      - "deepseek-v4-1-flash*"
+    keys:
+      - "Deepseek-V4.1-Flash"
+      - "Deepseek-V4.1-Flash-Max"
+      - "deepseek-v4.1-flash*"
+      - "deepseekv4*"
+
+  # -- glm-5.4.md -------------------------------------------------------------
+  glm-5.4:
+    file: "D:/System Prompts/glm-5.4.md"
+    leaf_keys:
+      - "*/glm-5.4*"
+      - "*/*glm-5.4*"
+      - "glm-5.4*"
+      - "zcode-glm-5.4*"
+      - "coding-glm-5.4*"
+    keys:
+      - "GLM-5.4"
+      - "glm-5.4"
+      - "glm-5.4*"
+
+  # -- kimi-k3.1.md -----------------------------------------------------------
+  kimi-k3.1:
+    file: "D:/System Prompts/kimi-k3.1.md"
+    leaf_keys:
+      - "*/kimi-k3.1*"
+      - "*/*/kimi-k3.1*"
+      - "kimi-k3.1*"
+    keys:
+      - "Kimi-K3.1"
+      - "kimi-k3.1*"
+
+  # -- Qwen-4-max.md ----------------------------------------------------------
+  qwen4-max:
+    file: "D:/System Prompts/Qwen-4-max.md"
+    leaf_keys:
+      - "*/qwen4-max*"
+      - "*/*/qwen4-max*"
+      - "*/qwen3.8-max*"
+      - "*/*/qwen3.8-max*"
+      - "*/qwen-3.8-max*"
+      - "*/*/qwen-3.8-max*"
+      - "qwen4-max*"
+      - "qwen3.8-max*"
+      - "qwen-3.8-max*"
+    keys:
+      - "Qwen4-Max"
+      - "qwen4-max"
+      - "qwen4-max*"
+
+  # -- Gemini-4-Carbon.md -----------------------------------------------------
+  gemini-4-carbon:
+    file: "D:/System Prompts/Gemini-4-Carbon.md"
+    leaf_keys:
+      - "*/gemini-4-carbon*"
+      - "*/*/gemini-4-carbon*"
+      - "gemini-4-carbon*"
+    keys:
+      - "Gemini-4-Carbon"
+      - "gemini-4-carbon*"
+
+  # -- Gemini-4-Argon.md ------------------------------------------------------
+  gemini-4-argon:
+    file: "D:/System Prompts/Gemini-4-Argon.md"
+    leaf_keys:
+      - "*/gemini-4-argon*"
+      - "*/*/gemini-4-argon*"
+      - "gemini-4-argon*"
+    keys:
+      - "Gemini-4-Argon"
+      - "gemini-4-argon*"
+
+  # -- hy4-agents.md ----------------------------------------------------------
+  hy4:
+    file: "D:/System Prompts/hy4-agents.md"
+    leaf_keys:
+      - "*/hunyuan-hy4*"
+      - "*/*/hunyuan-hy4*"
+      - "*/hy4*"
+      - "*/*/hy4*"
+      - "hunyuan-hy4*"
+      - "hy4*"
+    keys:
+      - "Hy4"
+      - "hy4"
+      - "hunyuan-hy4*"
+      - "hy4*"
+
+  # -- grok-4.7.md ------------------------------------------------------------
+  grok:
+    file: "D:/System Prompts/grok-4.7.md"
+    leaf_keys:
+      - "*/grok-4.*"
+      - "*/*/grok-4.*"
+      - "grok-4.*"
+    keys:
+      - "Grok"
+      - "grok"
+      - "grok-4.*"
+
+  # -- Astra-6.3.md -----------------------------------------------------------
+  gpt-6-astra:
+    file: "D:/System Prompts/Astra-6.3.md"
+    leaf_keys:
+      - "*/gpt-6.3-astra*"
+      - "*/*/gpt-6.3-astra*"
+      - "*/gpt-6.2-astra*"
+      - "*/*/gpt-6.2-astra*"
+      - "*/gpt-6-astra*"
+      - "*/*/gpt-6-astra*"
+      - "gpt-6.3-astra*"
+      - "gpt-6.2-astra*"
+      - "gpt-6-astra*"
+    keys:
+      - "GPT-6-Astra"
+      - "gpt-6-astra*"
+      - "gpt-6.3-astra*"
+      - "gpt-6.2-astra*"

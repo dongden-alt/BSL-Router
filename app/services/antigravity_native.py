@@ -371,6 +371,43 @@ def _reproject_native_v1internal_raw_body(
         return raw_body, "", False
 
 
+def _apply_model_policy_to_native_body(raw_body: bytes, source_model: str) -> bytes:
+    """Per-model operating-policy prefill for the UNMAPPED native Google lane.
+
+    The mapped BSL lane gets its prefill inside ``_process_chat_completion_pass``
+    (``apply_model_policy``), but native ``/v1internal:generateContent``
+    passthrough forwards raw bytes and never enters that choke point. Parse the
+    Cloud Code envelope, prepend the matching ``D:\\System Prompts`` policy into
+    ``systemInstruction`` as a dedicated text part before the IDE's own
+    instructions, and re-serialize. Idempotent across FEL Pass-2 retries via the
+    envelope ``(model, sha)`` check. Fail-open: any error forwards original bytes.
+    """
+    try:
+        payload = json.loads(raw_body)
+        if not isinstance(payload, dict):
+            return raw_body
+        inner = payload.get("request")
+        target = inner if isinstance(inner, dict) and isinstance(inner.get("contents"), list) else payload
+        if not isinstance(target.get("contents"), list):
+            return raw_body
+        # Prefer the parsed top-level model; fall back to the envelope's inner
+        # model. NEVER fall back to the FEL default ("gemini-4-argon"): an
+        # unknown/absent model must forward verbatim, not receive a wrong policy.
+        effective_model = (
+            source_model
+            or str(payload.get("model") or "")
+            or (str(inner.get("model") or "") if isinstance(inner, dict) else "")
+        )
+        from app.middleware.model_policy import apply_model_policy_to_gemini_payload
+        changed, detail = apply_model_policy_to_gemini_payload(target, source_model=effective_model)
+        if not changed:
+            return raw_body
+        print(f"[MODEL-POLICY] native applied {detail}", flush=True)
+        return json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    except Exception:
+        return raw_body
+
+
 async def _forward_antigravity_native(request: Request, is_stream: bool, raw_body: bytes):
     """Pass inference requests to Google without re-entering local BSL."""
     DRAIN_CLEANUP_TIMEOUT_S = _hook("DRAIN_CLEANUP_TIMEOUT_S")
@@ -402,6 +439,10 @@ async def _forward_antigravity_native(request: Request, is_stream: bool, raw_bod
     # (tool-call responses, 'continue' prompts) hits Google's 400 rejection:
     # 'Requests ending with a model turn are not supported.'
     raw_body = _apply_last_role_guard_to_native_body(raw_body)
+    # Per-model operating-policy prefill (system_prompts.yaml → systemInstruction)
+    # for the unmapped native lane; runs AFTER FEL/last-role transforms so the
+    # policy part is the first systemInstruction text part on the final wire body.
+    raw_body = _apply_model_policy_to_native_body(raw_body, _native_model)
     try:
         async def _send_native_once(body_bytes: bytes):
             for attempt in range(3):

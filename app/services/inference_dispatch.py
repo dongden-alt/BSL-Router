@@ -49,6 +49,7 @@ from app.core.http_pool import (
     _get_ssl_disabled_client,
     _resolve_antigravity_conn_project,
 )
+from app.core.loop_watchdog import record_disconnect
 from app.middleware.agentrouter_policy import (
     _is_agentrouter_family,
     agentrouter_nfkd_transcode,
@@ -95,6 +96,7 @@ from app.middleware.glm_tools import (
     normalize_glm_tool_calls,
 )
 from app.middleware.kiro_filter_guard import apply_kiro_egress_guards
+from app.middleware.model_policy import apply_model_policy
 from app.middleware.quality import (
     StreamTruncationDetector,
     TRANSPORT_DIED_PARTIAL_FLAG,
@@ -172,6 +174,8 @@ from app.services.model_catalog import _resolve_namespaced_model
 from app.services.quota_service import _capture_rate_limit_headers
 from app.services.stream_pipeline import (
     CHAIN_TOTAL_BUDGET,
+    DEEPAI_EXTENDED_HEADER_WAIT_TIMEOUT,
+    DEEPAI_HIGH_NONSTREAM_TOTAL_BUDGET,
     DRAIN_CLEANUP_TIMEOUT_S,
     GEMINI_EGRESS_CONNECT_KEEPALIVE_INTERVAL,
     GEMINI_EGRESS_CONNECT_TIMEOUT,
@@ -182,6 +186,7 @@ from app.services.stream_pipeline import (
     NONSTREAM_TOTAL_BUDGET,
     STREAM_DEADLINE_LADDER,
     UPSTREAM_TRANSPORT_ERRORS,
+    _ClientDisconnectedDuringSend,
     _ComboFallbackNeeded,
     _ComboWrapRestart,
     _DeadlineRetryNeeded,
@@ -228,6 +233,7 @@ from app.services.stream_pipeline import (
     _has_distinct_chain_fallback,
     _header_wait_timeout_for,
     _inject_intent_format_block,
+    _is_bslforge_deepai_route,
     _is_empty_output_exempt,
     _is_fel_v7_same_model_recovery_enabled,
     _is_request_disconnected,
@@ -241,6 +247,7 @@ from app.services.stream_pipeline import (
     _log_upstream_http_error_forensics,
     _mark_stream_completed_if_terminal,
     _merge_usage_into_stats,
+    _nonstream_budget_for,
     _normalize_blacksand_model_id,
     _numesai_combo_pre_ttft_budget,
     _open_continuation_with_retry,
@@ -253,6 +260,7 @@ from app.services.stream_pipeline import (
     _response_has_model_output,
     _safe_int,
     _sanitize_openai_egress_messages,
+    _send_with_disconnect_watch,
     _should_allow_pass_wrap,
     _should_mark_client_disconnected,
     _should_serialize_kiro_single_key,
@@ -324,7 +332,19 @@ async def _process_chat_completion(body: dict, client_wants_anthropic: bool = Fa
     _combo_restart_or_give_up = _hook("_combo_restart_or_give_up")
     _sleep_or_disconnect = _hook("_sleep_or_disconnect")
     cs_get_config = _hook("cs_get_config")
+    _req_path = str(getattr(getattr(request, "url", None), "path", "") or "")
+    _req_model = str((body or {}).get("model") or "") if isinstance(body, dict) else ""
     if _retry_state is not None:
+        if await _is_request_disconnected(request):
+            print("[Combo] client disconnected before nested fallback dispatch — aborting immediately", flush=True)
+            record_disconnect(
+                "client_disconnect_nested_fallback",
+                path=_req_path,
+                model=_req_model,
+                status=499,
+                detail=f"idx={_retry_state.get('idx') if isinstance(_retry_state, dict) else ''}",
+            )
+            return Response(status_code=499)
         return await _process_chat_completion_pass(
             body, client_wants_anthropic, client_wants_gemini,
             _retry_state=_retry_state, request=request, _stream_guard=_stream_guard,
@@ -333,6 +353,12 @@ async def _process_chat_completion(body: dict, client_wants_anthropic: bool = Fa
     while True:
         if await _is_request_disconnected(request):
             print("[Combo] client disconnected before pass dispatch — aborting immediately", flush=True)
+            record_disconnect(
+                "client_disconnect_pre_pass",
+                path=_req_path,
+                model=_req_model,
+                status=499,
+            )
             return Response(status_code=499)
         try:
             return await _process_chat_completion_pass(
@@ -347,11 +373,23 @@ async def _process_chat_completion(body: dict, client_wants_anthropic: bool = Fa
                 if request is not None and hasattr(request, "is_disconnected"):
                     if await _sleep_or_disconnect(_wrap_signal.backoff, request):
                         print("[Combo] client disconnected during never-stop backoff — aborting immediately", flush=True)
+                        record_disconnect(
+                            "client_disconnect_wrap_backoff",
+                            path=_req_path,
+                            model=_req_model,
+                            status=499,
+                        )
                         return Response(status_code=499)
                 else:
                     await asyncio.sleep(_wrap_signal.backoff)
             if await _is_request_disconnected(request):
                 print("[Combo] client disconnected after never-stop backoff — aborting immediately", flush=True)
+                record_disconnect(
+                    "client_disconnect_post_backoff",
+                    path=_req_path,
+                    model=_req_model,
+                    status=499,
+                )
                 return Response(status_code=499)
             _wrap_state = _wrap_signal.retry_state
 
@@ -382,6 +420,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
     _bsl_agentic_max_dispatch = _hook("_bsl_agentic_max_dispatch")
     CHAIN_TOTAL_BUDGET = _hook("CHAIN_TOTAL_BUDGET")
     NONSTREAM_TOTAL_BUDGET = _hook("NONSTREAM_TOTAL_BUDGET")
+    _nonstream_budget_for = _hook("_nonstream_budget_for")
+    _is_bslforge_deepai_route = _hook("_is_bslforge_deepai_route")
     STREAM_DEADLINE_LADDER = _hook("STREAM_DEADLINE_LADDER")
     DRAIN_CLEANUP_TIMEOUT_S = _hook("DRAIN_CLEANUP_TIMEOUT_S")
     GEMINI_EGRESS_KEEPALIVE_INTERVAL = _hook("GEMINI_EGRESS_KEEPALIVE_INTERVAL")
@@ -909,6 +949,19 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
     # Overwrite model name for the upstream request
     internal_request.model = target_model
 
+    # Middleware.model_policy — per-leaf operating-policy prefill (`D:\System Prompts`).
+    # Runs fresh after `normalize_to_openai(body)` on every retry/failover leaf attempt,
+    # and BEFORE token-ceiling pre-skip, compaction, and static-first KV-cache sorting.
+    if not _is_auth_probe_req:
+        internal_request = apply_model_policy(
+            internal_request,
+            request_model=original_model or model,
+            provider_name=provider_name or "",
+            target_model=target_model or "",
+            body=body if isinstance(body, dict) else None,
+            config=config,
+        )
+
     # Context-window pre-skip: avoid burning deterministic HTTP 400 `context_length_exceeded`
     # round-trips on leaves with known input ceilings (e.g. 100millionseek/deepseek-v4.1-flash-free
     # caps at 198k) whenever the active combo chain has a distinct untried fallback.
@@ -1398,6 +1451,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
         if _is_auth_probe:
             if _auth_thinking_off:
                 thinking_setting = "off"
+            elif _auth_thinking_hdr in ("minimal", "low", "medium", "high", "xhigh", "max"):
+                thinking_setting = _auth_thinking_hdr
             elif str(thinking_setting).lower() in ("max", "xhigh", "high", "auto"):
                 thinking_setting = "low"
         upstream_payload = apply_thinking_to_anthropic_payload(
@@ -1521,6 +1576,77 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
     # advisory reasoning_effort from Gemini's thinkingBudget, while BSL's model
     # config below injects the authoritative family-specific control. Clear all
     # inherited thinking variants first so providers receive exactly one form.
+    # Preserve inbound client reasoning effort strictly for `bslforge/deepai-*`
+    # BEFORE `strip_thinking` clears inherited Gemini/OpenAI/Anthropic thinking
+    # fields, so explicit client `max`/`xhigh`/`high` reaches BSL Forge even when
+    # the DeepAI model row uses `thinking: auto` or a `deepai-theos/*` alias.
+    _is_bslforge_deepai = _is_bslforge_deepai_route(provider_name, target_model)
+    _deepai_inbound_effort = ""
+    if _is_bslforge_deepai and isinstance(upstream_payload, dict):
+        _da_cand = upstream_payload.get("reasoning_effort")
+        if not _da_cand and isinstance(upstream_payload.get("reasoning"), dict):
+            _da_cand = upstream_payload["reasoning"].get("effort")
+        if not _da_cand and isinstance(upstream_payload.get("output_config"), dict):
+            _da_cand = upstream_payload["output_config"].get("effort")
+        if not _da_cand and isinstance(upstream_payload.get("thinking"), dict):
+            _da_th = upstream_payload["thinking"]
+            _da_th_type = str(_da_th.get("type") or "").strip().lower()
+            if _da_th_type in ("disabled", "off", "none", "false"):
+                _da_cand = "off"
+            else:
+                _da_cand = _da_th.get("effort")
+                if not _da_cand and (
+                    _da_th_type in ("enabled", "adaptive")
+                    or ("budget_tokens" in _da_th and _da_th.get("budget_tokens") is not None)
+                ):
+                    if "budget_tokens" in _da_th and _da_th.get("budget_tokens") is not None:
+                        try:
+                            _da_bt = int(_da_th.get("budget_tokens") or 0)
+                            if _da_bt <= 0:
+                                _da_cand = "off"
+                            elif _da_bt <= 2048:
+                                _da_cand = "low"
+                            elif _da_bt <= 8192:
+                                _da_cand = "medium"
+                            elif _da_bt <= 16384:
+                                _da_cand = "high"
+                            elif _da_bt >= 32768:
+                                _da_cand = "max"
+                            else:
+                                _da_cand = "xhigh"
+                        except (TypeError, ValueError):
+                            _da_cand = "high"
+                    else:
+                        _da_cand = "high"
+        if isinstance(_da_cand, str):
+            _da_norm = _da_cand.strip().lower()
+            if _da_norm in (
+                "none",
+                "off",
+                "no_think",
+                "disabled",
+                "minimal",
+                "minimum",
+                "min",
+                "light",
+                "low",
+                "med",
+                "mid",
+                "medium",
+                "high",
+                "thinking",
+                "enabled",
+                "adaptive",
+                "xhigh",
+                "extra-high",
+                "extra_high",
+                "extra high",
+                "max",
+                "maximum",
+                "ultra",
+            ):
+                _deepai_inbound_effort = _da_norm
+
     if client_wants_gemini:
         upstream_payload = strip_thinking(upstream_payload)
 
@@ -1534,8 +1660,10 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
     _model_max_output_tokens = 0
     reasoning_mode = None       # GPT-5.6 (standard/pro) or Fable/Mythos (adaptive/enabled)
     reasoning_context = None    # GPT-5.6 reasoning.context (auto/current_turn/all_turns)
+    _matched_model_cfg = False
     for m in provider_config.get("models", []):
         if m.get("id") == target_model:
+            _matched_model_cfg = True
             thinking_suffix = str(m.get("thinking", "auto")).lower()
             reasoning_mode = m.get("reasoning_mode")
             reasoning_context = m.get("reasoning_context")
@@ -1543,10 +1671,80 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
             if isinstance(_mmo, (int, float)) and _mmo > 0:
                 _model_max_output_tokens = int(_mmo)
             break
+    if _is_bslforge_deepai and not _matched_model_cfg and "/" in str(target_model or ""):
+        _da_sub = str(target_model).strip()
+        for _fp in ("bslforge/", "bsl-forge/", "chat2api/"):
+            if _da_sub.lower().startswith(_fp):
+                _da_sub = _da_sub[len(_fp) :].strip()
+                break
+        if "/" in _da_sub:
+            _da_pfx, _da_slug = _da_sub.split("/", 1)
+            if _da_pfx.strip().lower() in ("deepai-theos", "deepai-web", "deepai-paid", "deepai"):
+                _da_sibling_id = f"deepai-free/{_da_slug}"
+                for m in provider_config.get("models", []):
+                    if m.get("id") == _da_sibling_id:
+                        thinking_suffix = str(m.get("thinking", "auto")).lower()
+                        reasoning_mode = m.get("reasoning_mode")
+                        reasoning_context = m.get("reasoning_context")
+                        _mmo = m.get("max_output_tokens", 0)
+                        if isinstance(_mmo, (int, float)) and _mmo > 0:
+                            _model_max_output_tokens = int(_mmo)
+                        break
 
     # Combo-level per-entry thinking override takes precedence over provider default.
     if combo_thinking_override:
         thinking_suffix = str(combo_thinking_override).lower()
+    elif (
+        _is_bslforge_deepai
+        and _deepai_inbound_effort
+        and thinking_suffix not in ("off", "none", "false", "disable", "disabled")
+    ):
+        _da_is_disable = _deepai_inbound_effort in ("none", "off", "no_think", "disabled")
+        _da_is_ceil_upgrade = _deepai_inbound_effort in (
+            "xhigh",
+            "extra-high",
+            "extra_high",
+            "extra high",
+            "max",
+            "maximum",
+            "ultra",
+        ) and thinking_suffix in ("low", "medium", "high")
+        if (
+            not client_wants_gemini
+            or thinking_suffix in ("auto", "")
+            or _da_is_disable
+            or _da_is_ceil_upgrade
+        ):
+            thinking_suffix = "off" if _da_is_disable else _deepai_inbound_effort
+    elif not client_wants_gemini and isinstance(body, dict):
+        # Honor explicit client opt-out / low-effort cap on direct (non-combo) OpenAI/Anthropic
+        # calls so model-level `thinking: max` / `enable` never forces slow extended reasoning
+        # onto fast JSON/vision callers that explicitly requested `none`/`off`/`minimal`/`low`.
+        _raw_cli_re = body.get("reasoning_effort")
+        if not _raw_cli_re and isinstance(body.get("reasoning"), dict):
+            _raw_cli_re = body["reasoning"].get("effort")
+        _cli_re_norm = str(_raw_cli_re).strip().lower() if isinstance(_raw_cli_re, str) else ""
+        _raw_cli_th = body.get("thinking")
+        _cli_th_disabled = (
+            isinstance(_raw_cli_th, dict)
+            and str(_raw_cli_th.get("type") or "").strip().lower() in ("disabled", "off", "none", "false")
+        )
+        if _cli_th_disabled or _cli_re_norm in ("off", "none", "false", "disable", "disabled", "no_think"):
+            thinking_suffix = "off"
+            reasoning_mode = None
+            reasoning_context = None
+        elif _cli_re_norm in ("minimal", "low") and thinking_suffix in (
+            "max",
+            "xhigh",
+            "high",
+            "medium",
+            "enable",
+            "enabled",
+            "adaptive",
+            "auto",
+            "",
+        ):
+            thinking_suffix = _cli_re_norm
     if _is_test_probe and provider_name == "codex":
         thinking_suffix = "low"
     if _is_auth_probe:
@@ -1554,34 +1752,13 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
             thinking_suffix = "off"
             reasoning_mode = None
             reasoning_context = None
+        elif _auth_thinking_hdr in ("minimal", "low", "medium", "high", "xhigh", "max"):
+            thinking_suffix = _auth_thinking_hdr
         elif thinking_suffix in ("max", "xhigh", "high", "medium", "auto"):
             thinking_suffix = "low"
-    elif _is_32k_uncensored_lane:
-        try:
-            from app.middleware.compaction import (
-                UNCENSORED_32K_THINKING_OFF_TOKENS,
-                _calibrated_count_tokens as _c32_count,
-            )
-            if _uncensored_32k_est_prompt_tokens <= 0:
-                _uncensored_32k_est_prompt_tokens = _c32_count(
-                    internal_request.messages, target_model or ""
-                )
-            if (
-                _uncensored_32k_est_prompt_tokens > UNCENSORED_32K_THINKING_OFF_TOKENS
-                and thinking_suffix not in ("off", "none", "false", "disable", "disabled")
-            ):
-                _prev_32k_ts = thinking_suffix
-                thinking_suffix = "off"
-                reasoning_mode = None
-                reasoning_context = None
-                print(
-                    f"[ContextGuard:32k] {f_val} input ~{_uncensored_32k_est_prompt_tokens:,} tokens "
-                    f"(>{UNCENSORED_32K_THINKING_OFF_TOKENS:,}): forcing thinking {_prev_32k_ts} -> off "
-                    f"to preserve 32K output window",
-                    flush=True,
-                )
-        except Exception as _c32_err:
-            print(f"[ContextGuard:32k] thinking clamp fail-open: {_c32_err}", flush=True)
+    # Never force thinking_suffix -> "off" on uncensored / 32K lanes: lines 1792-1809
+    # already clamp max_tokens to fit `30720 - prompt_tokens`, preserving the user's
+    # configured reasoning effort (`max`/`xhigh`/`high`) on complex multi-step tasks.
 
     # Thinking config actually applied — recorded on every request log entry so
     # the console shows which reasoning knobs a call ran with. For gpt-5.6-sol
@@ -1731,6 +1908,10 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
         reasoning_context=reasoning_context,
         wire_format=provider_config.get("format", "openai"),
     )
+    if _is_bslforge_deepai and thinking_suffix in ("off", "none", "false", "disable", "disabled"):
+        # BSL Forge `deepai.py` defaults omitted effort on Opus/Sonnet/GLM to `"low"`;
+        # stamp explicit `"none"` strictly on `bslforge/deepai-*` so explicit `off` is honored.
+        upstream_payload["reasoning_effort"] = "none"
     if provider_name == "kiro":
         # CodeWhisperer /generateAssistantResponse rejects root-level thinking/reasoning_effort
         upstream_payload.pop("thinking", None)
@@ -2278,7 +2459,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
     _thinking_retry_armed = payload_has_thinking(upstream_payload)
     _oauth_401_retried = False
 
-    async def _send_stream_with_thinking_fallback(stream_req=None, stream_payload=None):
+    async def _send_stream_with_thinking_fallback(
+        stream_req=None,
+        stream_payload=None,
+        *,
+        watch_disconnect: bool = False,
+    ):
         """Open a streaming upstream response, degrading thinking params on 400.
 
         Sends the primary request (or stream_req if provided for the buffer
@@ -2314,11 +2500,18 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
             prompt_tokens=_numesai_est_prompt_tokens,
         )
         _hw_timeout = max(1.0, min(_hw_base, _chain_budget_remaining()))
-        try:
-            _resp = await asyncio.wait_for(
-                client.send(_active_req, stream=True),
-                timeout=_hw_timeout,
+        async def _do_stream_send(_sreq, _sto):
+            if watch_disconnect:
+                return await _send_with_disconnect_watch(
+                    client, _sreq, stream=True, timeout_s=_sto, request=request,
+                )
+            return await asyncio.wait_for(
+                client.send(_sreq, stream=True),
+                timeout=_sto,
             )
+
+        try:
+            _resp = await _do_stream_send(_active_req, _hw_timeout)
         except asyncio.TimeoutError:
             # LABEL FIX (2026-08-11): str(asyncio.TimeoutError()) is EMPTY, so
             # the bare exception surfaced in the Gemini terminal frame as the
@@ -2356,9 +2549,9 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     )
                     # Open replacement BEFORE closing original so a raise
                     # leaves the caller with a valid (open) response.
-                    _resp = await asyncio.wait_for(
-                        client.send(_active_req, stream=True),
-                        timeout=max(
+                    _resp = await _do_stream_send(
+                        _active_req,
+                        max(
                             1.0,
                             min(
                                 _header_wait_timeout_for(
@@ -2372,7 +2565,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         ),
                     )
                     await _old_resp.aclose()
-                except asyncio.CancelledError:
+                except (asyncio.CancelledError, _ClientDisconnectedDuringSend):
                     await _close_agen_shielded(_old_resp, timeout=DRAIN_CLEANUP_TIMEOUT_S)
                     raise
                 except Exception as _oauth_retry_err:
@@ -2395,10 +2588,19 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         )
                         # Open replacement BEFORE closing original so a raise leaves
                         # the caller with a valid (open) response for error handling.
-                        _new = await client.send(_build_req(strip_thinking(_active_payload)), stream=True)
+                        _strip_req = _build_req(strip_thinking(_active_payload))
+                        if watch_disconnect:
+                            _new = await _send_with_disconnect_watch(
+                                client, _strip_req, stream=True, timeout_s=_hw_timeout, request=request,
+                            )
+                        else:
+                            _new = await client.send(_strip_req, stream=True)
                         await _resp.aclose()
                         _resp = _new
                         _thinking_retry_armed = False
+                except _ClientDisconnectedDuringSend:
+                    await _close_agen_shielded(_resp, timeout=DRAIN_CLEANUP_TIMEOUT_S)
+                    raise
                 except Exception as _tf_err:
                     print(f"[ThinkingFallback] stream degrade-retry failed (non-blocking): {_tf_err}", flush=True)
             if (
@@ -2427,10 +2629,19 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             model=target_model,
                             provider=provider_name,
                         ):
-                            _new = await client.send(_build_req(_reframed_payload), stream=True)
+                            _refr_req = _build_req(_reframed_payload)
+                            if watch_disconnect:
+                                _new = await _send_with_disconnect_watch(
+                                    client, _refr_req, stream=True, timeout_s=_hw_timeout, request=request,
+                                )
+                            else:
+                                _new = await client.send(_refr_req, stream=True)
                             await _resp.aclose()
                             _resp = _new
                             _active_payload = _reframed_payload
+                except _ClientDisconnectedDuringSend:
+                    await _close_agen_shielded(_resp, timeout=DRAIN_CLEANUP_TIMEOUT_S)
+                    raise
                 except Exception as _fel_st_err:
                     print(f"[FEL] stream context-escalation failed (fail-open): {_fel_st_err}", flush=True)
             try:
@@ -2462,6 +2673,24 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                 )
             except Exception:
                 pass
+            if getattr(_resp, "status_code", 0) == 499 and not await _is_request_disconnected(request):
+                print(
+                    f"[Upstream499Remap] '{target_model}/{provider_name}' stream returned upstream HTTP 499 "
+                    f"while downstream client is still connected — remapping to 502 for combo/matrix failover",
+                    flush=True,
+                )
+                record_disconnect(
+                    "upstream_499_remapped",
+                    path=str(getattr(getattr(request, "url", None), "path", "") or ""),
+                    provider=provider_name,
+                    model=target_model,
+                    status=502,
+                    detail="stream_upstream_499",
+                )
+                try:
+                    _resp.status_code = 502
+                except Exception:
+                    pass
             return _resp
         except BaseException:
             if _resp is not None and hasattr(_resp, "aclose"):
@@ -2845,16 +3074,18 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
         return _st
 
     _probe_resp = None
-    _is_single_bslforge_gemini_lane = (
-        str(provider_name or "").strip().lower() in ("bslforge", "bsl-forge", "chat2api")
-        and ("gemini-paid" in str(target_model or "").lower() or "gemini-web" in str(target_model or "").lower())
-        and isinstance(active_chain, list)
-        and len(active_chain) >= 1
-        and not _has_distinct_chain_fallback(active_chain, 0, provider_name, target_model)
+    # BSL Forge (:6970) streaming lanes hold HTTP 200 headers during pre-commit
+    # priming / FIFO queuing / extended silent thinking (up to 465s on deepai-theos
+    # and 90-240s on gemini-paid / qwen / qoder). Bypassing the blocking pre-response
+    # probe returns StreamingResponse immediately so _sse_keepalive_pre_first_chunk
+    # emits 10s `: keepalive` / `event: ping` heartbeats while _send_stream_with_thinking_fallback
+    # awaits Forge headers and still preserves full pre-emission _ComboFallbackNeeded failover.
+    _is_bslforge_deferred_header_lane = (
+        str(provider_name or "").strip().lower() in ("bslforge", "bsl-forge", "chat2api", "vsllm-o", "vsllm")
     )
     if _should_probe_stream_status(
         is_stream, active_chain, client_wants_gemini
-    ) and not _should_serialize_kiro_single_key(config, provider_name, target_model) and not _is_single_bslforge_gemini_lane:
+    ) and not _should_serialize_kiro_single_key(config, provider_name, target_model) and not _is_bslforge_deferred_header_lane:
         try:
             # RC6: bound the pre-header wait for OpenAI/Anthropic combo streams.
             # On timeout, re-raise as a transport error so the existing
@@ -2876,9 +3107,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
             )
             _eff_probe_hw_timeout = max(1.0, min(_probe_hw_timeout, _chain_budget_remaining()))
             try:
-                _probe_resp = await asyncio.wait_for(
-                    client.send(req, stream=True),
-                    timeout=_eff_probe_hw_timeout,
+                _probe_resp = await _send_with_disconnect_watch(
+                    client,
+                    req,
+                    stream=True,
+                    timeout_s=_eff_probe_hw_timeout,
+                    request=request,
                 )
             except asyncio.TimeoutError as _hdr_to:
                 raise httpx.ReadTimeout(
@@ -2890,9 +3124,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                 headers["Authorization"] = f"Bearer {_forced_token}"
                 _inject_provider_headers(headers, provider_name, active_conn, provider_config)
                 req = _build_req(upstream_payload)
-                _probe_resp = await asyncio.wait_for(
-                    client.send(req, stream=True),
-                    timeout=max(1.0, min(_probe_hw_timeout, _chain_budget_remaining())),
+                _probe_resp = await _send_with_disconnect_watch(
+                    client,
+                    req,
+                    stream=True,
+                    timeout_s=max(1.0, min(_probe_hw_timeout, _chain_budget_remaining())),
+                    request=request,
                 )
             _capture_rate_limit_headers(provider_name, _active_conn_index, _probe_resp.headers)
             if _probe_resp.status_code == 200:
@@ -2937,9 +3174,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     
                     try:
                         _eff_strip_hw = max(1.0, min(_probe_hw_timeout, _chain_budget_remaining()))
-                        _probe_resp = await asyncio.wait_for(
-                            client.send(_new_req, stream=True),
-                            timeout=_eff_strip_hw,
+                        _probe_resp = await _send_with_disconnect_watch(
+                            client,
+                            _new_req,
+                            stream=True,
+                            timeout_s=_eff_strip_hw,
+                            request=request,
                         )
                     except asyncio.TimeoutError as _hdr_to:
                         raise httpx.ReadTimeout(
@@ -2979,9 +3219,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             provider=provider_name,
                         ):
                             _new_req = _build_req(_reframed_payload)
-                            _new_probe = await asyncio.wait_for(
-                                client.send(_new_req, stream=True),
-                                timeout=max(1.0, min(_probe_hw_timeout, _chain_budget_remaining())),
+                            _new_probe = await _send_with_disconnect_watch(
+                                client,
+                                _new_req,
+                                stream=True,
+                                timeout_s=max(1.0, min(_probe_hw_timeout, _chain_budget_remaining())),
+                                request=request,
                             )
                             await _probe_resp.aclose()
                             _probe_resp = _new_probe
@@ -2990,6 +3233,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             if _probe_resp.status_code != 200:
                                 _err_body = await _probe_resp.aread()
                                 _err_text = _err_body.decode("utf-8", errors="replace")
+                    except _ClientDisconnectedDuringSend:
+                        raise
                     except Exception as _fel_pr_err:
                         print(f"[FEL] probe context-escalation failed (fail-open): {_fel_pr_err}", flush=True)
                 
@@ -3003,15 +3248,31 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
             # codex leaf fail even though the Responses egress itself was correct.
             if _probe_resp.status_code != 200:
                 await _probe_resp.aclose()
+                _probe_sc = _probe_resp.status_code
+                if _probe_sc == 499 and not await _is_request_disconnected(request):
+                    print(
+                        f"[Upstream499Remap] '{target_model}/{provider_name}' returned upstream HTTP 499 "
+                        f"while downstream client is still connected — remapping to 502 for combo/matrix failover",
+                        flush=True,
+                    )
+                    record_disconnect(
+                        "upstream_499_remapped",
+                        path=str(getattr(getattr(request, "url", None), "path", "") or ""),
+                        provider=provider_name,
+                        model=target_model,
+                        status=502,
+                        detail=f"probe:{(_err_text or '')[:160]}",
+                    )
+                    _probe_sc = 502
                 _err_text_short = _err_text[:500]
                 _log_upstream_http_error_forensics(
-                    _probe_resp.status_code, provider_name, target_model,
+                    _probe_sc, provider_name, target_model,
                     active_conn, _active_conn_index, _err_text_short,
                 )
-                if is_http_or_sse_classifier_refusal(_probe_resp.status_code, _err_text):
+                if is_http_or_sse_classifier_refusal(_probe_sc, _err_text):
                     if _chain_budget_remaining() > 0:
                         _cf_pr_state = _build_consumer_web_content_filter_failover_state(
-                            _probe_resp.status_code,
+                            _probe_sc,
                             _err_text,
                             body=body,
                             retry_state=_retry_state,
@@ -3047,6 +3308,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     )
                     if _ok_pr and _clean_pr is not None:
                         if await _is_request_disconnected(request):
+                            record_disconnect(
+                                "client_disconnect_probe_fel_retry",
+                                provider=provider_name,
+                                model=target_model,
+                                status=499,
+                            )
                             return Response(status_code=499)
                         if request is not None and getattr(request, "state", None) is not None:
                             request.state.bsl_fel_v7_retried = True
@@ -3057,7 +3324,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             details={
                                 "stream": True,
                                 "stage": "probe_status_peek",
-                                "status": _probe_resp.status_code,
+                                "status": _probe_sc,
                                 "constellation": _const_pr,
                             },
                         )
@@ -3081,11 +3348,11 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         )
                     # Pass-2 already attempted on cyber-policy 400/403: do NOT downgrade
                     # to a substitute model and do NOT enter never-stop wrap loop!
-                    _exhausted_msg = _err_text_short or f"upstream_{_probe_resp.status_code}"
+                    _exhausted_msg = _err_text_short or f"upstream_{_probe_sc}"
                     if client_wants_gemini:
                         async def _gemini_cyber_err():
                             from app.compat.adapters.gemini import terminal_error_frame as _g_term
-                            yield gemini_sse_data(_g_term(_probe_resp.status_code, _exhausted_msg, target_model))
+                            yield gemini_sse_data(_g_term(_probe_sc, _exhausted_msg, target_model))
                             yield GEMINI_SSE_DONE
                         return StreamingResponse(
                             _wrap_client_stream(_gemini_cyber_err(), next_stream_id(), protocol="gemini"),
@@ -3095,7 +3362,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     if is_stream:
                         async def _sse_cyber_err():
                             for _tf in _emit_terminal_classifier_refusal_sse(
-                                _TerminalClassifierRefusalSSE(_probe_resp.status_code, _exhausted_msg),
+                                _TerminalClassifierRefusalSSE(_probe_sc, _exhausted_msg),
                                 client_wants_anthropic=client_wants_anthropic,
                                 client_wants_gemini=False,
                                 target_model=target_model,
@@ -3110,14 +3377,14 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             media_type="text/event-stream",
                             headers={"Cache-Control": "no-cache", "Connection": "keep-alive"},
                         )
-                    return JSONResponse({"error": _exhausted_msg}, status_code=_probe_resp.status_code)
+                    return JSONResponse({"error": _exhausted_msg}, status_code=_probe_sc)
                 _dump_upstream_failure(
                     provider_name, target_model, _upstream_url, headers,
-                    upstream_payload, _probe_resp.status_code, _err_text_short,
+                    upstream_payload, _probe_sc, _err_text_short,
                 )
                 obs.log_request(
                     provider=provider_name, model=target_model,
-                    status=_probe_resp.status_code, ttft=0,
+                    status=_probe_sc, ttft=0,
                     in_tokens=0, out_tokens=0, cached_tokens=0,
                     config=config, error_msg=_err_text_short,
                     total_time=time.time() - start_time,
@@ -3127,7 +3394,21 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     thinking=thinking_info,
                     combo=_combo_label,
                 )
-                print(f"[Combo Fallback] '{model}' upstream {_probe_resp.status_code} for {target_model}/{provider_name} — advancing")
+                if await _is_request_disconnected(request):
+                    if _probe_resp is not None:
+                        try:
+                            await _probe_resp.aclose()
+                        except Exception:
+                            pass
+                        _probe_resp = None
+                    record_disconnect(
+                        "client_disconnect_probe_non200",
+                        provider=provider_name,
+                        model=target_model,
+                        status=499,
+                    )
+                    return Response(status_code=499)
+                print(f"[Combo Fallback] '{model}' upstream {_probe_sc} for {target_model}/{provider_name} — advancing")
                 # ALL non-200 triggers fallback (per user directive). Even 400/422
                 # payload errors advance — a different provider may accept the same
                 # payload (different validation rules, different model capabilities).
@@ -3137,7 +3418,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     # the recursive frame doesn't re-dial the same drained key.
                     _next_retry_state = _mark_conn_failed_for_retry(
                         {'chain': active_chain, 'idx': _next_idx, 'cache_bp': _cache_breakpoints, 'original_model': original_model, 'deadline': _chain_deadline},
-                        _probe_resp.status_code, _err_text_short,
+                        _probe_sc, _err_text_short,
                     )
                     _recursed = await _hook("_process_chat_completion", _process_chat_completion)(
                         body, client_wants_anthropic, client_wants_gemini,
@@ -3155,7 +3436,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                 # No more entries (or payload error) — build error response in the appropriate format
                 print(
                     f"[AFZ-TRACE] CHAIN EXHAUSTED idx={_next_idx} len={len(active_chain) if active_chain else 0} "
-                    f"client={client_label} stream={is_stream} status={_probe_resp.status_code} rid={request_id}",
+                    f"client={client_label} stream={is_stream} status={_probe_sc} rid={request_id}",
                     flush=True,
                 )
                 # NEVER-STOP RETRY (2026-08-31): probe-stage exhaustion (the
@@ -3175,8 +3456,13 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         except Exception:
                             pass
                         _probe_resp = None
+                    record_disconnect(
+                        "client_disconnect_probe_exhausted",
+                        provider=provider_name,
+                        model=target_model,
+                        status=499,
+                    )
                     return Response(status_code=499)
-                _probe_sc = _probe_resp.status_code
                 if _should_allow_pass_wrap(
                     model, config, _retry_state, active_chain, _probe_sc, _err_text, "probe_exhausted",
                     request=request,
@@ -3207,7 +3493,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         # Gemini parser (it stops consuming the later
                         # finishReason candidate), reproducing the IDE freeze.
                         from app.compat.adapters.gemini import terminal_error_frame as _g_term
-                        yield gemini_sse_data(_g_term(_probe_resp.status_code, _err_text, target_model))
+                        yield gemini_sse_data(_g_term(_probe_sc, _err_text, target_model))
                         yield GEMINI_SSE_DONE
                         print(f"[AFZ-TRACE] gemini exhaustion frame: FLUSHED rid={request_id}", flush=True)
 
@@ -3231,7 +3517,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                 _err_tail = " ".join(str(_err_text_short or "").split())[:160]
                 _exhausted_msg = (
                     f"All combo chain entries failed for '{model}'. "
-                    f"Last: upstream {_probe_resp.status_code}"
+                    f"Last: upstream {_probe_sc}"
                     + (f" ({_err_tail})" if _err_tail else "")
                 )
                 if is_stream:
@@ -3268,7 +3554,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             ).encode("utf-8")
                         else:
                             # OpenAI shape: a chunk with finish_reason then [DONE].
-                            yield f"data: {json.dumps({'error': {'message': _exhausted_msg, 'type': 'proxy_error', 'code': _probe_resp.status_code}})}\n\n".encode("utf-8")
+                            yield f"data: {json.dumps({'error': {'message': _exhausted_msg, 'type': 'proxy_error', 'code': _probe_sc}})}\n\n".encode("utf-8")
                             yield f"data: {json.dumps({'id': f'chatcmpl_bslerr_{int(time.time() * 1000)}', 'object': 'chat.completion.chunk', 'created': int(time.time()), 'model': target_model, 'choices': [{'index': 0, 'delta': {'content': f'[BSL Router] {_exhausted_msg}'}, 'finish_reason': 'stop'}]})}\n\n".encode("utf-8")
                             yield b"data: [DONE]\n\n"
 
@@ -3301,7 +3587,29 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                 _probe_base_err, (_ComboWrapRestart, _ComboFallbackNeeded, _RefusalSameModelRetryNeeded)
             ):
                 raise
-            if await _is_request_disconnected(request):
+            if isinstance(_probe_base_err, _ClientDisconnectedDuringSend) or await _is_request_disconnected(request):
+                record_disconnect(
+                    "client_disconnect_probe_send",
+                    path=str(getattr(getattr(request, "url", None), "path", "") or ""),
+                    provider=provider_name,
+                    model=target_model,
+                    status=499,
+                )
+                try:
+                    obs.log_request(
+                        provider=provider_name, model=target_model,
+                        status=499, ttft=0,
+                        in_tokens=0, out_tokens=0, cached_tokens=0,
+                        config=config, error_msg="client_disconnected",
+                        total_time=time.time() - start_time,
+                        request_id=request_id, client=client_label,
+                        stream=True, upstream_url=_upstream_url,
+                        conn_index=_active_conn_index,
+                        thinking=thinking_info,
+                        combo=_combo_label,
+                    )
+                except Exception:
+                    pass
                 return Response(status_code=499)
             _probe_err = _probe_base_err
             obs.log_request(
@@ -3919,8 +4227,30 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     )
 
                     _held_raw_done: list[bytes] = []
+                    _held_raw_empty_finish: list[bytes] = []
                     _deferred_thought_eof: list[bytes] = []
                     _hold_openai_done = (not client_wants_anthropic) and (not _is_responses_provider(provider_name, provider_config))
+
+                    def _is_empty_openai_finish_sse_line(_ln_b: bytes) -> bool:
+                        _s = _ln_b.strip()
+                        if not _s.startswith(b"data:") or _s == b"data: [DONE]":
+                            return False
+                        try:
+                            _obj = json.loads(_s[5:].strip())
+                            if not isinstance(_obj, dict) or _obj.get("error"):
+                                return False
+                            _chs = _obj.get("choices")
+                            if not isinstance(_chs, list) or not _chs:
+                                return False
+                            _c0 = _chs[0] if isinstance(_chs[0], dict) else {}
+                            if not _c0.get("finish_reason"):
+                                return False
+                            _d0 = _c0.get("delta") if isinstance(_c0.get("delta"), dict) else {}
+                            if _d0.get("content") or _d0.get("tool_calls") or _d0.get("reasoning_content") or _d0.get("reasoning"):
+                                return False
+                            return True
+                        except Exception:
+                            return False
 
                     def _filter_done_frames(_items: list) -> list:
                         if not _hold_openai_done:
@@ -3929,24 +4259,28 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         for _it in _items:
                             if (
                                 isinstance(_it, (bytes, bytearray))
-                                and b"data: [DONE]" in _it
                                 and not _detector_has_visible_body(_detector)
                                 and getattr(_detector, "tool_call_chars", 0) == 0
+                                and (b"data: [DONE]" in _it or b'"finish_reason"' in _it)
                             ):
                                 _raw_b = bytes(_it)
                                 if _raw_b.strip() == b"data: [DONE]":
                                     _held_raw_done.append(_raw_b)
                                 else:
-                                    # TCP may coalesce the final finish chunk and `data: [DONE]` into one read;
-                                    # split out `data: [DONE]` so `_held_raw_done` still gates notice emission.
-                                    _non_done_lines = [
-                                        _ln for _ln in _raw_b.splitlines(keepends=True)
-                                        if _ln.strip() != b"data: [DONE]"
-                                    ]
-                                    _prefix_b = b"".join(_non_done_lines)
+                                    _pass_lines: list[bytes] = []
+                                    _saw_done_ln = False
+                                    for _ln in _raw_b.splitlines(keepends=True):
+                                        if _ln.strip() == b"data: [DONE]":
+                                            _saw_done_ln = True
+                                        elif _is_empty_openai_finish_sse_line(_ln):
+                                            _held_raw_empty_finish.append(_ln if _ln.endswith(b"\n\n") else (_ln.rstrip(b"\r\n") + b"\n\n"))
+                                        else:
+                                            _pass_lines.append(_ln)
+                                    _prefix_b = b"".join(_pass_lines)
                                     if _prefix_b.strip():
-                                        _kept.append(_prefix_b)
-                                    _held_raw_done.append(b"data: [DONE]\n\n")
+                                        _kept.append(_prefix_b if _prefix_b.endswith(b"\n\n") else (_prefix_b.rstrip(b"\r\n") + b"\n\n"))
+                                    if _saw_done_ln:
+                                        _held_raw_done.append(b"data: [DONE]\n\n")
                             else:
                                 _kept.append(_it)
                         return _kept
@@ -4693,7 +5027,84 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             _emit.mark_emitted(_df)
                         yield _df
                     _deferred_thought_eof.clear()
-                if _held_raw_done:
+                _needs_thought_only_recovery = (
+                    stats.get("status") == 200
+                    and not stats.get("error")
+                    and not _delivered_terminal_refusal
+                    and not _detector_has_visible_body(_detector)
+                    and getattr(_detector, "tool_call_chars", 0) == 0
+                    and not _is_empty_output_exempt(target_model)
+                )
+                if _held_raw_done or _held_raw_empty_finish or (_emit.emitted and _needs_thought_only_recovery):
+                    if _needs_thought_only_recovery:
+                        if (
+                            _emit.emitted
+                            and not _cont_state["used"]
+                            and provider_name != "kiro"
+                            and isinstance(upstream_payload, dict)
+                            and isinstance(upstream_payload.get("messages"), list)
+                            and (
+                                getattr(_detector, "reasoning_chars", 0) > 0
+                                or stats.get("out", 0) > 0
+                                or stats.get("ttft", 0.0) > 0.0
+                            )
+                        ):
+                            _cont_state["used"] = True
+                            try:
+                                _th_msgs = [dict(m) if isinstance(m, dict) else m for m in (upstream_payload.get("messages") or [])]
+                                _th_nudge = (
+                                    "[Prior reasoning completed — proceed directly with the concrete "
+                                    "tool call or final visible response now without repeating prior reasoning.]"
+                                )
+                                if _th_msgs and isinstance(_th_msgs[-1], dict) and str(_th_msgs[-1].get("role") or "").lower() == "user":
+                                    _last_c = _th_msgs[-1].get("content")
+                                    if isinstance(_last_c, str):
+                                        _th_msgs[-1]["content"] = (_last_c + "\n\n" + _th_nudge) if _last_c else _th_nudge
+                                    elif isinstance(_last_c, list):
+                                        _th_msgs[-1]["content"] = list(_last_c) + [{"type": "text", "text": _th_nudge}]
+                                    else:
+                                        _th_msgs.append({"role": "user", "content": _th_nudge})
+                                else:
+                                    _th_msgs.append({"role": "user", "content": _th_nudge})
+                                _th_cont_payload = {**upstream_payload, "messages": _th_msgs, "stream": True}
+                                if str(_th_cont_payload.get("reasoning_effort") or "").lower() in ("high", "xhigh", "max"):
+                                    _th_cont_payload["reasoning_effort"] = "low"
+                                if isinstance(_th_cont_payload.get("thinking"), dict):
+                                    _th_cont_payload.pop("thinking", None)
+                                print(
+                                    f"[SameLeafThoughtSplice] {provider_name}/{target_model} finished with thinking only "
+                                    f"after live thought emission — splicing 1-shot continuation (low effort)",
+                                    flush=True,
+                                )
+                                _th_resp = await _open_continuation_with_retry(
+                                    _send_stream_with_thinking_fallback, _build_req, _th_cont_payload, "openai-thought-cont"
+                                )
+                                _th_iter = _pump(_th_resp.aiter_raw(), _emit, _attempt, "openai-thought-cont")
+                                try:
+                                    async for _tc_b in _th_iter:
+                                        _detector.feed(_tc_b)
+                                        _tc_lines = [
+                                            _ln for _ln in bytes(_tc_b).splitlines(keepends=True)
+                                            if _ln.strip() != b"data: [DONE]"
+                                        ]
+                                        _tc_clean = b"".join(_tc_lines)
+                                        if _tc_clean.strip():
+                                            _tc_out = _tc_clean if _tc_clean.endswith(b"\n\n") else (_tc_clean.rstrip(b"\r\n") + b"\n\n")
+                                            _emit.mark_emitted(_tc_out)
+                                            yield _tc_out
+                                finally:
+                                    await _close_agen_shielded(_th_iter)
+                                    await _close_agen_shielded(_th_resp)
+                                _backfill_missing_usage(
+                                    stats, internal_request.messages, _detector.partial_text,
+                                    provider_name=provider_name, target_model=target_model,
+                                    delivered_chars=getattr(_detector, "tool_call_chars", 0),
+                                )
+                                if not _held_raw_done:
+                                    _held_raw_done.append(b"data: [DONE]\n\n")
+                            except Exception as _th_ce:
+                                print(f"[SameLeafThoughtSplice] continuation failed (fail-open): {_th_ce}", flush=True)
+
                     if (
                         stats.get("status") == 200
                         and not stats.get("error")
@@ -4702,6 +5113,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         and getattr(_detector, "tool_call_chars", 0) == 0
                         and not _is_empty_output_exempt(target_model)
                     ):
+                        _held_raw_empty_finish.clear()
                         from app.compat.adapters.gemini import BSL_NO_OUTPUT_NOTICE as _RAW_NO_OUT_NOTICE
                         _raw_notice_chunk = {
                             "id": f"chatcmpl-bsl-notice-{int(time.time() * 1000)}",
@@ -4719,6 +5131,11 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         _raw_nb = f"data: {json.dumps(_raw_notice_chunk)}\n\n".encode("utf-8")
                         _emit.mark_emitted(_raw_nb)
                         yield _raw_nb
+                    elif _held_raw_empty_finish:
+                        for _hef in _held_raw_empty_finish:
+                            _emit.mark_emitted(_hef)
+                            yield _hef
+                        _held_raw_empty_finish.clear()
                     for _hd in _held_raw_done:
                         yield _hd
                     _held_raw_done.clear()
@@ -4805,7 +5222,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     _next_idx = _skip_duplicate_chain_entries_on_connect_error(
                         active_chain, _next_idx, provider_name, target_model
                     )
-                if active_chain and _next_idx < len(active_chain):
+                if active_chain and (_next_idx < len(active_chain) or _has_untried_sibling_conns()):
                     _fb_retry_state = _propagate_retry_state(
                         _retry_state,
                         {
@@ -5020,6 +5437,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                 _ns_iter = _raw_fallback.body_iterator
                             elif hasattr(_raw_fallback, "__aiter__"):
                                 _ns_iter = _raw_fallback
+                            elif getattr(_raw_fallback, "status_code", None) == 499:
+                                return
                             else:
                                 # TYPEERROR FIX (2026-08-24): serialize a plain
                                 # Response/JSONResponse instead of 'async for' (TypeError
@@ -6043,6 +6462,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                     _ns_iter = _egr_fallback.body_iterator
                                 elif hasattr(_egr_fallback, "__aiter__"):
                                     _ns_iter = _egr_fallback
+                                elif getattr(_egr_fallback, "status_code", None) == 499:
+                                    return
                                 else:
                                     # TYPEERROR FIX (2026-08-24): serialize a plain
                                     # Response/JSONResponse return instead of 'async for'
@@ -7704,6 +8125,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                 _ns_iter = _fallback.body_iterator
                             elif hasattr(_fallback, "__aiter__"):
                                 _ns_iter = _fallback
+                            elif getattr(_fallback, "status_code", None) == 499:
+                                return
                             else:
                                 # TYPEERROR FIX (2026-08-24): the nested call can return a
                                 # plain Response (e.g. JSONResponse on the non-stream error
@@ -8836,6 +9259,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                     _ns_iter = _anthr_fallback.body_iterator
                                 elif hasattr(_anthr_fallback, "__aiter__"):
                                     _ns_iter = _anthr_fallback
+                                elif getattr(_anthr_fallback, "status_code", None) == 499:
+                                    return
                                 else:
                                     # TYPEERROR FIX (2026-08-24): serialize a plain
                                     # Response/JSONResponse instead of 'async for' (TypeError
@@ -9012,6 +9437,46 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     pass
                 _kiro_ns_acquired = False
 
+        def _abort_nonstream_client_disconnect(stage: str = "nonstream", log_event: bool = True):
+            _release_kiro_ns_lock()
+            print(
+                f"[ClientDisconnect:{stage}] '{target_model}/{provider_name}' "
+                f"client disconnected — aborting (499, no fallback/breaker penalty)",
+                flush=True,
+            )
+            record_disconnect(
+                f"client_disconnect_{stage}",
+                path=str(getattr(getattr(request, "url", None), "path", "") or ""),
+                provider=provider_name,
+                model=target_model,
+                status=499,
+            )
+            if log_event:
+                try:
+                    _dc_elapsed = time.time() - start_time
+                    obs.log_request(
+                        provider=provider_name,
+                        model=target_model,
+                        status=499,
+                        ttft=_dc_elapsed,
+                        in_tokens=0,
+                        out_tokens=0,
+                        cached_tokens=0,
+                        config=config,
+                        error_msg="client_disconnected",
+                        total_time=_dc_elapsed,
+                        request_id=request_id,
+                        client=client_label,
+                        stream=False,
+                        upstream_url=_upstream_url,
+                        conn_index=_active_conn_index,
+                        thinking=thinking_info,
+                        combo=_combo_label,
+                    )
+                except Exception:
+                    pass
+            return Response(status_code=499)
+
         try:
             if _kiro_ns_lock is not None:
                 _ns_lk_t0 = time.monotonic()
@@ -9035,6 +9500,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
 
             _ns_has_tools = isinstance(upstream_payload, dict) and bool(upstream_payload.get("tools"))
             _ns_req_tc = isinstance(upstream_payload, dict) and _is_tool_choice_required(upstream_payload.get("tool_choice"))
+            _ns_budget = _nonstream_budget_for(provider_name, target_model, thinking_suffix)
             _ns_pre_idle_s = _kiro_pre_content_idle_seconds(
                 config, provider_name, target_model,
                 prompt_chars=_estimate_payload_prompt_chars(upstream_payload),
@@ -9052,9 +9518,14 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                 if not _is_anthropic_fmt and provider_name not in ("codex", "kiro") and "input" not in _bs_payload:
                     _bs_payload["stream_options"] = {"include_usage": True}
                 _bs_req = _build_req(_bs_payload)
-                _bs_resp = await _send_stream_with_thinking_fallback(
-                    stream_req=_bs_req, stream_payload=_bs_payload
-                )
+                try:
+                    _bs_resp = await _send_stream_with_thinking_fallback(
+                        stream_req=_bs_req,
+                        stream_payload=_bs_payload,
+                        watch_disconnect=True,
+                    )
+                except _ClientDisconnectedDuringSend:
+                    return _SyntheticResponse(499, {"error": "client_disconnected"}, "client_disconnected")
                 _bs_elapsed = time.time() - _bs_t0
                 if _bs_resp.status_code != 200:
                     if (
@@ -9068,7 +9539,16 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             f"stream rejected ({_bs_resp.status_code} in {_bs_elapsed:.1f}s) \u2014 fail-open",
                             flush=True,
                         )
-                        return await client.send(_build_req(_payload_to_stream))
+                        try:
+                            return await _send_with_disconnect_watch(
+                                client,
+                                _build_req(_payload_to_stream),
+                                stream=False,
+                                timeout_s=max(1.0, min(_ns_budget, _chain_budget_remaining())),
+                                request=request,
+                            )
+                        except _ClientDisconnectedDuringSend:
+                            return _SyntheticResponse(499, {"error": "client_disconnected"}, "client_disconnected")
                     else:
                         try:
                             _bs_err_body = await asyncio.wait_for(_bs_resp.aread(), timeout=5.0)
@@ -9094,6 +9574,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     _tools_in_request=_ns_has_tools,
                     _tool_choice_required=_ns_req_tc,
                 )
+                if _asm.pop("_client_disconnected", False) or await _is_request_disconnected(request):
+                    return _SyntheticResponse(499, {"error": "client_disconnected"}, "client_disconnected")
                 print(
                     f"[StreamBuffer:{_label}] '{target_model}/{provider_name}' "
                     f"buffered ({_asm['usage']['completion_tokens']} tokens in {time.time() - _bs_t0:.1f}s)",
@@ -9117,8 +9599,17 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         _sb_payload["stream_options"] = {"include_usage": True}
                     _sb_req = _build_req(_sb_payload)
                     _sb_resp = await _send_stream_with_thinking_fallback(
-                        stream_req=_sb_req, stream_payload=_sb_payload
+                        stream_req=_sb_req,
+                        stream_payload=_sb_payload,
+                        watch_disconnect=True,
                     )
+                    if await _is_request_disconnected(request):
+                        try:
+                            await _sb_resp.aclose()
+                        except BaseException:
+                            pass
+                        _sb_resp = None
+                        return _abort_nonstream_client_disconnect("stream_buffer_headers")
                     _sb_elapsed = time.time() - _sb_t0
                     if _sb_resp.status_code != 200:
                         # Immediate rejection (<2s): upstream doesn't support
@@ -9140,9 +9631,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                 f"({_sb_code} in {_sb_elapsed:.1f}s) — fail-open to non-stream",
                                 flush=True,
                             )
-                            resp = await asyncio.wait_for(
-                                client.send(req),
-                                timeout=max(1.0, min(NONSTREAM_TOTAL_BUDGET, _chain_budget_remaining())),
+                            resp = await _send_with_disconnect_watch(
+                                client,
+                                req,
+                                stream=False,
+                                timeout_s=max(1.0, min(_ns_budget, _chain_budget_remaining())),
+                                request=request,
                             )
                         else:
                             # Late error (>2s): likely upstream issue during
@@ -9174,6 +9668,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             _tool_choice_required=_ns_req_tc,
                         )
                         _sb_resp = None
+                        if _assembled.pop("_client_disconnected", False) or await _is_request_disconnected(request):
+                            return _abort_nonstream_client_disconnect("stream_buffer_accumulate")
                         print(
                             f"[StreamBuffer] '{target_model}/{provider_name}' buffered "
                             f"({_assembled['usage']['completion_tokens']} tokens in {time.time() - _sb_t0:.1f}s)",
@@ -9206,6 +9702,14 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                     )
                             except Exception:
                                 pass
+                except _ClientDisconnectedDuringSend:
+                    if _sb_resp is not None:
+                        try:
+                            await _sb_resp.aclose()
+                        except BaseException:
+                            pass
+                        _sb_resp = None
+                    return _abort_nonstream_client_disconnect("stream_buffer_send")
                 except httpx.HTTPStatusError as _sb_http_err:
                     # StreamBuffer accumulation failure (TTFT timeout, stall, etc).
                     # Synthesize a 504 so the normal combo fallback logic below
@@ -9217,6 +9721,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         except BaseException:
                             pass
                         _sb_resp = None
+                    if await _is_request_disconnected(request):
+                        return _abort_nonstream_client_disconnect("stream_buffer_http_err")
                     _sb_err_text = str(_sb_http_err)
                     print(
                         f"[StreamBuffer] '{target_model}/{provider_name}' "
@@ -9235,6 +9741,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         except BaseException:
                             pass
                         _sb_resp = None
+                    if await _is_request_disconnected(request):
+                        return _abort_nonstream_client_disconnect("stream_buffer_transport_err")
                     _is_to = isinstance(_sb_trans_err, (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException))
                     _syn_code = 504 if _is_to else 502
                     _sb_trans_msg = f"{type(_sb_trans_err).__name__}: {_sb_trans_err}"
@@ -9251,6 +9759,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         except BaseException:
                             pass
                         _sb_resp = None
+                    if await _is_request_disconnected(request):
+                        return _abort_nonstream_client_disconnect("stream_buffer_exc")
                     import traceback as _tb
                     print(
                         f"[StreamBuffer] '{target_model}/{provider_name}' dispatch failed: {_sb_exc} - fail-open to non-stream",
@@ -9258,10 +9768,15 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     )
                     _tb.print_exc()
                     try:
-                        resp = await asyncio.wait_for(
-                            client.send(req),
-                            timeout=max(1.0, min(NONSTREAM_TOTAL_BUDGET, _chain_budget_remaining())),
+                        resp = await _send_with_disconnect_watch(
+                            client,
+                            req,
+                            stream=False,
+                            timeout_s=max(1.0, min(_ns_budget, _chain_budget_remaining())),
+                            request=request,
                         )
+                    except _ClientDisconnectedDuringSend:
+                        return _abort_nonstream_client_disconnect("stream_buffer_failopen_send")
                     except Exception as _sb_retry_exc:
                         print(
                             f"[StreamBuffer] '{target_model}/{provider_name}' fail-open re-send failed: {_sb_retry_exc} "
@@ -9277,20 +9792,28 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                 # errors advance the combo fallback chain.
                 _oauth_401_retried = False
                 try:
-                    resp = await asyncio.wait_for(
-                        client.send(req), timeout=max(1.0, min(NONSTREAM_TOTAL_BUDGET, _chain_budget_remaining()))
+                    resp = await _send_with_disconnect_watch(
+                        client,
+                        req,
+                        stream=False,
+                        timeout_s=max(1.0, min(_ns_budget, _chain_budget_remaining())),
+                        request=request,
                     )
                     # OAuth passive quota capture (2026-08-24)
                     try:
                         _capture_rate_limit_headers(provider_name, _active_conn_index, resp.headers)
                     except Exception:
                         pass
+                except _ClientDisconnectedDuringSend:
+                    return _abort_nonstream_client_disconnect("nonstream_send")
                 except (asyncio.TimeoutError, TimeoutError):
+                    if await _is_request_disconnected(request):
+                        return _abort_nonstream_client_disconnect("nonstream_timeout")
                     _budget_elapsed = time.time() - start_time
                     _failure_status = 504
                     _budget_err = (
                         f"generation_budget_exceeded ({_budget_elapsed:.1f}s > "
-                        f"{NONSTREAM_TOTAL_BUDGET}s)"
+                        f"{_ns_budget}s)"
                     )
                     _failure_text = _budget_err
                     print(
@@ -9353,6 +9876,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         status_code=504,
                     )
                 except (httpx.HTTPError, httpx.TimeoutException, ConnectionError, UnicodeEncodeError) as _send_err:
+                    if await _is_request_disconnected(request):
+                        return _abort_nonstream_client_disconnect("nonstream_transport")
                     _failure_status = 502
                     _send_err_str = _failure_text = str(_send_err)
                     print(
@@ -9415,6 +9940,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         status_code=502,
                     )
                 except Exception as _send_err:
+                    if await _is_request_disconnected(request):
+                        return _abort_nonstream_client_disconnect("nonstream_unexpected")
                     _failure_status = 500
                     _send_err_str = _failure_text = str(_send_err)
                     print(
@@ -9501,11 +10028,17 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     )
                     # Open replacement BEFORE closing original so a raise
                     # leaves the caller with a valid (open) response.
-                    resp = await asyncio.wait_for(
-                        client.send(_build_req(upstream_payload)),
-                        timeout=max(1.0, min(NONSTREAM_TOTAL_BUDGET, _chain_budget_remaining())),
+                    resp = await _send_with_disconnect_watch(
+                        client,
+                        _build_req(upstream_payload),
+                        stream=False,
+                        timeout_s=max(1.0, min(_ns_budget, _chain_budget_remaining())),
+                        request=request,
                     )
                     await _old_resp.aclose()
+                except _ClientDisconnectedDuringSend:
+                    await _close_agen_shielded(_old_resp, timeout=DRAIN_CLEANUP_TIMEOUT_S)
+                    return _abort_nonstream_client_disconnect("nonstream_oauth_retry")
                 except asyncio.CancelledError:
                     await _close_agen_shielded(_old_resp, timeout=DRAIN_CLEANUP_TIMEOUT_S)
                     raise
@@ -9534,13 +10067,22 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         )
                         # Open replacement BEFORE closing original so a raise
                         # leaves the caller with a valid response.
-                        _new_resp = await client.send(_build_req(_stripped))
+                        _new_resp = await _send_with_disconnect_watch(
+                            client,
+                            _build_req(_stripped),
+                            stream=False,
+                            timeout_s=max(1.0, min(_ns_budget, _chain_budget_remaining())),
+                            request=request,
+                        )
                         # FIX B (2026-07-30): try/except to prevent pool poisoning.
                         try:
                             await resp.aclose()
                         except Exception:
                             pass
                         resp = _new_resp
+                except _ClientDisconnectedDuringSend:
+                    await _close_agen_shielded(resp, timeout=DRAIN_CLEANUP_TIMEOUT_S)
+                    return _abort_nonstream_client_disconnect("nonstream_thinking_retry")
                 except Exception as _tf_err:
                     print(f"[ThinkingFallback] degrade-retry failed (non-blocking): {_tf_err}", flush=True)
 
@@ -9585,10 +10127,14 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                     f"({_cx_try + 1}/4)",
                                     flush=True,
                                 )
-                                await asyncio.sleep(1.5 * (_cx_try + 1))
-                                resp = await asyncio.wait_for(
-                                    client.send(_build_req(upstream_payload)),
-                                    timeout=max(1.0, min(NONSTREAM_TOTAL_BUDGET, _chain_budget_remaining())),
+                                if await _sleep_or_disconnect(1.5 * (_cx_try + 1), request):
+                                    return _abort_nonstream_client_disconnect("codex_overload_retry")
+                                resp = await _send_with_disconnect_watch(
+                                    client,
+                                    _build_req(upstream_payload),
+                                    stream=False,
+                                    timeout_s=max(1.0, min(_ns_budget, _chain_budget_remaining())),
+                                    request=request,
                                 )
                                 if resp.status_code == 200:
                                     continue
@@ -9601,6 +10147,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             resp = _SyntheticResponse(200, _cx_openai)
                             _codex_converted = True
                             break
+                except _ClientDisconnectedDuringSend:
+                    return _abort_nonstream_client_disconnect("codex_overload_send")
                 except Exception as _cx_err:
                     print(f"[Egress] Codex Responses->OpenAI pre-conversion failed (passthrough): {_cx_err}", flush=True)
 
@@ -9813,6 +10361,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         pass
 
                 if not _zombie_check:
+                    if await _is_request_disconnected(request):
+                        return _abort_nonstream_client_disconnect("nonstream_pre_zombie")
                     # Report the REAL billed out_tokens (2026-09-11 fix:
                     # hardcoded "out_tokens=0" lied during forensics when the
                     # gate 504'd a billed-but-empty response with out=5).
@@ -9827,6 +10377,25 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     resp = _SyntheticResponse(504, {"error": error_msg})
             else:
                 error_msg = resp.text[:200]
+                if resp.status_code == 499 and not await _is_request_disconnected(request):
+                    print(
+                        f"[Upstream499Remap] '{target_model}/{provider_name}' non-stream returned upstream HTTP 499 "
+                        f"while downstream client is still connected — remapping to 502 for combo/matrix failover",
+                        flush=True,
+                    )
+                    record_disconnect(
+                        "upstream_499_remapped",
+                        path=str(getattr(getattr(request, "url", None), "path", "") or ""),
+                        provider=provider_name,
+                        model=target_model,
+                        status=502,
+                        detail=f"nonstream:{error_msg[:160]}",
+                    )
+                    resp = _SyntheticResponse(
+                        502,
+                        {"error": error_msg or "upstream_499"},
+                        error_msg or "upstream_499",
+                    )
                 if is_http_or_sse_classifier_refusal(resp.status_code, resp.text[:1000]):
                     _log_upstream_http_error_forensics(
                         resp.status_code, provider_name, target_model,
@@ -10242,6 +10811,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
             elif active_chain and (
                 _is_zombie or resp.status_code != 200
             ):
+                if await _is_request_disconnected(request):
+                    return _abort_nonstream_client_disconnect("nonstream_fallback", log_event=False)
                 _next_idx = (_retry_state['idx'] + 1) if _retry_state else 1
                 if (_next_idx < len(active_chain) or _has_untried_sibling_conns()) and _chain_budget_remaining() > 0:
                     _fb_code = 504 if _is_zombie else resp.status_code
@@ -10426,7 +10997,18 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             if _apply_stream_buffer:
                                 _cont_resp = await _buffered_send(_cont_payload, _label="S3-cont")
                             else:
-                                _cont_resp = await client.send(_build_req(_cont_payload))
+                                try:
+                                    _cont_resp = await _send_with_disconnect_watch(
+                                        client,
+                                        _build_req(_cont_payload),
+                                        stream=False,
+                                        timeout_s=max(1.0, min(_ns_budget, _chain_budget_remaining())),
+                                        request=request,
+                                    )
+                                except _ClientDisconnectedDuringSend:
+                                    return _abort_nonstream_client_disconnect("s3_cont_send")
+                            if _cont_resp.status_code == 499:
+                                return _abort_nonstream_client_disconnect("s3_cont", log_event=False)
                             if _cont_resp.status_code == 200:
                                 try:
                                     _cont_json = _cont_resp.json()
@@ -10474,7 +11056,18 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             if _apply_stream_buffer:
                                 _retry_resp = await _buffered_send(_retry_payload, _label="S6-retry")
                             else:
-                                _retry_resp = await client.send(_build_req(_retry_payload))
+                                try:
+                                    _retry_resp = await _send_with_disconnect_watch(
+                                        client,
+                                        _build_req(_retry_payload),
+                                        stream=False,
+                                        timeout_s=max(1.0, min(_ns_budget, _chain_budget_remaining())),
+                                        request=request,
+                                    )
+                                except _ClientDisconnectedDuringSend:
+                                    return _abort_nonstream_client_disconnect("s6_retry_send")
+                            if _retry_resp.status_code == 499:
+                                return _abort_nonstream_client_disconnect("s6_retry", log_event=False)
                             if _retry_resp.status_code == 200:
                                 try:
                                     _retry_json = _retry_resp.json()
@@ -10681,7 +11274,11 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
             )
         except (_ComboWrapRestart, _ComboFallbackNeeded):
             raise
+        except _ClientDisconnectedDuringSend:
+            return _abort_nonstream_client_disconnect("nonstream_send_outer")
         except Exception as e:
+            if await _is_request_disconnected(request):
+                return _abort_nonstream_client_disconnect("nonstream_outer_exc")
             ttft = time.time() - start_time
             obs.log_request(
                 provider=provider_name,
