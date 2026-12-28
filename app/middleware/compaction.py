@@ -56,6 +56,74 @@ COMPACTION_SKIP_MODEL_RE = re.compile(
     re.IGNORECASE,
 )
 
+_BSLFORGE_DEEPAI_PROVIDER_ALIASES = frozenset({"bslforge", "bsl-forge", "chat2api"})
+_BSLFORGE_DEEPAI_MODEL_PREFIXES = (
+    "deepai/",
+    "deepai-free/",
+    "deepai-theos/",
+    "deepai-web/",
+    "deepai-paid/",
+)
+
+
+_BSLFORGE_QODER_MODEL_PREFIXES = (
+    "qoder/",
+    "qoder-free/",
+    "qoder-paid/",
+    "qoder-web/",
+)
+_FULL_CONTEXT_QWEN4_MAX_PROVIDERS = frozenset({"vsllm-o", "bansogratis"})
+
+
+def _is_bslforge_deepai_compaction_skip(provider_name: object, model_id: object) -> bool:
+    """True strictly when `(provider_name, model_id)` routes to a BSL Forge DeepAI sub-provider
+    (`320k`-token / `1.28M`-char native context window). Never matches non-DeepAI providers or
+    non-DeepAI `bslforge` sub-providers.
+    """
+    prov = str(provider_name or "").strip().lower()
+    mdl = str(model_id or "").strip().lower()
+    if not prov:
+        for alias in ("bslforge/", "bsl-forge/", "chat2api/"):
+            if mdl.startswith(alias):
+                prov = alias[:-1]
+                mdl = mdl[len(alias) :].strip()
+                break
+    if prov not in _BSLFORGE_DEEPAI_PROVIDER_ALIASES:
+        return False
+    for alias in ("bslforge/", "bsl-forge/", "chat2api/"):
+        if mdl.startswith(alias):
+            mdl = mdl[len(alias) :].strip()
+            break
+    return mdl.startswith(_BSLFORGE_DEEPAI_MODEL_PREFIXES)
+
+
+def _is_full_context_qwen4_max_compaction_skip(provider_name: object, model_id: object) -> bool:
+    """True strictly for full-context `qwen4-max` lanes (`bslforge/qoder-*`, `vsllm-o`,
+    `bansogratis`) so they are NOT lumped under the `48k` compaction ceiling that only
+    applies to `bslforge/qwen-free/qwen4-max` (`chat.qwen.ai` web relay).
+    """
+    prov = str(provider_name or "").strip().lower()
+    mdl = str(model_id or "").strip().lower()
+    if not prov:
+        for alias in ("bslforge/", "bsl-forge/", "chat2api/", "vsllm-o/", "bansogratis/"):
+            if mdl.startswith(alias):
+                prov = alias[:-1]
+                mdl = mdl[len(alias) :].strip()
+                break
+    if prov in _BSLFORGE_DEEPAI_PROVIDER_ALIASES:
+        for alias in ("bslforge/", "bsl-forge/", "chat2api/"):
+            if mdl.startswith(alias):
+                mdl = mdl[len(alias) :].strip()
+                break
+        if mdl.startswith(("qwen-free/", "qwen-web/", "qwen/")):
+            return False
+        return mdl.startswith(_BSLFORGE_QODER_MODEL_PREFIXES) and "qwen4-max" in mdl
+    if prov in _FULL_CONTEXT_QWEN4_MAX_PROVIDERS:
+        if mdl.startswith(f"{prov}/"):
+            mdl = mdl[len(prov) + 1 :].strip()
+        return mdl == "qwen4-max" or mdl.startswith("qwen4-max-")
+    return False
+
 # How many recent turns (user+assistant pairs) are always pinned — DEFAULT when
 # config["tools"]["compaction_code_strip_turns"] is not set or zero.
 _PIN_TURNS_DEFAULT = 3
@@ -480,6 +548,10 @@ async def apply_compaction(
         return request
     if COMPACTION_SKIP_MODEL_RE.search(request.model):
         return request
+    if _is_bslforge_deepai_compaction_skip(provider_name, request.model):
+        return request
+    if _is_full_context_qwen4_max_compaction_skip(provider_name, request.model):
+        return request
 
     # Gate 3: read thresholds — high-water triggers compaction, target is low-water
     high_water = int(t.get("compaction_threshold", 48000))
@@ -857,7 +929,10 @@ def is_32k_uncensored_or_small_window_model(
 ) -> bool:
     """Return True when the resolved route is a 32K-window uncensored/free lane
     (`laguna-xs-2.1-uncensored:free`, `qwen3.8-27b-uncensored:free`,
-    `particle-1-uncensored:free`, `dolphin-mistral-24b-venice-edition`, etc.)."""
+    `dolphin-mistral-24b-venice-edition`, etc.).
+
+    Note: `crowllm/particle-1-uncensored:free` supports >177K prompt tokens live
+    (200K-262K window) and must NOT be clamped to 32K."""
     prov = str(provider_name or "").strip().lower()
     mdl = str(target_model or req_model or "").strip().lower()
     if not mdl:
@@ -867,6 +942,13 @@ def is_32k_uncensored_or_small_window_model(
     # Inferway self-hosts qwen3.8-27b-uncensored at 262,144 context (verified live
     # >175k prompt_tokens HTTP 200); do not falsely cap it with the 32K guard.
     if "inferway" in combined:
+        return False
+    # Particle-1 on CrowLLM supports >177k prompt tokens live; never treat as 32K.
+    if "particle" in combined:
+        return False
+    if _is_bslforge_deepai_compaction_skip(provider_name, target_model or req_model):
+        return False
+    if _is_full_context_qwen4_max_compaction_skip(provider_name, target_model or req_model):
         return False
 
     is_free_or_unc = (
@@ -892,11 +974,7 @@ def is_32k_uncensored_or_small_window_model(
     if "laguna" in combined and is_free_or_unc:
         return True
 
-    # 2. Particle-1 family on free / uncensored lanes
-    if "particle" in combined and is_free_or_unc:
-        return True
-
-    # 3. Dolphin / Venice-Edition 24B uncensored lanes
+    # 2. Dolphin / Venice-Edition 24B uncensored lanes
     if "dolphin-mistral-24b" in combined or "venice-edition" in combined:
         return True
 
