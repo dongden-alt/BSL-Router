@@ -639,15 +639,23 @@ def test_endpoint_on_upstream_error_passthrough(monkeypatch):
 
 
 def test_endpoint_on_streaming_passthrough(monkeypatch):
-    """Streaming stays byte-identical while the tee stores the assembled turn."""
+    """Streaming stays semantically identical while the tee stores the turn.
+
+    v1.2.0 (M282 Phase 4): the GatewayGuard egress firewall parses and
+    re-serializes SSE frames that carry a text slot (json.loads -> json.dumps),
+    so compact upstream JSON emerges with default separators. Byte-identity is
+    therefore only guaranteed when the firewall is disabled; with it enabled we
+    lock frame-level semantic identity (same events, same payloads, same order,
+    clean [DONE] termination) — the tee contract is unchanged either way.
+    """
+
+    sse = (
+        b'data: {"id":"chatcmpl-live","model":"m","choices":[{"index":0,'
+        b'"delta":{"content":"stream ok"}}]}\n\n'
+        b"data: [DONE]\n\n"
+    )
 
     async def fake_process(chat_body, request=None, **_kw):
-        sse = (
-            b'data: {"id":"chatcmpl-live","model":"m","choices":[{"index":0,'
-            b'"delta":{"content":"stream ok"}}]}\n\n'
-            b"data: [DONE]\n\n"
-        )
-
         async def gen():
             yield sse
 
@@ -659,11 +667,31 @@ def test_endpoint_on_streaming_passthrough(monkeypatch):
     with client.stream("POST", "/v1/responses", json={"model": "m", "input": "hi"}) as r:
         assert r.status_code == 200
         body = b"".join(r.iter_bytes())
-    assert body == (
-        b'data: {"id":"chatcmpl-live","model":"m","choices":[{"index":0,'
-        b'"delta":{"content":"stream ok"}}]}\n\n'
-        b"data: [DONE]\n\n"
-    )
+
+    from app.security.gateway_guard import load_gateway_guard_config
+    guard_on = bool(load_gateway_guard_config(main.cs_get_config())["enabled"])
+    if not guard_on:
+        assert body == sse  # firewall OFF: strict byte-identity still holds
+    else:
+        # Firewall ON: frames may be re-serialized; lock semantic identity.
+        def _frames(raw: bytes):
+            out = []
+            for block in raw.decode("utf-8").split("\n\n"):
+                data = "\n".join(
+                    ln[5:].lstrip(" ") for ln in block.splitlines()
+                    if ln.startswith("data:")
+                ).strip()
+                if data:
+                    out.append(data)
+            return out
+
+        got, want = _frames(body), _frames(sse)
+        assert len(got) == len(want)
+        for g, w in zip(got, want):
+            if w == "[DONE]":
+                assert g == "[DONE]"
+            else:
+                assert json.loads(g) == json.loads(w)
     assert rts.get_store()._get_sync("chatcmpl-live") is not None
 
 

@@ -250,14 +250,22 @@ def test_openai_splice_feeds_detector():
         for line in lines[anchor: end + 1]
         if not line.lstrip().startswith("#")
     )
-    assert "_detector.feed(_cc)" in window
+    # Post-refactor (Phase 3) the splice feeds the CLEANED chunk through the
+    # explicit-error splitter + DONE-frame filter: `_cc_clean` is split from
+    # post-content errors, fed to the detector, then `_cc_out` variants are
+    # emitted. Accept both the legacy raw-chunk contract and the cleaned one;
+    # the invariant (detector fed BEFORE mark_emitted, inside the splice loop)
+    # is unchanged.
+    feed_var = "_cc_clean" if "_detector.feed(_cc_clean)" in window else "_cc"
+    emit_var = "_cc_out" if "_emit.mark_emitted(_cc_out)" in window else "_cc"
+    assert f"_detector.feed({feed_var})" in window
     # Presence is asserted BEFORE the ordering comparison on purpose: without it
     # a future removal of mark_emitted surfaces as a ValueError from str.index
     # rather than a readable assertion. Comment-stripping stays mandatory (repo
     # gotcha: a comment documenting a removal otherwise satisfies an absence
     # assertion).
-    assert "_emit.mark_emitted(_cc)" in window
-    assert window.index("_detector.feed(_cc)") < window.index("_emit.mark_emitted(_cc)")
+    assert f"_emit.mark_emitted({emit_var})" in window
+    assert window.index(f"_detector.feed({feed_var})") < window.index(f"_emit.mark_emitted({emit_var})")
 
 
 # ---------------------------------------------------------------------------

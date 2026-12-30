@@ -262,7 +262,13 @@ def test_backfiller_runs_spatial_lane_with_k2(monkeypatch, tmp_path):
     f = tmp_path / "std.json"
     f.write_text(json.dumps(std), encoding="utf-8")
     monkeypatch.setattr(bf, "STANDARDS_DIR", tmp_path)
-    monkeypatch.setattr(bf, "_make_client", lambda: None)
+    # _run() now uses `async with _make_client()` — the seam must return an
+    # async-context-manager client (MockTransport keeps this fully offline).
+    monkeypatch.setattr(
+        bf, "_make_client",
+        lambda: httpx.AsyncClient(transport=httpx.MockTransport(
+            lambda request: httpx.Response(200, json={}))),
+    )
 
     seen = {}
 
