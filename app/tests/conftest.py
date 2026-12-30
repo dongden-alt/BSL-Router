@@ -159,6 +159,35 @@ def _seed_config_for_fresh_checkouts():
             pass
 
 
+@pytest.fixture(autouse=True, scope="session")
+def _neutralize_host_wmi_boot_probes():
+    """Keep lifespan boots off the host WMI/PowerShell inspection path.
+
+    The boot-time hosts-hijack reconcile calls ``_mitm_runtime_status()``,
+    which shells out to PowerShell ``Get-NetTCPConnection`` /
+    ``Get-CimInstance Win32_Process``. On loaded Windows dev boxes a single
+    ``Get-NetTCPConnection`` can take >10s (measured 10.5s), blowing the
+    pytest.ini 10s per-test budget inside ``TestClient.__enter__`` ->
+    ``wait_startup`` and timing out every lifespan-booting test even though
+    the code is correct. Tests must not depend on host WMI latency: report a
+    verified-empty MITM state with no inspection error, which is exactly the
+    fresh-CI shape (no listener, hosts untouched). Tests that exercise the
+    real probe monkeypatch it themselves (later patch wins).
+    """
+    if hasattr(main, "_mitm_runtime_status"):
+        _orig = main._mitm_runtime_status
+        main._mitm_runtime_status = lambda *a, **k: {
+            "server": False,
+            "inspection_error": None,
+            "listeners": [],
+            "desired_running": False,
+        }
+        yield
+        main._mitm_runtime_status = _orig
+    else:
+        yield
+
+
 @pytest.fixture(autouse=True)
 def _isolate_capture_logs(tmp_path, monkeypatch):
     """Redirect every capture/telemetry log into tmp_path and reset the queue.
