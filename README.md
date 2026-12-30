@@ -1,4 +1,4 @@
-# ⚡ BSL Router `v1.2.2`
+# ⚡ BSL Router `v1.2.3`
 
 ### Stop Routing Blind. Stop Losing Context Mid-Stream. Stop Paying Frontier Prices for Downgraded Models.
 ### *Ngừng Định Tuyến Mù. Ngừng Đứt Mạch Ngữ Cảnh Giữa Chừng. Ngừng Trả Giá Frontier Cho Model Bị Hạ Cấp Ngầm.*
@@ -7,7 +7,7 @@
 >
 > **🇻🇳 Trung tâm điều phối, tối ưu chi phí (FinOps) và kiểm định chất lượng AI 100% local dành cho kỹ sư thực chiến và đội ngũ phát triển.** Kết nối **Claude Code (Desktop & CLI)**, **Antigravity IDE**, **Cursor**, và mọi ứng dụng OpenAI/Anthropic/Gemini vào một cổng điều khiển `:6969` duy nhất — tích hợp **Định Tuyến Nhận Thức 5 Tầng Blacksand**, **Ghim Phiên Bảo Toàn KV-Cache & Chuyển Đổi Dự Phòng Đa Khóa**, **Smart Prompt Caching 1 Nút Bấm**, **FEL v7.1 Phục Hồi Cùng Model & Bảo Vệ Pre-Commit**, **Chống Khóa OAuth & Phân Bổ Làn Proxy Hub Trực Giao (`proxyhub://auto`)**, và **Phòng Thí Nghiệm Kiểm Định SLA & Độ Chuẩn Xác Model (`TraitMark V2/V3`)**.
 
-[![Version: 1.2.2](https://img.shields.io/badge/Version-1.2.2-00d9a3.svg)](https://github.com/dongden-alt/BSL-Router/releases/tag/v1.2.2)
+[![Version: 1.2.3](https://img.shields.io/badge/Version-1.2.3-00d9a3.svg)](https://github.com/dongden-alt/BSL-Router/releases/tag/v1.2.3)
 [![Python 3.11+](https://img.shields.io/badge/Python-3.11+-3776ab.svg)](https://www.python.org/downloads/)
 [![Tests: 4500+ Passed](https://img.shields.io/badge/Tests-4500%2B_Passed-brightgreen.svg)](#-our-commitment-to-continuous-fixes--relentless-engineering)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](https://opensource.org/licenses/MIT)

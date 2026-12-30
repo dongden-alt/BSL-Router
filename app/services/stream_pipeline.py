@@ -4771,3 +4771,45 @@ def _sanitize_openai_egress_messages(payload: dict) -> dict:
         )
     return out
 
+
+def strip_unsupported_openai_fields(payload: dict, provider_config: Any) -> dict:
+    """Strip client-carried top-level fields a strict gateway rejects.
+
+    Live forensics (2026-12-31, bypassed.sh deepseek-v4.1-flash-unlocked-free):
+    the gateway 400s ``Request contains an unsupported field.`` on ANY of
+    ``thinking / prompt_cache_key / metadata / user / store / verbosity /
+    safety_identifier / service_tier`` (controlled single-field bisect: each
+    flips 200 -> 400 alone; ``stream_options`` / ``reasoning_effort`` /
+    ``temperature`` / ``top_p`` pass). ChatCompletionRequest(extra="allow")
+    faithfully forwards client fields, and ``propagate_prompt_cache_key``
+    restores the caller's key — both correct for permissive upstreams, fatal
+    for strict ones.
+
+    Opt-in per provider: ``unsupported_fields: [field, ...]`` in config.yaml.
+    Default (absent/empty) = zero-mutation no-op. Fail-open. MUST run at the
+    FINAL serialization boundary (``_build_req``): the single-writer reasoning
+    resolution runs late and the DeepSeek contract (``always_applies=True``)
+    re-injects ``thinking`` for any explicit effort — an earlier strip is
+    silently undone (reviewer catch, 2026-12-31).
+    """
+    try:
+        if not isinstance(payload, dict) or not isinstance(provider_config, dict):
+            return payload
+        fields = provider_config.get("unsupported_fields")
+        if not isinstance(fields, (list, tuple, set)) or not fields:
+            return payload
+        removed = [f for f in fields if isinstance(f, str) and f in payload]
+        if not removed:
+            return payload
+        out = dict(payload)
+        for f in removed:
+            out.pop(f, None)
+        print(
+            f"[OpenAI-Hygiene] Stripped unsupported field(s) {removed} "
+            f"for model={payload.get('model')}",
+            flush=True,
+        )
+        return out
+    except Exception:
+        return payload  # fail-open: hygiene must never break dispatch
+

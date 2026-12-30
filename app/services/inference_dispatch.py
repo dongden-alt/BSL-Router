@@ -266,6 +266,7 @@ from app.services.stream_pipeline import (
     _response_has_model_output,
     _safe_int,
     _sanitize_openai_egress_messages,
+    strip_unsupported_openai_fields,
     _send_with_disconnect_watch,
     _should_allow_pass_wrap,
     _should_mark_client_disconnected,
@@ -1507,6 +1508,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
         upstream_payload = merge_system_messages_for_strict_template(
             upstream_payload, provider_name, target_model, config.get("tools", {})
         )
+        # Strict-gateway field hygiene runs at the FINAL serialization
+        # boundary (_build_req below), NOT here: the single-writer reasoning
+        # resolution (resolve_thinking) runs later in this function and the
+        # DeepSeek contract (always_applies=True) re-injects `thinking` for
+        # any explicit effort — an early strip here would be silently
+        # undone (reviewer catch, 2026-12-31).
 
         # Apply prompt caching for OpenAI / compatible / Gemini paths
         upstream_payload = PromptCachingAdapter.apply_provider_caching(
@@ -2367,6 +2374,16 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
             if _has_bsl_top or _has_bsl_meta:
                 _clean_payload = dict(payload_dict)
                 _strip_bsl_internal_metadata(_clean_payload)
+            # Strict-gateway unsupported-field hygiene (live 2026-12-31
+            # bypassed.sh 400 "Request contains an unsupported field."):
+            # opt-in per provider via config `unsupported_fields`. Runs at
+            # the FINAL wire boundary — after resolve_thinking (the DeepSeek
+            # contract re-injects `thinking` for explicit effort), caching,
+            # and every retry rebuild through this builder. OpenAI-format
+            # only (Kiro/Responses bodies are different protocols with their
+            # own field contracts). Default: zero-mutation no-op. Fail-open.
+            if provider_config.get("format", "openai") == "openai":
+                _clean_payload = strip_unsupported_openai_fields(_clean_payload, provider_config)
         return client.build_request(
             "POST",
             _upstream_url,

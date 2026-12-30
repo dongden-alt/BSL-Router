@@ -7,7 +7,25 @@ Mọi thay đổi đáng chú ý của BSL Router được ghi lại trong file 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-**🌐 [English](#122---2026-12-30)** · **🇻🇳 [Tiếng Việt](#-tiếng-việt--đã-sửa-trong-v122)**
+**🌐 [English](#123---2026-12-31)** · **🇻🇳 [Tiếng Việt](#-tiếng-việt--đã-sửa-trong-v123)**
+
+---
+
+## [1.2.3] - 2026-12-31
+
+> **Release `v1.2.3`:** Strict-gateway unsupported-field hygiene — live HTTP 400 `Request contains an unsupported field.` on `bypassed-sh/deepseek-v4.1-flash-unlocked-free`. Controlled single-field bisect proved the gateway rejects ANY of `thinking / prompt_cache_key / metadata / user / store / verbosity / safety_identifier / service_tier` alone, while `stream_options / reasoning_effort / temperature / top_p` pass. New opt-in per-provider `unsupported_fields` egress strip. Also fixes the v1.2.2 CI red (M283 cross-test circuit-breaker leakage + FEL writer cross-loop queue binding).
+
+### 🇬🇧 English — Fixed
+
+- **Strict-Gateway Unsupported-Field Strip (`app/services/stream_pipeline.py`, `app/services/inference_dispatch.py`, `app/tests/test_strict_gateway_field_strip.py`):** New `strip_unsupported_openai_fields` runs at the FINAL OpenAI-wire serialization boundary (`_build_req`) — after the single-writer reasoning resolution (the DeepSeek contract re-injects `thinking` for explicit effort, so an earlier strip would be silently undone), after cache-key propagation, and on every retry rebuild. OpenAI-format providers only. Opt-in per provider via `unsupported_fields: [field, ...]` in `config.yaml`; default absent/empty = zero-mutation no-op; fail-open. The live `bypassed-sh` provider is configured to strip the 8 bisect-proven rejected fields; the tracked tests lock the exact list and the writer-ordering invariant so a config edit or pipeline reorder cannot silently re-arm the 400. 9 regression tests.
+- **M283 CI Test Isolation (`app/tests/test_m283_content_filter_failover.py`):** The connection-breaker singleton keeps pointing at whatever config the last `init_breaker()` caller installed (`replace_config` does not rewire it), so its `enabled`/`failure_threshold` were test-order-dependent. Under full-suite CI ordering the test's own three scripted 502s opened the forge leaf mid-test and the combo pre-filter skipped it on the 4th leg — losing the `x-bsl-content-filter-failover` header (v1.2.2 Py3.11 CI red; passed in isolation). The autouse fixture now installs a fresh breaker pinned to this test's config with `circuit_breaker.enabled: false` (this suite asserts M283 failover semantics, not breaker behavior) and restores the previous singleton afterwards — production failover behavior unchanged.
+- **FEL Writer Loop Rebind (`app/middleware/fel_wiring.py`, `app/tests/test_fel_writer_loop_rebind.py`):** The module-global `asyncio.Queue` lazily bound to the first TestClient request loop and was never rebuilt, while `_ensure_fel_writer` recreated only the drain task — every later loop's writer died with `RuntimeError: bound to a different event loop` and enqueued events were silently eaten. Queue + task are now rebuilt together whenever the loop changes. Capped-file, drop-on-full, off-loop-write invariants preserved. 3 regression tests.
+
+### 🇻🇳 Tiếng Việt — Đã Sửa trong v1.2.3
+
+- **Lọc Trường Không Hỗ Trợ Cho Cổng Nghiêm Ngặt:** Sửa lỗi HTTP 400 `Request contains an unsupported field.` trên `bypassed-sh/deepseek-v4.1-flash-unlocked-free` bằng cơ chế strip trường theo provider (`unsupported_fields` trong `config.yaml`), chạy tại ranh giới tuần tự hóa CUỐI CÙNG (`_build_req`) — sau bước phân giải reasoning single-writer (contract DeepSeek tự tiêm lại `thinking` khi effort tường minh) và sau bước truyền cache-key, bao trùm mọi lượt retry; chỉ áp dụng provider định dạng OpenAI; mặc định không thay đổi payload, fail-open; 9 test hồi quy khóa danh sách 8 trường đã kiểm chứng và bất biến thứ tự ghi.
+- **Cô Lập Test M283 Trên CI:** Reset trạng thái circuit-breaker trong fixture để các leg không rò rỉ trạng thái OPEN cho nhau (đây là nguyên nhân CI Py3.11 đỏ ở v1.2.2); hành vi failover thực tế không đổi.
+- **FEL Writer Đổi Vòng Lặp Sự Kiện:** Queue + task ghi nhật ký FEL được tạo lại cùng nhau khi event loop đổi, khắc phục lỗi `bound to a different event loop` làm mất sự kiện; giữ nguyên giới hạn 50MB, drop-on-full, ghi ngoài luồng; 3 test hồi quy.
 
 ---
 

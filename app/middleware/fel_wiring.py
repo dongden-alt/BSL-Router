@@ -1885,7 +1885,15 @@ def _fel_line(rec: dict) -> None:
 
 def _ensure_fel_writer() -> None:
     """Lazily boot the drain task + fire the boot-time self-heal rotation.
-    Idempotent; recreates the writer when the event loop changed. Never raises."""
+    Idempotent; recreates the writer AND the queue when the event loop
+    changed. Never raises.
+
+    A module-global asyncio.Queue lazily binds to the loop that first
+    touches it. TestClient gives each request a fresh loop; keeping the
+    stale queue made the recreated writer raise 'bound to a different
+    event loop' (CI Py3.11 leg, 2026-12-30) and silently ate every
+    enqueued event. Rebuild the queue with the task so both always
+    belong to the current loop."""
     global _fel_queue, _fel_writer_task, _fel_boot_healed
     try:
         loop = asyncio.get_running_loop()
@@ -1897,10 +1905,9 @@ def _ensure_fel_writer() -> None:
             loop.create_task(
                 asyncio.to_thread(_rotate_capped_file, FEL_LOG_PATH, FEL_CAP_BYTES)
             )
-        if _fel_queue is None:
-            _fel_queue = asyncio.Queue(maxsize=_FEL_QUEUE_MAX)
         task = _fel_writer_task
         if task is None or task.done() or task.get_loop() is not loop:
+            _fel_queue = asyncio.Queue(maxsize=_FEL_QUEUE_MAX)
             _fel_writer_task = loop.create_task(_fel_writer_task_loop())
     except Exception:
         pass

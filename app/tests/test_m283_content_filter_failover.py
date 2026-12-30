@@ -32,6 +32,7 @@ from fastapi.testclient import TestClient
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
+import app.circuit_breaker as cb  # noqa: E402
 import app.config_state as cs  # noqa: E402
 import app.error_prevention as ep  # noqa: E402
 import app.main as main_mod  # noqa: E402
@@ -190,6 +191,20 @@ def _m283_router_cfg(*, cf_failover_enabled: bool = True, infinite_retry: bool =
 @pytest.fixture(autouse=True)
 def _isolated_router_env(tmp_path, monkeypatch):
     rg.reset_refusal_guard_state()
+    # Breaker isolation: the singleton keeps pointing at whatever config the
+    # LAST init_breaker() caller installed (replace_config does not rewire
+    # it), so its enabled/threshold are order-dependent under the full suite.
+    # The test's own 3 scripted 502s then opened the forge leaf mid-test
+    # (failure_threshold=1 configs) and the combo pre-filter skipped it on
+    # leg 4 -> lost failover header (v1.2.2 CI red). Install a fresh DISABLED
+    # breaker bound to this test's config: this suite asserts M283
+    # content-filter semantics, not breaker behavior. monkeypatch restores
+    # the previous singleton afterwards.
+    _prev_breaker = cb.get_breaker()
+    # Register the restore FIRST (monkeypatch snapshots the value at call
+    # time), then install the test breaker.
+    monkeypatch.setattr(cb, "_breaker", _prev_breaker)
+    cb.init_breaker({**_m283_router_cfg(), "circuit_breaker": {"enabled": False}})
     monkeypatch.setattr(felw, "FEL_LOG_PATH", str(tmp_path / "fel_events.jsonl"))
     monkeypatch.setattr(felw, "_fel_queue", None)
     monkeypatch.setattr(felw, "_fel_writer_task", None)
