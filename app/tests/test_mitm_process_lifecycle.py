@@ -29,6 +29,16 @@ _MITMDUMP = PROJECT_ROOT / ".venv" / "Scripts" / (
     "mitmdump.exe" if os.name == "nt" else "mitmdump"
 )
 _MISSING_MITMDUMP = not _MITMDUMP.exists()
+# The harness drives scripts/bslrouter.ps1 via powershell.exe — a Windows-only
+# real-process integration test. Fresh Linux CI checkouts (ci.yml runs
+# ubuntu-latest) have no PowerShell and no .venv mitmdump, so skip cleanly
+# instead of failing on a missing prerequisite.
+_NO_POWERSHELL = shutil.which("powershell") is None
+_SKIP_WINDOWS_HARNESS = _MISSING_MITMDUMP or _NO_POWERSHELL
+_SKIP_REASON = (
+    "Windows-only real-process MITM harness: requires powershell on PATH and "
+    "mitmdump in .venv/Scripts (pip install -r requirements.txt)"
+)
 LISTENER_CODE = """
 import socket
 import sys
@@ -116,11 +126,8 @@ def _kill_port_listeners(port):
 
 @pytest.mark.skipif(os.name != "nt", reason="requires Windows PowerShell and taskkill")
 @pytest.mark.skipif(
-    _MISSING_MITMDUMP,
-    reason=(
-        "mitmdump not found in .venv/Scripts - install dependencies "
-        "(pip install -r requirements.txt) to run the real-process MITM harness"
-    ),
+    _SKIP_WINDOWS_HARNESS,
+    reason=_SKIP_REASON,
 )
 @pytest.mark.slow
 @pytest.mark.timeout(60)  # Real subprocess lifecycle with 35s internal wait
@@ -158,11 +165,8 @@ def test_nonproduction_listener_tree_is_replaced_and_verified_exclusive():
 
 
 @pytest.mark.skipif(
-    _MISSING_MITMDUMP,
-    reason=(
-        "mitmdump not found in .venv/Scripts - install dependencies "
-        "(pip install -r requirements.txt) to run the real-process MITM harness"
-    ),
+    _SKIP_WINDOWS_HARNESS,
+    reason=_SKIP_REASON,
 )
 @pytest.mark.slow
 @pytest.mark.timeout(60)  # Real subprocess lifecycle with internal waits
