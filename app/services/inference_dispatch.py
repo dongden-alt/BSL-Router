@@ -12,7 +12,7 @@ import json
 import math
 import sys
 import time
-from typing import Any
+from typing import Any, Optional
 import unicodedata
 
 import httpx
