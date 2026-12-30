@@ -175,11 +175,13 @@ def test_registry_matches_legacy_for_all_config_models(effort):
 
         # GLM-5.2 graded path is deliberate (Divergence 6 / official parity):
         # version-split coerce + reasoning_effort (or thinking disabled for
-        # 5.2 none/minimal). Legacy used output_config.effort / passthrough.
-        # auto/off/""/enable/adaptive still match legacy for 5.2.
-        if re.search(r"glm-5\.2", f_val) and effort not in (
-            "auto", "off", "", "enable", "adaptive",
-        ):
+        # 5.2 none/minimal). Legacy used output_config.effort / passthrough
+        # and emitted NOTHING for none/minimal; the contract now pins
+        # thinking:{type:disabled} per vendor docs ("none/minimal mean the
+        # model stops thinking"). auto/off/""/enable/adaptive still match
+        # legacy for 5.2. Full lock: test_official_thinking_parity.py::
+        # test_glm52_none_minimal_disables_thinking + test_family_divergences.py.
+        if re.search(r"glm-5[.-]2", f_val):
             continue
 
         # Fable/Mythos 5.1 (claude-next-51) is a DELIBERATE divergence:
