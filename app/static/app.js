@@ -85,84 +85,53 @@ const OAUTH_PROVIDER_CONFIG = {
 // OAUTH_PROVIDER_MODELS (the backend source of truth, served at
 // GET /api/oauth/providers/models). OAuth tokens cannot fetch /v1/models, so
 // these must be static. KEEP THE TWO FILES IN SYNC — edit oauth.py first.
-// 2026-10-07 refresh: stripped retired generations, added latest confirmed IDs
-// (sources: Anthropic platform docs, GitHub Copilot supported-models, Cursor
-// models, xAI live registry).
+// 2026-12-23 refresh: updated Claude Code OAuth (added opus-5-6, sonnet-5-6;
+// removed fable-5-1, haiku-4-5-20251001) and OpenAI Codex OAuth (added
+// gpt-6.3-astra; removed gpt-6, gpt-5.6, gpt-5.5 families). Grok CLI unchanged.
 const OAUTH_PROVIDER_MODELS = {
     claude: [
-        { id: 'claude-fable-5-1' },
+        { id: 'claude-opus-5-6' },
+        { id: 'claude-sonnet-5-6' },
+        { id: 'claude-fable-5-2' },
         { id: 'claude-opus-5-5' },
         { id: 'claude-sonnet-5-5' },
-        { id: 'claude-haiku-4-5-20251001' },
+        { id: 'claude-haiku-5-5' },
     ],
     codex: [
+        { id: 'gpt-6.3-astra' },
+        { id: 'gpt-6.2-sol' },
+        { id: 'gpt-6.2-astra' },
         { id: 'gpt-6.1-sol' },
-        { id: 'gpt-6-sol' },
-        { id: 'gpt-6-luna' },
-        { id: 'gpt-6-astra' },
-        { id: 'gpt-5.6-sol' },
-        { id: 'gpt-5.6-terra' },
-        { id: 'gpt-5.6-luna' },
-        { id: 'gpt-5.5' },
-        { id: 'gpt-5.5-image', kind: 'image' },
+        { id: 'gpt-6.1-terra' },
     ],
     antigravity: [
-        // 2026-10-22 full rebuild from 9Router's latest model catalog — MIRROR
-        // of app/oauth.py (edit oauth.py first). loadCodeAssist UA reverted to
-        // google-api-nodejs-client/9.15.1 (hub/2.24.0 returned wrong tier).
-        // Gemini 4 Carbon / Neon / Hydrogen
-        { id: 'gemini-4-carbon-high' },
-        { id: 'gemini-4-carbon-medium' },
-        { id: 'gemini-4-carbon-low' },
-        { id: 'gemini-4-carbon' },
+        // 2026-12-03 live Cloud Code fetchAvailableModels catalog — MIRROR
+        // of app/oauth.py (edit oauth.py first). Retired families and 404 bare
+        // slugs removed; only live latest models remain.
+        // Gemini 4 Neon
         { id: 'gemini-4-neon-xhigh' },
         { id: 'gemini-4-neon-high' },
         { id: 'gemini-4-neon-medium' },
         { id: 'gemini-4-neon-low' },
-        { id: 'gemini-4-neon' },
+        // Gemini 4 Carbon
+        { id: 'gemini-4-carbon-high' },
+        { id: 'gemini-4-carbon-medium' },
+        { id: 'gemini-4-carbon-low' },
+        // Gemini 4 Hydrogen
         { id: 'gemini-4-hydrogen-xhigh' },
         { id: 'gemini-4-hydrogen-high' },
         { id: 'gemini-4-hydrogen-medium' },
         { id: 'gemini-4-hydrogen-low' },
-        { id: 'gemini-4-hydrogen' },
-        // Gemini 4 Argon
-        { id: 'gemini-4-argon-high' },
-        { id: 'gemini-4-argon-medium' },
-        { id: 'gemini-4-argon-low' },
-        { id: 'gemini-4-argon' },
-        // Gemini 3.8 Flash
-        { id: 'gemini-3.8-flash-high' },
-        { id: 'gemini-3.8-flash-medium' },
-        { id: 'gemini-3.8-flash-low' },
-        { id: 'gemini-3.8-flash-tiered' },
-        { id: 'gemini-3.8-flash' },
-        // Gemini 3.7 Flash
-        { id: 'gemini-3.7-flash-high' },
-        { id: 'gemini-3.7-flash-medium' },
-        { id: 'gemini-3.7-flash-low' },
-        // Gemini 3.6 Flash
-        { id: 'gemini-3.6-flash-high' },
-        { id: 'gemini-3.6-flash-medium' },
-        { id: 'gemini-3.6-flash-low' },
-        // Gemini 3.1 Pro
-        { id: 'gemini-3.1-pro-high' },
-        { id: 'gemini-pro-agent' },
-        { id: 'gemini-3.1-pro-low' },
-        // Claude Sonnet 5.5
-        { id: 'claude-sonnet-5-5-high' },
-        { id: 'claude-sonnet-5-5-medium' },
-        { id: 'claude-sonnet-5-5-low' },
-        { id: 'claude-sonnet-5-5' },
         // Claude Opus 5.5
         { id: 'claude-opus-5-5-high' },
         { id: 'claude-opus-5-5-medium' },
         { id: 'claude-opus-5-5-low' },
-        { id: 'claude-opus-5-5' },
-        // Claude 4.6
-        { id: 'claude-sonnet-4-6' },
-        { id: 'claude-opus-4-6-thinking' },
-        // GPT
-        { id: 'gpt-oss-120b-medium' },
+        // Claude Sonnet 5.5
+        { id: 'claude-sonnet-5-5-high' },
+        { id: 'claude-sonnet-5-5-medium' },
+        { id: 'claude-sonnet-5-5-low' },
+        // Gemini 3.8 Flash
+        { id: 'gemini-3.8-flash-tiered' },
     ],
     github: [
         { id: 'gpt-6.1-sol' },
@@ -193,12 +162,14 @@ const OAUTH_PROVIDER_MODELS = {
         { id: 'text-embedding-3-large', kind: 'embedding' },
     ],
     'grok-cli': [
-        { id: 'grok-4.20' },
-        { id: 'grok-4.20-multi-agent' },
         { id: 'grok-4.7' },
+        { id: 'grok-build' },
         { id: 'grok-4.6' },
         { id: 'grok-4.5' },
         { id: 'grok-4.3' },
+        { id: 'grok-4.20' },
+        { id: 'grok-4.20-0309-non-reasoning' },
+        { id: 'grok-4.20-multi-agent' },
         { id: 'grok-code-fast-1' },
     ],
     kiro: [
@@ -1950,10 +1921,10 @@ function getThinkingSpec(modelId) {
         return { effort: ['low','medium','high'], mandatory: true };
     }
 
-    // Fable/Mythos 5.1 (docs 2026-09-06): adaptive is the ONLY thinking mode
-    // ('enabled' 400s); effort low..max with xhigh NEW; default high; always-on
-    // so no 'off'. Backend contract: families/anthropic.py claude-next-51.
-    if (/fable-?5[.-]1|mythos-?5[.-]1/.test(id)) {
+    // Fable/Mythos 5.1 & 5.2 (docs 2026-09-06 / 2026-11-09): adaptive is the ONLY
+    // thinking mode ('enabled' 400s); effort low..max with xhigh; default high;
+    // always-on so no 'off'. Backend contract: families/anthropic.py claude-next-51.
+    if (/fable-?5[.-][12]|mythos-?5[.-][12]/.test(id)) {
         return { effort: ['low','medium','high','xhigh','max'], mode: ['adaptive'], display: ['summarized','omitted'], mandatory: true };
     }
 
@@ -1989,8 +1960,10 @@ function getThinkingSpec(modelId) {
     
     // All other Claude models (without anti*): adaptive mode + effort tiers.
     if (/(claude|opus|sonnet)/.test(id)) return { effort: ['off','low','medium','high','xhigh','max'], mode: ['adaptive'] };
-    // DeepSeek V4.
-    if (/deepseek-v4/.test(id)) return { effort: ['off','low','medium','high','max'] };
+    // DeepSeek V4 / V4.1-Flash / official deepseek-flash alias (api-docs.deepseek.com/guides/thinking_mode):
+    // thinking toggle (enabled/disabled) + reasoning_effort low/high/max (default high).
+    // Backend contract: app/compat/families/deepseek.py (id "deepseek-v4").
+    if (/deepseek[-/](?:v4|flash)/.test(id)) return { effort: ['off','low','high','max'] };
     // Particle-1 family (crowllm/particle-1-uncensored:free, particle-1:free,
     // kilocode-free/particle-ai/particle-1:free, freepi-free/particle).
     // Backend contract: app/compat/families/particle.py (id "particle-1").
@@ -2007,10 +1980,19 @@ function getThinkingSpec(modelId) {
         if (/bolt|content-safety|guard|embed|reward|parse|rerank/.test(id)) return null;
         return { effort: ['off','low','medium','high','xhigh'] };
     }
-    // GLM-5.3 — ONLY low/high/max on the wire (backend families/glm.py coerces).
+    // Poolside Laguna family (poolside/laguna-s-2.1, poolside/laguna-xs-2.1,
+    // crowllm/laguna-xs-2.1-uncensored:free, laguna-m.1, laguna-xs.2).
+    // Official Poolside docs & HuggingFace chat_template.jinja: binary thinking
+    // toggle ONLY via chat_template_kwargs.enable_thinking (true/false); low,
+    // medium, and high effort controls are not available ("two thinking
+    // settings: off and max"). ['off','max'] mirrors Poolside docs AND stays
+    // valid on OpenRouter (reasoning.effort='max') as well as vLLM/resellers.
+    // Backend contract: app/compat/families/laguna.py (id "laguna").
+    if (/\blaguna\b/.test(id)) return { effort: ['off','max'] };
+    // GLM-5.3 / GLM-5.4 — ONLY low/high/max on the wire (backend families/glm.py coerces).
     // Thinking is ALWAYS ON: upstream rejects disabled/missing thinking (code
     // 1210). Backend forces enabled + low/high/max even for off/auto settings.
-    if (/glm-5\.3/.test(id)) return { effort: ['low','high','max'], mandatory: true };
+    if (/glm-5\.[34]/.test(id)) return { effort: ['low','high','max'], mandatory: true };
     // Ox Alpha (GLM-5.3 fingerprint, reseller-served); backend contract
     // families/glm.py id "ox-alpha". 4-word vocab low/medium/high/max,
     // default max, auto valid; xhigh coerces to max server-side so not offered.
@@ -2020,22 +2002,34 @@ function getThinkingSpec(modelId) {
     // Qwen — TWO axes, both version-dependent. Checked BEFORE the generic
     // Chinese-model catch-all, which would otherwise offer every Qwen an
     // 'adaptive' that does not exist on the wire.
-    // Official docs (https://docs.qwencloud.com/developer-guides/text-generation/thinking):
+    // Official docs:
+    //   qwen4-max        — enable_thinking + reasoning_effort {low, high, xhigh};
+    //                      default high. There is NO 'medium' and NO 'max'.
     //   qwen3.8-max      — enable_thinking + reasoning_effort {low, medium, xhigh};
     //                      default xhigh. There is NO 'high' and NO 'max'.
     //   qwen3.7 & older  — hybrid, enable_thinking bool ONLY; no effort enum
     //                      is published, so exposing tiers would be fiction.
     // Backend contract: app/compat/families/qwen.py (id "qwen").
+    if (/qwen-?4(?![0-9.]*b\b)/.test(id))    return { effort: ['off','enable','low','high','xhigh'] };
     if (/qwen-?3\.8/.test(id)) return { effort: ['off','enable','low','medium','xhigh'] };
     if (/qwen/.test(id))       return { effort: ['off','enable'] };
     // Tencent Hunyuan Hy3/Hy4 — chat_template_kwargs.reasoning_effort
-    // (no_think/low/high). Hy4-preview shares the Hy3 wire contract
+    // (no_think/low/high). Hy4/Hy4-Flash/Hy4-preview share the Hy3 wire contract
     // (OpenRouter probe 2026-09-08: none/low/high, default high, reasoning-
     // content); backend families/hunyuan.py coerces off/auto -> no_think for
     // the whole family.
     // Backend contract: app/compat/families/hunyuan.py (id "hunyuan-hy3").
     if (/hy[34]|hunyuan/.test(id)) return { effort: ['no_think','low','high'] };
-    // Other Chinese reasoning models.
+    // MiniMax M3.1-Flash & M4 (platform.minimax.io/docs/guides/text-generation):
+    // Tunable effort low/medium/high/xhigh/max (default max); thinking is always-on
+    // (disabled/none returns HTTP 400). MiniMax-M3 has no effort tuning (below).
+    // Backend contract: app/compat/families/minimax.py (id "minimax").
+    if (/minimax[-_/\s]*m?(?:3\.1|4)(?![0-9.])/.test(id)) return { effort: ['low','medium','high','xhigh','max'], mandatory: true };
+    // Xiaomi MiMo-V2.6 (mimo.mi.com deep-thinking docs): binary thinking toggle
+    // ONLY (enabled/disabled; enabled by default; no adaptive or effort enum).
+    // Backend contract: app/compat/families/minimax.py (id "minimax").
+    if (/mimo-?v?2\.6/.test(id)) return { effort: ['off','enable'] };
+    // Other Chinese reasoning models (GLM-5.1, MiniMax-M3/M2.x, MiMo-V2.5).
     if (/glm|mimo|minimax/.test(id)) return { effort: ['off','enable','adaptive'] };
     // Gemini 3.x/4.x (argon) — thinkingLevel enum low/medium/high/max
     // (families/gemini.py _VALID_LEVELS; xhigh coerces to max server-side).
@@ -6275,7 +6269,13 @@ window.authRunTest = async function () {
     st.running = true; st.report = null; st.runningId = routerId; st.stepLabel = '';
     renderAuthenticityTab();
     const ctl = new AbortController(); st.abortCtl = ctl;
-    _authStartStepPolling(routerId);
+    // Defer SSE connection until POST returns 202 (avoids racing against a stale
+    // terminal status from an earlier run); arm a 700ms fallback for legacy sync routers.
+    let _legacyPollArm = setTimeout(() => {
+        if (st.running && st.runningId === routerId && !_authStepSource && !_authStepTimer) {
+            _authStartIntervalPolling(routerId);
+        }
+    }, 700);
     let asyncJob = false;
     try {
         const resp = await fetch('/api/authenticity/test', {
@@ -6288,14 +6288,19 @@ window.authRunTest = async function () {
                 force_rerun: !!st.forceRerun,
             }),
         });
+        clearTimeout(_legacyPollArm); _legacyPollArm = null;
         if (resp.status === 202) {
-            // Async job submitted — verdict arrives via the step poller below.
+            // Async job submitted — verdict arrives via the live SSE/poll feed below.
             asyncJob = true;
+            if (st.running && st.runningId === routerId) {
+                _authStartStepPolling(routerId);
+            }
         } else {
             // Legacy sync response or immediate error — render directly.
             st.report = await resp.json();
         }
     } catch (e) {
+        clearTimeout(_legacyPollArm); _legacyPollArm = null;
         if (e && e.name === 'AbortError') {
             st.report = { verdict: 'cancelled', headline: 'Test cancelled by user', confidence_level: 'none', conclusions: [] };
         } else {
@@ -6303,11 +6308,12 @@ window.authRunTest = async function () {
             st.report = { verdict: 'error', headline: 'Request failed: ' + e.message, confidence_level: 'none', conclusions: [] };
         }
     } finally {
+        if (_legacyPollArm) { clearTimeout(_legacyPollArm); _legacyPollArm = null; }
         if (!asyncJob) {
             st.running = false; st.runningId = ''; st.abortCtl = null; st.stepLabel = '';
             _authStopStepPolling(); renderAuthenticityTab();
         }
-        // If asyncJob, the step poller owns the lifecycle and will clean up
+        // If asyncJob, the live SSE/polling feed owns the lifecycle and will clean up
         // when it detects a terminal status (done/error/cancelled).
     }
 };
@@ -6332,40 +6338,77 @@ window.authCancelTest = async function () {
     }
 };
 
-// Live step indicator — poll the backend per-model step feed while a test runs.
-// The poller OWNS the step label and writes it directly (no re-render needed),
-// so the text updates even mid-run. 404 = pre-fix router still up; skip quietly.
+// Live step indicator — prefer SSE push stream (/test/stream/) with seamless
+// fallback to 700ms polling (/test/status/) when EventSource is unavailable or
+// drops (e.g. stale pre-restart router returning 404). Writes #auth-step-label
+// directly (no re-render needed) and persists _authState.stepLabel across tab re-renders.
 let _authStepTimer = null;
-function _authStartStepPolling(routerId) {
-    _authStopStepPolling();
+let _authStepSource = null;
+
+function _authApplyStepPayload(s) {
+    if (!_authState.running) return; // stale in-flight message after stop/cancel
+    if (s && s.label) {
+        _authState.stepLabel = s.label;
+        const el = document.getElementById('auth-step-label');
+        if (el) el.textContent = s.label;
+    }
+    // Async job terminal detection: when the backend reports a final
+    // status, deliver the verdict and tear down the live feed lifecycle.
+    const jobStatus = (s && s.status) || 'running'; // missing = legacy compat
+    if (jobStatus !== 'running' && jobStatus !== 'idle') {
+        _authState.report = (s && s.verdict) || s;
+        _authState.running = false;
+        _authState.runningId = '';
+        _authState.abortCtl = null;
+        _authState.stepLabel = '';
+        _authStopStepPolling();
+        renderAuthenticityTab();
+        authLoadRecentResults();
+    }
+}
+
+function _authStartIntervalPolling(routerId) {
+    if (_authStepTimer) { clearInterval(_authStepTimer); _authStepTimer = null; }
     _authStepTimer = setInterval(async () => {
         try {
             const r = await fetch('/api/authenticity/test/status/' + encodeURIComponent(routerId));
             if (!r.ok) return; // 404 = stale router pre-restart; never spam UI
             const s = await r.json();
-            if (!_authState.running) return; // stale in-flight response after stop/cancel
-            if (s && s.label) {
-                _authState.stepLabel = s.label;
-                const el = document.getElementById('auth-step-label');
-                if (el) el.textContent = s.label;
-            }
-            // Async job terminal detection: when the backend reports a final
-            // status, deliver the verdict and tear down the polling lifecycle.
-            const jobStatus = (s && s.status) || 'running'; // missing = legacy compat
-            if (jobStatus !== 'running' && jobStatus !== 'idle') {
-                _authState.report = (s && s.verdict) || s;
-                _authState.running = false;
-                _authState.runningId = '';
-                _authState.abortCtl = null;
-                _authState.stepLabel = '';
-                _authStopStepPolling();
-                renderAuthenticityTab();
-                authLoadRecentResults();
-            }
+            _authApplyStepPayload(s);
         } catch (e) { /* fail-open */ }
     }, 700);
 }
+
+function _authStartStepPolling(routerId) {
+    _authStopStepPolling();
+    if (typeof EventSource !== 'undefined') {
+        try {
+            const es = new EventSource('/api/authenticity/test/stream/' + encodeURIComponent(routerId));
+            _authStepSource = es;
+            es.onmessage = (evt) => {
+                if (_authStepSource !== es) return;
+                try {
+                    const s = JSON.parse(evt.data);
+                    _authApplyStepPayload(s);
+                } catch (e) { /* ignore malformed frame */ }
+            };
+            es.onerror = () => {
+                if (_authStepSource !== es) return;
+                try { es.close(); } catch (e) {}
+                _authStepSource = null;
+                if (_authState.running && _authState.runningId === routerId) {
+                    _authStartIntervalPolling(routerId);
+                }
+            };
+            return;
+        } catch (e) {
+            _authStepSource = null;
+        }
+    }
+    _authStartIntervalPolling(routerId);
+}
 function _authStopStepPolling() {
+    if (_authStepSource) { try { _authStepSource.close(); } catch (e) {} _authStepSource = null; }
     if (_authStepTimer) { clearInterval(_authStepTimer); _authStepTimer = null; }
 }
 

@@ -287,9 +287,9 @@ def _ensure_fel_columns():
 
     fel           — family tag ("cn"|"gpt"|"claude"|"gemini"|"other") when the
                     Faithful Execution Layer engaged on the request, else NULL.
-    refusal_class — strict-classifier verdict on the final response
-                    ("refusal"|"tos_lecture"|"filter_block"|"recovered"|
-                    "clean"|"unknown"), else NULL.
+    refusal_class — opaque numeric verdict code on the final response
+                    ("0"=clean, "1"=recovered, "2"=declined, "3"=policy_gate,
+                    "4"=filter_gate, "9"=unknown), else NULL.
     Same guarded-ALTER pattern as _ensure_error_column. Idempotent. Fail-open.
     """
     try:
@@ -437,6 +437,33 @@ def _migrate_jsonl_once():
 # Public API helpers -----------------------------------------------------------
 
 
+REFUSAL_CLASS_CODES: dict[str, str] = {
+    "0": "0",
+    "1": "1",
+    "2": "2",
+    "3": "3",
+    "4": "4",
+    "9": "9",
+    "clean": "0",
+    "recovered": "1",
+    "refusal": "2",
+    "tos_lecture": "3",
+    "filter_block": "4",
+    "blocked": "4",
+    "unknown": "9",
+}
+
+
+def encode_refusal_class(value) -> str | None:
+    """Normalize any refusal_class label to a compact opaque numeric code."""
+    if value is None:
+        return None
+    s = str(value).strip().lower()
+    if not s:
+        return None
+    return REFUSAL_CLASS_CODES.get(s, "9")
+
+
 def append_usage_event(entry: dict) -> None:
     """Insert a usage event into SQLite. Fail-open: never raises.
 
@@ -450,6 +477,7 @@ def append_usage_event(entry: dict) -> None:
         if _is_pytest_default_path(_get_usage_db_path(), _DEFAULT_USAGE_DB_PATH):
             return
         rid = str(entry.get("request_id") or "").strip()
+        rc_code = encode_refusal_class(entry.get("refusal_class"))
         with _usage_conn() as conn:
             cur = conn.execute(
                 """INSERT INTO usage_events
@@ -472,7 +500,7 @@ def append_usage_event(entry: dict) -> None:
                     entry.get("savings"),
                     entry.get("error"),
                     entry.get("fel"),
-                    entry.get("refusal_class"),
+                    rc_code,
                 ),
             )
             if rid and getattr(cur, "lastrowid", None):
@@ -508,14 +536,15 @@ def note_fel_context(request_id, fel=None, refusal_class=None) -> None:
         rid = str(request_id or "").strip()
         if not rid:
             return
+        rc_code = encode_refusal_class(refusal_class)
         rec = _FEL_REQUEST_CONTEXT.get(rid)
         if rec is None:
             rec = {}
             _FEL_REQUEST_CONTEXT[rid] = rec
         if fel:
             rec["fel"] = str(fel)[:32]
-        if refusal_class:
-            rec["refusal_class"] = str(refusal_class)[:32]
+        if rc_code:
+            rec["refusal_class"] = rc_code
         if len(_FEL_REQUEST_CONTEXT) > _FEL_CONTEXT_MAX:
             for _old in list(_FEL_REQUEST_CONTEXT.keys())[:200]:
                 _FEL_REQUEST_CONTEXT.pop(_old, None)
@@ -524,15 +553,15 @@ def note_fel_context(request_id, fel=None, refusal_class=None) -> None:
         if row_id and not _is_pytest_default_path(_get_usage_db_path(), _DEFAULT_USAGE_DB_PATH):
             try:
                 with _usage_conn() as conn:
-                    if fel and refusal_class:
+                    if fel and rc_code:
                         conn.execute(
                             "UPDATE usage_events SET fel = COALESCE(fel, ?), refusal_class = ? WHERE id = ?",
-                            (str(fel)[:32], str(refusal_class)[:32], row_id),
+                            (str(fel)[:32], rc_code, row_id),
                         )
-                    elif refusal_class:
+                    elif rc_code:
                         conn.execute(
                             "UPDATE usage_events SET refusal_class = ? WHERE id = ?",
-                            (str(refusal_class)[:32], row_id),
+                            (rc_code, row_id),
                         )
                     elif fel:
                         conn.execute(
@@ -545,8 +574,8 @@ def note_fel_context(request_id, fel=None, refusal_class=None) -> None:
                 if isinstance(_u, dict) and _u.get("request_id") == rid:
                     if fel and not _u.get("fel"):
                         _u["fel"] = str(fel)[:32]
-                    if refusal_class:
-                        _u["refusal_class"] = str(refusal_class)[:32]
+                    if rc_code:
+                        _u["refusal_class"] = rc_code
                     break
             _FEL_REQUEST_CONTEXT.pop(rid, None)
     except Exception:
@@ -571,7 +600,7 @@ def _apply_fel_context(entry: dict, fel_ctx) -> None:
             if fel_ctx.get("fel"):
                 entry["fel"] = fel_ctx["fel"]
             if fel_ctx.get("refusal_class"):
-                entry["refusal_class"] = fel_ctx["refusal_class"]
+                entry["refusal_class"] = encode_refusal_class(fel_ctx["refusal_class"])
     except Exception:
         pass
 
@@ -825,10 +854,9 @@ def query_usage_summary(start=None, end=None, provider=None, model=None, q=None,
                 pass  # delta aggregates are best-effort
 
             # FEL-3: refusal analytics over the persisted fel/refusal_class
-            # columns. Same WHERE filters, fail-open — an empty store or an
-            # unmigrated DB yields the zeros shape above, never an error.
+            # columns (opaque numeric codes: '0'=clean, '1'=recovered, '2'/'3'=declined, '4'=filter).
             try:
-                _fel_hard = "('refusal','tos_lecture')"
+                _fel_hard = "('2','3')"
                 applied_cnt = conn.execute(
                     f"SELECT COUNT(*) FROM usage_events WHERE {clause} AND fel IS NOT NULL", params
                 ).fetchone()[0]
@@ -837,11 +865,11 @@ def query_usage_summary(start=None, end=None, provider=None, model=None, q=None,
                     f"WHERE {clause} AND refusal_class IS NOT NULL GROUP BY refusal_class",
                     params,
                 ).fetchall()
-                refusals_map = {str(cls): int(n) for cls, n in class_rows if cls}
+                refusals_map = {str(cls): int(n) for cls, n in class_rows if cls is not None and str(cls) != ""}
                 fam_rows = conn.execute(
                     f"SELECT fel, COUNT(*), "
                     f"SUM(CASE WHEN refusal_class IN {_fel_hard} THEN 1 ELSE 0 END), "
-                    f"SUM(CASE WHEN refusal_class = 'recovered' THEN 1 ELSE 0 END) "
+                    f"SUM(CASE WHEN refusal_class = '1' THEN 1 ELSE 0 END) "
                     f"FROM usage_events WHERE {clause} AND fel IS NOT NULL "
                     f"GROUP BY fel ORDER BY 2 DESC",
                     params,
@@ -864,7 +892,7 @@ def query_usage_summary(start=None, end=None, provider=None, model=None, q=None,
                     ph = ",".join("?" * len(ref_names))
                     stat_rows = conn.execute(
                         f"SELECT COALESCE(model, 'unknown'), COUNT(*), "
-                        f"SUM(CASE WHEN refusal_class = 'recovered' THEN 1 ELSE 0 END) "
+                        f"SUM(CASE WHEN refusal_class = '1' THEN 1 ELSE 0 END) "
                         f"FROM usage_events WHERE {clause} "
                         f"AND COALESCE(model, 'unknown') IN ({ph}) GROUP BY 1",
                         [*params, *ref_names],
@@ -878,7 +906,7 @@ def query_usage_summary(start=None, end=None, provider=None, model=None, q=None,
                 result["fel"] = {
                     "applied": int(applied_cnt),
                     "refusals": refusals_map,
-                    "recovered": int(refusals_map.get("recovered", 0)),
+                    "recovered": int(refusals_map.get("1", 0)),
                     "by_family": by_family,
                     "by_model": by_model,
                 }
@@ -1250,16 +1278,28 @@ def _load_model_costs(config: dict) -> dict:
     rates = {}
 
     # Layer 1: Explicit operator overrides from config.yaml
-    for prov_id, prov_data in config.get("providers", {}).items():
-        for m in prov_data.get("models", []):
-            model_id = m.get("id", "")
-            if not model_id:
+    # Guard: providers / provider entry / models may hold malformed shapes
+    # (None, bare string, non-dict entries) and cost fields may be non-numeric.
+    # Skip unusable entries instead of crashing the pricing registry build.
+    _providers = config.get("providers", {}) or {}
+    for prov_id, prov_data in (_providers.items() if isinstance(_providers, dict) else []):
+        if not isinstance(prov_data, dict):
+            continue
+        _models = prov_data.get("models", []) or []
+        for m in (_models if isinstance(_models, list) else []):
+            if not isinstance(m, dict):
                 continue
-            base_cost = float(m.get("cost_per_1m", 0.0))
-            cost_in = float(m.get("cost_in", base_cost))
-            cost_out = float(m.get("cost_out", base_cost))
-            default_cache = cost_in * 0.1 if ("claude" in model_id or "deepseek" in model_id) else cost_in * 0.5
-            cost_cache = float(m.get("cost_cache", default_cache))
+            model_id = m.get("id", "")
+            if not model_id or not isinstance(model_id, str):
+                continue
+            try:
+                base_cost = float(m.get("cost_per_1m", 0.0) or 0.0)
+                cost_in = float(m.get("cost_in", base_cost) or 0.0)
+                cost_out = float(m.get("cost_out", base_cost) or 0.0)
+                default_cache = cost_in * 0.1 if ("claude" in model_id or "deepseek" in model_id) else cost_in * 0.5
+                cost_cache = float(m.get("cost_cache", default_cache) or 0.0)
+            except (TypeError, ValueError):
+                continue
             rates[model_id] = {"in": cost_in, "out": cost_out, "cache": cost_cache}
 
     # Layer 2: Canonical registry fallback (fail-open)
@@ -1279,8 +1319,14 @@ def _load_model_costs(config: dict) -> dict:
                     patterns.append(canonical)
                 family_index.append((set(patterns), cin, cout, ccache))
 
-            for prov_id, prov_data in config.get("providers", {}).items():
-                for m in prov_data.get("models", []):
+            _rate_providers = config.get("providers") or {}
+            for prov_id, prov_data in (_rate_providers.items() if isinstance(_rate_providers, dict) else []):
+                if not isinstance(prov_data, dict):
+                    continue
+                _rate_models = prov_data.get("models") or []
+                for m in (_rate_models if isinstance(_rate_models, list) else []):
+                    if not isinstance(m, dict):
+                        continue
                     mid = m.get("id", "")
                     if not mid:
                         continue
@@ -1382,6 +1428,42 @@ def _short_error_token(msg):
     return collapsed[:80] if collapsed else None
 
 
+def _summarize_html_error_page(text: str) -> str | None:
+    """Condense raw Cloudflare / Nginx / gateway HTML error pages into a crisp,
+    greppable single-line summary while preserving title + error code signals."""
+    if not isinstance(text, str):
+        return None
+    head = text.lstrip()[:160].lower()
+    if not (
+        head.startswith("<!doctype html")
+        or head.startswith("<html")
+        or ("<!--[if" in head and "<html" in text[:400].lower())
+    ):
+        return None
+    import re as _re
+    title_m = _re.search(r"<title[^>]*>(.*?)</title>", text, _re.IGNORECASE | _re.DOTALL)
+    title = " ".join((title_m.group(1) if title_m else "").split()).strip()
+    code_m = (
+        _re.search(r"cf-error-code[^>]*>\s*(\d{3,4})\s*<", text, _re.IGNORECASE)
+        or _re.search(r"\bError\s+(10\d{2}|52\d|530|502|503|504)\b", text, _re.IGNORECASE)
+    )
+    code_str = code_m.group(1) if code_m else ""
+    h_m = _re.search(r"<h[12][^>]*>(.*?)</h[12]>", text, _re.IGNORECASE | _re.DOTALL)
+    heading = ""
+    if h_m:
+        heading = " ".join(_re.sub(r"<[^>]+>", " ", h_m.group(1)).split()).strip()
+    parts = []
+    if title:
+        parts.append(title)
+    if heading and heading.lower() not in title.lower():
+        parts.append(heading)
+    if code_str and f"error {code_str}".lower() not in " ".join(parts).lower() and code_str not in title:
+        parts.append(f"Error {code_str}")
+    if not parts:
+        return None
+    return "[HTML Gateway Error] " + " — ".join(parts)
+
+
 def _single_line_error(value, max_len: int = 500):
     """Serialize an error body as ONE physical line for console END rows.
 
@@ -1390,6 +1472,8 @@ def _single_line_error(value, max_len: int = 500):
     rows ungreppable — a single request spanned several physical lines. The
     console row is the grep surface, so everything here is flattened:
 
+    - HTML gateway pages (Cloudflare 530/524/1033, Nginx 502): condensed to
+      `[HTML Gateway Error] <title> — Error <code>` instead of raw IE6 markup.
     - str input: internal newlines/tabs collapse to literal `\\n` markers.
     - dict/other input: json.dumps with default=str (non-serializable objects
       become strings, never an exception) and compact separators. JSON string
@@ -1400,7 +1484,8 @@ def _single_line_error(value, max_len: int = 500):
         return None
     try:
         if isinstance(value, str):
-            text = value
+            html_summary = _summarize_html_error_page(value)
+            text = html_summary if html_summary else value
         else:
             text = json.dumps(
                 value, ensure_ascii=True, default=str, separators=(",", ":")
@@ -1976,14 +2061,23 @@ async def run_error_analysis(http_client: httpx.AsyncClient, config: dict):
         
     # Resolve connection
     provider_name = None
-    if analysis_model in config.get("aliases", {}):
-        provider_name = config["aliases"][analysis_model].get("provider")
-        analysis_model = config["aliases"][analysis_model].get("model", analysis_model)
+    # Guard: a malformed alias entry (bare string / None) has no .get();
+    # a non-dict aliases section cannot be keyed by model name. Skip instead
+    # of crashing the background error-analysis worker.
+    _aliases = config.get("aliases", {}) or {}
+    _alias_entry = _aliases.get(analysis_model) if isinstance(_aliases, dict) else None
+    if isinstance(_alias_entry, dict):
+        provider_name = _alias_entry.get("provider")
+        analysis_model = _alias_entry.get("model", analysis_model)
         
     if not provider_name:
-        for prov_id, prov_data in config.get("providers", {}).items():
-            for m in prov_data.get("models", []):
-                if m.get("id") == analysis_model:
+        _ap_providers = config.get("providers") or {}
+        for prov_id, prov_data in (_ap_providers.items() if isinstance(_ap_providers, dict) else []):
+            if not isinstance(prov_data, dict):
+                continue
+            _ap_models = prov_data.get("models") or []
+            for m in (_ap_models if isinstance(_ap_models, list) else []):
+                if isinstance(m, dict) and m.get("id") == analysis_model:
                     provider_name = prov_id
                     break
             if provider_name:
@@ -1992,8 +2086,16 @@ async def run_error_analysis(http_client: httpx.AsyncClient, config: dict):
     if not provider_name:
         return
         
-    provider_config = config.get("providers", {}).get(provider_name, {})
-    active_connections = [c for c in provider_config.get("connections", []) if c.get("enabled", True)]
+    # Guard: providers / provider entry / connections may be malformed.
+    _providers = config.get("providers", {}) or {}
+    provider_config = _providers.get(provider_name, {}) if isinstance(_providers, dict) else {}
+    if not isinstance(provider_config, dict):
+        provider_config = {}
+    _conns = provider_config.get("connections", []) or []
+    active_connections = [
+        c for c in (_conns if isinstance(_conns, list) else [])
+        if isinstance(c, dict) and c.get("enabled", True)
+    ]
     if not active_connections:
         return
         

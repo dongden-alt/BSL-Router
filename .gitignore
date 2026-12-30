@@ -1,5 +1,9 @@
 # ?????? Python ??????
 .venv/
+# CI-parity interpreter venvs (Py3.11 / Py3.12 legs) — visible-untracked,
+# never bulk-add; same protection class as .venv/.
+.venv311/
+.venv312/
 __pycache__/
 *.py[cod]
 *.egg-info/

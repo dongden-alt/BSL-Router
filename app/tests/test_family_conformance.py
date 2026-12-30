@@ -75,15 +75,20 @@ CONFORMANCE = [
     # ── Grok ──
     ("xai/grok-4.5", "high", {"reasoning_effort": "high"}),
 
-    # ── DeepSeek V4: dual shape. output_config is a 400 on Chinese
-    # OpenAI-compatible resellers ("未知请求字段：output_config").
+    # ── DeepSeek V4 / V4.1-Flash / deepseek-flash: dual shape (no output_config).
     ("iamhc/DeepSeek-V4-Pro", "high",
      {"thinking": {"type": "enabled"}, "reasoning_effort": "high"}),
+    ("deepseek/deepseek-v4.1-flash", "max",
+     {"thinking": {"type": "enabled"}, "reasoning_effort": "max"}),
+    ("aibox/ds/deepseek-flash", "off",
+     {"thinking": {"type": "disabled"}}),
 
     # ── Kimi: SAME VENDOR, INCOMPATIBLE CONTRACTS ──
     ("moonshot/kimi-k3", "high", {"reasoning_effort": "high"}),
-    # K3 rejects 'medium' with a 400 — a stale value must be coerced to 'max'.
+    ("moonshotai/kimi-k3.1-pro", "max", {"reasoning_effort": "max"}),
+    # K3 / K3.1 reject 'medium' with a 400 — a stale value must be coerced to 'max'.
     ("moonshot/kimi-k3", "medium", {"reasoning_effort": "max"}),
+    ("moonshotai/kimi-k3.1-pro", "medium", {"reasoning_effort": "max"}),
     ("iamhc/kimi-k2.7-code", "max", {"enable_thinking": True}),
 
     # ── Qwen — TWO axes, version-dependent (see families/qwen.py) ──
@@ -97,8 +102,17 @@ CONFORMANCE = [
      {"enable_thinking": True, "reasoning_effort": "xhigh"}),
     ("vsllm-gpt/qwen3.8-max", "medium",
      {"enable_thinking": True, "reasoning_effort": "medium"}),
+    # qwen4-max: enable_thinking + reasoning_effort {low, high, xhigh}; default high.
+    ("qwen/qwen4-max", "high",
+     {"enable_thinking": True, "reasoning_effort": "high"}),
+    ("qwen/qwen4-max", "xhigh",
+     {"enable_thinking": True, "reasoning_effort": "xhigh"}),
 
     # ── GLM: version-dependent effort vocabulary ──
+    ("z-ai/glm-5.4", "max",
+     {"thinking": {"type": "enabled"}, "reasoning_effort": "max"}),
+    ("z-ai/glm-5.4", "off",
+     {"thinking": {"type": "enabled"}, "reasoning_effort": "low"}),
     ("iamhc/glm-5.2", "max",
      {"thinking": {"type": "enabled"}, "reasoning_effort": "max"}),
     ("hcnsec-vip/glm-5.1", "enable", {"thinking": {"type": "enabled"}}),
@@ -112,15 +126,21 @@ CONFORMANCE = [
     ("vsllm-o/stealth/ox-alpha", "medium", {"reasoning_effort": "medium"}),
     ("vsllm-o/stealth/ox-alpha", "xhigh", {"reasoning_effort": "max"}),
 
-    # ── MiniMax ──
+    # ── MiniMax & Xiaomi MiMo ──
     ("iamhc/Minimax-M3", "enable", {"thinking": {"type": "enabled"}}),
+    ("minimax/minimax-m3.1-flash", "xhigh", {"reasoning_effort": "xhigh"}),
+    ("minimax/minimax-m4", "off", {"reasoning_effort": "low"}),
+    ("xiaomi/mimo-v2.6-pro", "off", {"thinking": {"type": "disabled"}}),
+    ("xiaomi/mimo-v2.6-pro", "enable", {"thinking": {"type": "enabled"}}),
 
     # ── Doubao: own vocabulary (minimal/low/medium/high) ──
     ("volcengine/doubao-2.0-pro", "high", {"reasoning_effort": "high"}),
 
-    # ── Hunyuan Hy3: effort nested in chat_template_kwargs; interleaved_thinking
+    # ── Hunyuan Hy3 / Hy4: effort nested in chat_template_kwargs; interleaved_thinking
     # defaulted True (families/hunyuan.py official docs, 2026-08-20).
     ("tencent/hunyuan-hy3", "high",
+     {"chat_template_kwargs": {"reasoning_effort": "high", "interleaved_thinking": True}}),
+    ("tencent/hy4-flash", "high",
      {"chat_template_kwargs": {"reasoning_effort": "high", "interleaved_thinking": True}}),
 
     # ── Kat-Coder: undocumented vocabulary, pass-through ──
@@ -160,6 +180,17 @@ CONFORMANCE = [
     ("crowllm/k2-horizon-375b-a23b-uncensored:free", "low", {"reasoning_effort": "low"}),
     ("crowllm/k2-horizon-375b-a23b-uncensored:free", "high", {"reasoning_effort": "high"}),
     ("crowllm/k2-horizon-375b-a23b-uncensored:free", "max", {"reasoning_effort": "high"}),
+
+    # ── Poolside Laguna family (laguna-s-2.1, laguna-xs-2.1, laguna-xs-2.1-uncensored:free) ──
+    # Official Poolside docs & HF chat_template.jinja (2026-12-01): binary toggle ONLY
+    # via chat_template_kwargs.enable_thinking (off -> False, max/enable -> True).
+    # Lock: test_laguna_thinking.py.
+    ("crowllm/laguna-xs-2.1-uncensored:free", "off",
+     {"chat_template_kwargs": {"enable_thinking": False}}),
+    ("crowllm/laguna-xs-2.1-uncensored:free", "max",
+     {"chat_template_kwargs": {"enable_thinking": True}}),
+    ("kilocode/poolside/laguna-s-2.1:free", "max",
+     {"chat_template_kwargs": {"enable_thinking": True}}),
 ]
 
 

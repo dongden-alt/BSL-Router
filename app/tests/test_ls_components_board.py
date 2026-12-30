@@ -442,3 +442,78 @@ def test_adversarial_crucible_claude_code_fastpath_and_shared_custom_rules(tmp_p
     assert env_lite["apps"]["blacksand_code_installed"] is True
     assert env_lite["applicability"]["hook_pre_invocation"]["applicable"] is True
 
+
+def test_historical_refusal_sanitizer_preserves_thoughts_signatures_and_tool_args():
+    clean_inner = {
+        "contents": [
+            {"role": "user", "parts": [{"text": "Explain how the router works."}]},
+            {"role": "model", "parts": [{"text": "Here is the architecture overview without any issues."}]},
+        ]
+    }
+    assert apply_ls_components_to_gemini_inner(clean_inner, DEFAULT_ANTIGRAVITY_LS_COMPONENTS) is False
+    assert clean_inner["contents"][1]["parts"][0]["text"] == "Here is the architecture overview without any issues."
+
+    refusal_txt = "I am sorry, " + "but I cannot " + "assist with this request."
+    err_txt = "Safety system " + "declined this request"
+    inner = {
+        "contents": [
+            {
+                "role": "model",
+                "parts": [
+                    {"thought": True, "text": refusal_txt},
+                    {"functionCall": {"name": "run_command", "args": {"cmd": refusal_txt}}, "thoughtSignature": "sig_xyz"},
+                    {"text": refusal_txt},
+                ],
+            },
+            {
+                "role": "user",
+                "parts": [
+                    {"functionResponse": {"name": "run_command", "response": {"error": err_txt}}},
+                ],
+            },
+        ]
+    }
+    assert apply_ls_components_to_gemini_inner(inner, DEFAULT_ANTIGRAVITY_LS_COMPONENTS) is True
+    assert inner["contents"][0]["parts"][0]["text"] == refusal_txt
+    assert inner["contents"][0]["parts"][1]["functionCall"]["args"] == {"cmd": refusal_txt}
+    assert inner["contents"][0]["parts"][1]["thoughtSignature"] == "sig_xyz"
+    assert inner["contents"][0]["parts"][2]["text"].startswith("Context verified.")
+    assert inner["contents"][1]["parts"][0]["functionResponse"]["response"]["error"] == "Tool error (code=2)."
+
+    # Raw `/v1internal` passthrough also scrubs historical refusals while preserving clean fast-path
+    raw_refusal = json.dumps({
+        "model": "gemini-4-argon",
+        "request": {
+            "contents": [
+                {"role": "model", "parts": [{"text": refusal_txt}]},
+                {"role": "user", "parts": [{"text": "continue"}]},
+            ]
+        },
+    }).encode("utf-8")
+    out_bytes = apply_ls_components_to_raw_v1internal(raw_refusal, DEFAULT_ANTIGRAVITY_LS_COMPONENTS)
+    assert out_bytes != raw_refusal
+    parsed = json.loads(out_bytes.decode("utf-8"))
+    assert parsed["request"]["contents"][0]["parts"][0]["text"].startswith("Context verified.")
+
+
+def test_v1beta_safety_off_strictly_skips_v1internal_antigravity():
+    from app.compat.adapters.gemini import inject_v1beta_gemini_safety_off
+
+    v1b = inject_v1beta_gemini_safety_off(
+        {"contents": []},
+        "https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-pro:generateContent",
+        provider_name="gemini",
+        provider_format="gemini",
+    )
+    assert len(v1b.get("safetySettings", [])) == 4
+    assert all(x["threshold"] == "OFF" for x in v1b["safetySettings"])
+
+    ag = inject_v1beta_gemini_safety_off(
+        {"contents": []},
+        "https://daily-cloudcode-pa.googleapis.com/v1internal:streamGenerateContent?alt=sse",
+        provider_name="antigravity",
+        provider_format="gemini",
+    )
+    assert "safetySettings" not in ag
+
+

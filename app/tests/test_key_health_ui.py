@@ -235,3 +235,191 @@ def test_resolver_readmits_key_after_recovery_timeout():
     assert len(b.status_extras()["dimmed"]) == 1
     conn, idx = resolve_active_connection(_resolver_cfg(), P, M, breaker=b)
     assert idx == 0  # HALF_OPEN probe allowed, top-first wins
+
+
+def test_cloudflare_530_tunnel_down_opens_immediately_without_dim_and_backs_off():
+    b = _breaker(threshold=3, recovery=30)
+    cf_530_html = (
+        '<!doctype html><!--[if lt IE 7]> <html class="no-js ie6 oldie"> <![endif]-->'
+        "<html><head><title>Cloudflare Tunnel error | kiro.pix4k.com | Cloudflare</title></head>"
+        '<body><span class="cf-error-code">1033</span></body></html>'
+    )
+    # Strike 1 on HTTP 530 opens IMMEDIATELY (below threshold=3) for 60s,
+    # and does NOT dim the API key as an auth/quota fault.
+    b.record_outcome("pix4k", "claude-opus-5.6", 1, 530, cf_530_html)
+    is_open, rem = b.is_open("pix4k", "claude-opus-5.6", 1)
+    assert is_open is True
+    assert 55.0 <= rem <= 61.0
+    assert b.status_extras()["dimmed"] == []
+
+    # Simulate expiry -> HALF_OPEN probe -> second 530 escalates exponentially to 120s.
+    entry = b.state["pix4k/claude-opus-5.6/1"]
+    entry["open_until"] = time.time() - 1.0
+    is_open_after, _ = b.is_open("pix4k", "claude-opus-5.6", 1)
+    assert is_open_after is False
+    assert entry["state"] == "HALF_OPEN"
+
+    b.record_outcome("pix4k", "claude-opus-5.6", 1, 530, cf_530_html)
+    # Duplicate same-turn record_outcome (e.g. obs.log_request + _mark_conn_failed_for_retry)
+    # must NOT double-escalate half_open_failures.
+    b.record_outcome("pix4k", "claude-opus-5.6", 1, 530, cf_530_html)
+    is_open_re, rem_re = b.is_open("pix4k", "claude-opus-5.6", 1)
+    assert is_open_re is True
+    assert 115.0 <= rem_re <= 121.0
+    assert entry["half_open_failures"] == 1
+
+    # Recovery resets half_open_failures cleanly.
+    b.record_outcome("pix4k", "claude-opus-5.6", 1, 200, "")
+    assert entry["state"] == "CLOSED"
+    assert entry["half_open_failures"] == 0
+
+
+def test_combo_resolver_skips_circuit_open_single_key_leaf_and_readmits_on_expiry(monkeypatch):
+    import app.circuit_breaker as cb_mod
+    from app.routing.combo_resolver import advance_combo_retry, resolve_combo
+
+    cfg = {
+        "error_prevention": {"enabled": False},
+        "circuit_breaker": {"enabled": True, "failure_threshold": 3, "recovery_timeout": 30},
+        "providers": {
+            "pix4k": {
+                "connections": [
+                    {"name": "Free", "enabled": False, "api_key": "k-free"},
+                    {"name": "500cr", "enabled": True, "api_key": "k-paid"},
+                ],
+                "models": [{"id": "claude-opus-5.6", "enabled": True}],
+            },
+            "bansogratis": {
+                "connections": [{"name": "Primary", "enabled": True, "api_key": "k-banso"}],
+                "models": [{"id": "claude-opus-5.5", "enabled": True}],
+            },
+            "bslforge": {
+                "connections": [{"name": "Forge", "enabled": True, "api_key": "k-forge"}],
+                "models": [{"id": "qoder-paid/sonus-opus-5.5", "enabled": True}],
+            },
+        },
+        "combos": [
+            {
+                "alias": "Claude-Opus-5.5",
+                "strategy": "fallback",
+                "chain": [
+                    {"provider": "pix4k", "model": "claude-opus-5.6", "thinking": "high"},
+                    {"provider": "bansogratis", "model": "claude-opus-5.5", "thinking": "high"},
+                    {"provider": "bslforge", "model": "qoder-paid/sonus-opus-5.5", "thinking": "high"},
+                ],
+            }
+        ],
+    }
+    b = CircuitBreaker(cfg)
+    monkeypatch.setattr(cb_mod, "_breaker", b)
+
+    # Strike 1 HTTP 530 on pix4k + 503 busy queue on bansogratis -> both OPEN.
+    b.record_outcome("pix4k", "claude-opus-5.6", 1, 530, "<title>Cloudflare Tunnel error | kiro.pix4k.com</title>")
+    b.record_outcome("bansogratis", "claude-opus-5.5", 0, 503, "rate limit: queue full")
+
+    res = resolve_combo("Claude-Opus-5.5", None, cfg, {})
+    assert res.matched is True
+    assert res.provider_name == "bslforge"
+    assert res.target_model == "qoder-paid/sonus-opus-5.5"
+
+    # advance_combo_retry on an already-expanded snapshot chain also skips OPEN leaves.
+    retry_state = {
+        "chain": [
+            ("claude-opus-5.6", "pix4k", "high"),
+            ("claude-opus-5.5", "bansogratis", "high"),
+            ("qoder-paid/sonus-opus-5.5", "bslforge", "high"),
+        ],
+        "idx": 0,
+    }
+    adv = advance_combo_retry(retry_state, cfg, combo_alias="Claude-Opus-5.5")
+    assert adv.exhausted is False
+    assert adv.provider_name == "bslforge"
+    assert adv.target_model == "qoder-paid/sonus-opus-5.5"
+    assert retry_state["idx"] == 2
+
+    # Once pix4k's cooldown expires, resolve_combo transitions OPEN -> HALF_OPEN
+    # and re-admits pix4k as primary for a 1-shot recovery probe (synchronous / no event loop).
+    b.state["pix4k/claude-opus-5.6/1"]["open_until"] = time.time() - 1.0
+    res_probe = resolve_combo("Claude-Opus-5.5", None, cfg, {})
+    assert res_probe.provider_name == "pix4k"
+    assert res_probe.target_model == "claude-opus-5.6"
+
+
+def test_async_background_tunnel_probe_prevents_foreground_530_and_auto_recovers(monkeypatch):
+    import asyncio
+    import app.circuit_breaker as cb_mod
+    from app.routing.combo_resolver import resolve_combo
+
+    cfg = {
+        "error_prevention": {"enabled": False},
+        "circuit_breaker": {"enabled": True, "failure_threshold": 3, "recovery_timeout": 30},
+        "providers": {
+            "pix4k": {
+                "connections": [
+                    {"name": "500cr", "enabled": True, "api_key": "k-paid", "base_url": "https://kiro.pix4k.com"},
+                ],
+                "models": [{"id": "claude-opus-5.6", "enabled": True}],
+            },
+            "bslforge": {
+                "connections": [{"name": "Forge", "enabled": True, "api_key": "k-forge", "base_url": "http://127.0.0.1:6970"}],
+                "models": [{"id": "qoder-paid/sonus-opus-5.5", "enabled": True}],
+            },
+        },
+        "combos": [
+            {
+                "alias": "Claude-Opus-5.5",
+                "strategy": "fallback",
+                "chain": [
+                    {"provider": "pix4k", "model": "claude-opus-5.6", "thinking": "high"},
+                    {"provider": "bslforge", "model": "qoder-paid/sonus-opus-5.5", "thinking": "high"},
+                ],
+            }
+        ],
+    }
+
+    async def _run():
+        b = CircuitBreaker(cfg)
+        probe_calls = []
+        tunnel_alive = False
+
+        async def _fake_probe(base_url: str):
+            probe_calls.append(base_url)
+            if not tunnel_alive:
+                return False, "status=530"
+            return True, "status=401"
+
+        b._tunnel_probe_fn = _fake_probe
+        monkeypatch.setattr(cb_mod, "_breaker", b)
+
+        # Initial 530 opens pix4k as tunnel_down.
+        b.record_outcome("pix4k", "claude-opus-5.6", 0, 530, "Cloudflare Tunnel error | Error 1033")
+
+        # Expire open_until while tunnel is STILL down: inside an active asyncio loop,
+        # resolve_combo MUST keep skipping pix4k (zero foreground 530 leak!) and
+        # probe kiro.pix4k.com silently in the background.
+        b.state["pix4k/claude-opus-5.6/0"]["open_until"] = time.time() - 1.0
+        res_still_down = resolve_combo("Claude-Opus-5.5", None, cfg, {})
+        assert res_still_down.provider_name == "bslforge"
+        await asyncio.sleep(0.02)
+        assert probe_calls == ["https://kiro.pix4k.com"]
+        assert b.state["pix4k/claude-opus-5.6/0"]["state"] == "OPEN"
+        assert b.state["pix4k/claude-opus-5.6/0"]["half_open_failures"] == 1
+
+        # Now tunnel comes back online (GET /v1/models returns 401): expire cooldown,
+        # next combo call skips once while firing background probe, which immediately
+        # transitions pix4k -> CLOSED so subsequent calls route back to pix4k!
+        tunnel_alive = True
+        b.state["pix4k/claude-opus-5.6/0"]["open_until"] = time.time() - 1.0
+        res_during_probe = resolve_combo("Claude-Opus-5.5", None, cfg, {})
+        assert res_during_probe.provider_name == "bslforge"
+        await asyncio.sleep(0.02)
+        assert len(probe_calls) == 2
+        assert b.state["pix4k/claude-opus-5.6/0"]["state"] == "CLOSED"
+
+        res_recovered = resolve_combo("Claude-Opus-5.5", None, cfg, {})
+        assert res_recovered.provider_name == "pix4k"
+        assert res_recovered.target_model == "claude-opus-5.6"
+
+    asyncio.run(_run())
+
+

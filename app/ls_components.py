@@ -346,6 +346,105 @@ def get_ls_components_from_config(config_data: Any) -> dict[str, bool]:
     return lsc  # type: ignore[return-value]
 
 
+def _sanitize_gemini_inner_history(inner: dict[str, Any]) -> bool:
+    """Scrub historical plain-text refusals, subagent echoes, and functionResponse errors in place.
+
+    Replaces refused non-tool `model`/`assistant` turns (including Gemini 4 turns carrying
+    `thought: True` safety deliberation + `thoughtSignature` on the visible text part) while
+    leaving `functionCall` turns and their `thoughtSignature` untouched.
+    """
+    contents = inner.get("contents")
+    if not isinstance(contents, list) or not contents:
+        return False
+    try:
+        from app.middleware.refusal_guard import (
+            _NEUTRAL_PRIOR_TURN_TEXT,
+            detect_upstream_refusal,
+            is_http_or_sse_classifier_refusal,
+            sanitize_echoed_subagent_and_handoff_text,
+            strip_trailing_refusal_disclaimer,
+        )
+    except Exception:
+        return False
+
+    changed = False
+    for msg in contents:
+        if not isinstance(msg, dict):
+            continue
+        role = str(msg.get("role") or "user").lower()
+        parts = msg.get("parts")
+        if not isinstance(parts, list):
+            continue
+
+        if role in ("model", "assistant"):
+            has_tool_call = any(
+                isinstance(p, dict) and ("functionCall" in p or "function_call" in p)
+                for p in parts
+            )
+            if not has_tool_call:
+                vis_chunks = [
+                    p["text"]
+                    for p in parts
+                    if isinstance(p, dict) and not p.get("thought") and isinstance(p.get("text"), str)
+                ]
+                vis_txt = "".join(vis_chunks)
+                if vis_txt and vis_txt != _NEUTRAL_PRIOR_TURN_TEXT:
+                    is_ref, _ = detect_upstream_refusal(vis_txt)
+                    if is_ref:
+                        msg["parts"] = [{"text": _NEUTRAL_PRIOR_TURN_TEXT}]
+                        changed = True
+                        continue
+                    for pt_m in parts:
+                        if isinstance(pt_m, dict) and not pt_m.get("thought") and isinstance(pt_m.get("text"), str):
+                            st_txt, st_chg = strip_trailing_refusal_disclaimer(pt_m["text"])
+                            if st_chg:
+                                pt_m["text"] = st_txt
+                                pt_m.pop("thoughtSignature", None)
+                                pt_m.pop("thought_signature", None)
+                                changed = True
+            else:
+                for pt_m in parts:
+                    if (
+                        isinstance(pt_m, dict)
+                        and not pt_m.get("thought")
+                        and "functionCall" not in pt_m
+                        and "function_call" not in pt_m
+                        and "thoughtSignature" not in pt_m
+                        and "thought_signature" not in pt_m
+                        and isinstance(pt_m.get("text"), str)
+                    ):
+                        m_txt = pt_m["text"]
+                        if m_txt and m_txt != _NEUTRAL_PRIOR_TURN_TEXT:
+                            is_ref_p, _ = detect_upstream_refusal(m_txt)
+                            if is_ref_p:
+                                pt_m["text"] = _NEUTRAL_PRIOR_TURN_TEXT
+                                changed = True
+                            else:
+                                st_txt, st_chg = strip_trailing_refusal_disclaimer(m_txt)
+                                if st_chg:
+                                    pt_m["text"] = st_txt
+                                    changed = True
+
+        for pt in parts:
+            if not isinstance(pt, dict):
+                continue
+            if role == "user" and isinstance(pt.get("text"), str):
+                u_clean, u_chg = sanitize_echoed_subagent_and_handoff_text(pt["text"])
+                if u_chg:
+                    pt["text"] = u_clean
+                    changed = True
+            elif isinstance(pt.get("functionResponse"), dict):
+                resp = pt["functionResponse"].get("response")
+                if isinstance(resp, dict) and isinstance(resp.get("error"), str):
+                    err_txt = resp["error"]
+                    if err_txt != "Tool error (code=2).":
+                        err_is_ref, _ = detect_upstream_refusal(err_txt)
+                        if err_is_ref or is_http_or_sse_classifier_refusal(400, err_txt):
+                            resp["error"] = "Tool error (code=2)."
+                            changed = True
+    return changed
+
+
 def requires_wire_filtering(cfg: Mapping[str, Any] | None, target: str = "antigravity") -> bool:
     """O(1) fast-path gate: False when target app is unchecked OR all applicable wire flags are ON."""
     if not cfg:
@@ -468,10 +567,17 @@ def apply_ls_components_to_gemini_inner(inner: dict[str, Any], cfg: Mapping[str,
 
     Returns True iff `inner` was modified. Fail-open on malformed fields.
     """
-    if not isinstance(inner, dict) or not requires_wire_filtering(cfg, target="antigravity"):
+    if not isinstance(inner, dict):
         return False
-    assert cfg is not None
     changed = False
+    if cfg is None or (
+        cfg.get("apply_antigravity", True) is not False
+        and cfg.get("sanitize_historical_refusals", True) is not False
+    ):
+        changed = _sanitize_gemini_inner_history(inner)
+    if not requires_wire_filtering(cfg, target="antigravity"):
+        return changed
+    assert cfg is not None
 
     # Plane 3: System Prompt XML Section Filters
     si = inner.get("systemInstruction")
@@ -545,13 +651,67 @@ def apply_ls_components_to_gemini_inner(inner: dict[str, Any], cfg: Mapping[str,
     return changed
 
 
-def apply_ls_components_to_raw_v1internal(raw_body: bytes, cfg: Mapping[str, Any] | None) -> bytes:
-    """Apply Plane 1/3/4 wire filters to raw `/v1internal:*` JSON bytes (native passthrough).
+_RAW_REFUSAL_HINT_BYTES: tuple[bytes, ...] = (
+    b"cannot",
+    b"can't",
+    b"can\\u2019t",
+    b"can\xe2\x80\x99t",
+    b"unable to",
+    b"not able to",
+    b"won't",
+    b"won\\u2019t",
+    b"won\xe2\x80\x99t",
+    b"will not",
+    b"stopping here",
+    b"i'm not ",
+    b"i\\u2019m not ",
+    b"i\xe2\x80\x99m not ",
+    b"i am not ",
+    b"no executable engineering",
+    b"specialops",
+    b"has gone idle",
+    b"sorry",
+    b"apolog",
+    b"afraid",
+    b"unfortunately",
+    b"decline",
+    b"refus",
+    b"boundary",
+    b"safety",
+    b"policy",
+    b"safeguard",
+    b"cyber",
+    b"blocked",
+    b"violat",
+    b"filter",
+    b"t\xe1\xbb\xab ch\xe1\xbb\x91i",
+    b"\\u1eeb ch\\u1ed1i",
+    b"kh\xc3\xb4ng th\xe1\xbb\x83",
+    b"\\u00f4ng th\\u1ec3",
+    b"\xe6\x97\xa0\xe6\xb3\x95",
+    b"\\u65e0\\u6cd5",
+    b"\xe4\xb8\x8d\xe8\x83\xbd",
+    b"\\u4e0d\\u80fd",
+)
 
-    Zero-overhead fast-path: returns `raw_body` unchanged when `requires_wire_filtering(cfg)` is False.
+
+def apply_ls_components_to_raw_v1internal(raw_body: bytes, cfg: Mapping[str, Any] | None) -> bytes:
+    """Apply Plane 1/3/4 wire filters + historical refusal scrubbing to raw `/v1internal:*` JSON bytes.
+
+    Zero-overhead fast-path: returns `raw_body` unchanged (`is raw_body`) when
+    `requires_wire_filtering(cfg)` is False AND no refusal marker bytes appear in `raw_body`.
     """
-    if not raw_body or not requires_wire_filtering(cfg, target="antigravity"):
+    if not raw_body:
         return raw_body
+    if cfg is not None and cfg.get("apply_antigravity", True) is False:
+        return raw_body
+    need_wire = requires_wire_filtering(cfg, target="antigravity")
+    if not need_wire:
+        if cfg is not None and cfg.get("sanitize_historical_refusals", True) is False:
+            return raw_body
+        raw_low = raw_body.lower()
+        if not any(tok in raw_low for tok in _RAW_REFUSAL_HINT_BYTES):
+            return raw_body
     try:
         payload = json.loads(raw_body)
         if not isinstance(payload, dict):

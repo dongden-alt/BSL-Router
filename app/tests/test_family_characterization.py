@@ -125,7 +125,7 @@ def test_registry_matches_legacy_for_all_config_models(effort):
         # K2.7-code/K2.6 don't allow temperature modification. The new
         # _sanitize_k2 strips them unconditionally (matching K3/Qwen).
         # See test_family_divergences.py::test_k2_strips_forbidden_sampling_params.
-        if "kimi" in f_val and "kimi-k3" not in f_val:
+        if re.search(r"kimi|k2\.|moonshot", f_val) and "kimi-k3" not in f_val:
             continue
 
         # K3 with effort='medium' is a DELIBERATE divergence: legacy
@@ -148,7 +148,7 @@ def test_registry_matches_legacy_for_all_config_models(effort):
         # ZERO branches for them, so EVERY emission is a deliberate divergence locked
         # in test_family_divergences.py (Divergence 5). Skip all efforts, not just OFF.
         if any(kw in f_val for kw in (
-            "doubao", "hy3", "hunyuan",
+            "doubao", "hy3", "hy4", "hunyuan",
             "muse-spark", "muse_spark",
             "kat-coder", "kwaipilot",
         )):
@@ -157,19 +157,20 @@ def test_registry_matches_legacy_for_all_config_models(effort):
         # Qwen is a DELIBERATE divergence: the legacy cascade injected
         # reasoning_effort (coercing anything unknown to 'max') for EVERY
         # Qwen model. Per official docs, 3.7 and older are boolean-only
-        # (no effort enum), and 3.8-max's enum is {low, medium, xhigh} —
-        # legacy's 'max'/'high' are 400s there. The new contract is
-        # version-aware; see test_qwen_thinking_levels.py.
+        # (no effort enum), 3.8-max's enum is {low, medium, xhigh}, and
+        # qwen4-max's enum is {low, high, xhigh} — legacy's 'max'/'high'
+        # are 400s on 3.8 and 'medium'/'max' are invalid on 4-max.
+        # See test_qwen_thinking_levels.py.
         if re.search(r"qwen(?!coder)", f_val):
             continue
 
-        # GLM-5.3 is a DELIBERATE divergence at EVERY effort value (1210 fix):
-        # off/auto/"" force enabled+low, enable/adaptive coerce to
-        # enabled+high, and graded efforts map into low/high/max.
-        # Legacy produced disabled/missing/switch-word payloads that the
-        # upstream rejects with code 1210. Full lock:
+        # GLM-5.3 / GLM-5.4 are DELIBERATE divergences at EVERY effort value
+        # (1210 fix + official GLM-5.4 parity): off/auto/"" force enabled+low,
+        # enable/adaptive coerce to enabled+high, and graded efforts map into
+        # low/high/max. Legacy produced disabled/missing/switch-word payloads
+        # that upstream rejects with code 1210. Full lock:
         # test_official_thinking_parity.py + test_thinking_vocab_fixes.py.
-        if re.search(r"glm-5\.3", f_val):
+        if re.search(r"glm-5[.-][34]", f_val):
             continue
 
         # GLM-5.2 graded path is deliberate (Divergence 6 / official parity):
@@ -189,7 +190,7 @@ def test_registry_matches_legacy_for_all_config_models(effort):
         # fable-?5 pattern matched 5.1 ids and emitted effort='adaptive' raw).
         # Graded efforts remain legacy-compatible but are fully locked in
         # test_fable_51_thinking.py + test_family_divergences.py.
-        if re.search(r"fable-?5[.-]1|mythos-?5[.-]1", f_val):
+        if re.search(r"fable-?5[.-][12]|mythos-?5[.-][12]", f_val):
             continue
 
         # Grok is a deliberate divergence (Divergence 7 / official parity):
@@ -199,12 +200,21 @@ def test_registry_matches_legacy_for_all_config_models(effort):
         if re.search(r"grok|xai", f_val) and "non-reasoning" not in f_val:
             continue
 
-        # DeepSeek-v4 is a deliberate divergence: legacy (and the original
-        # family contract) emitted output_config.effort as a third thinking
-        # shape. Live x5m5x 400s that field as "未知请求字段：output_config".
-        # New contract is dual_shape (thinking + reasoning_effort only).
-        # See test_family_divergences.py::test_deepseek_v4_omits_output_config.
-        if re.search(r"deepseek-v4", f_val, re.IGNORECASE):
+        # DeepSeek-v4 / deepseek-flash is a deliberate divergence: legacy (and
+        # the original family contract) emitted output_config.effort as a third
+        # thinking shape, and missed the official deepseek-flash alias + explicit
+        # off -> thinking:{type:disabled}. Full lock: test_official_thinking_parity.py
+        # + test_family_divergences.py::test_deepseek_v4_omits_output_config.
+        if re.search(r"deepseek[-/](?:v4|flash)", f_val, re.IGNORECASE):
+            continue
+
+        # MiniMax M3.1-Flash / M4 and Xiaomi MiMo-V2.6 are DELIBERATE divergences
+        # (official 2026 vendor docs): M3.1-Flash/M4 accept transport-aware
+        # graded effort {low,medium,high,xhigh,max} (always-on; disabled/none 400s),
+        # while MiMo-V2.6 is binary thinking:{type:enabled|disabled} (off disables).
+        # MiniMax-M3 / M2.x and MiMo-V2.5 remain legacy-identical.
+        # Full lock: test_official_thinking_parity.py + test_family_conformance.py.
+        if re.search(r"minimax[-_/\s]*m?(?:3[.-]1|4)(?![0-9.])|mimo-?v?2[.-]6", f_val, re.IGNORECASE):
             continue
 
         # GPT-6 (Astra) is a DELIBERATE divergence: the legacy `gpt-?5`
@@ -243,11 +253,12 @@ def test_registry_matches_legacy_for_all_config_models(effort):
         if re.search(r"step-?5", f_val):
             continue
 
-        # Nemotron, Kimi K2-Horizon, and Particle are DELIBERATE divergences
+        # Nemotron, Kimi K2-Horizon, Particle, and Laguna are DELIBERATE divergences
         # added with dedicated family contracts (legacy cascade had no matching
         # branch or treated K2-Horizon under legacy Kimi K2 boolean rules).
-        # Full lock: test_nemotron_k2_horizon_thinking.py + test_particle_thinking.py.
-        if re.search(r"nemotron|k2(?:\.\d+)?-horizon|particle", f_val, re.IGNORECASE):
+        # Full lock: test_nemotron_k2_horizon_thinking.py + test_particle_thinking.py
+        # + test_laguna_thinking.py.
+        if re.search(r"nemotron|k2(?:\.\d+)?-horizon|particle|\blaguna\b", f_val, re.IGNORECASE):
             continue
 
         legacy_payload = legacy_apply_thinking(_base_payload(), f_val, effort)
@@ -387,7 +398,7 @@ def test_no_contract_writes_outside_owned_keys():
             row_allowed = set(allowed)
             if re.search(r"qwen(?!coder)", f_val):
                 row_allowed |= qwen_sampling_fills
-            if re.search(r"hunyuan|hy3", f_val):
+            if re.search(r"hunyuan|hy[34]", f_val):
                 row_allowed |= hunyuan_sampling_fills
             unexpected = written - row_allowed
             assert not unexpected, (

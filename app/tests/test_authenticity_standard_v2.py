@@ -457,3 +457,35 @@ def test_sink_is_optional_and_return_value_unchanged(monkeypatch):
                                    "knowledge_bank", "discriminator",
                                    "spatial_curve", "hard_series",
                                    "tier_splitter"}
+
+
+def test_call_with_backoff_retries_router_sse_combo_error_banner(monkeypatch):
+    """HTTP 200 streamed responses carrying BSL Router's synthetic combo-failure
+    banner must be downgraded to 429/502 and retried, never graded as output."""
+    monkeypatch.setattr(v2, "_MIN_INTERVAL", 0.0)
+    calls = {"n": 0}
+
+    def handler(req):
+        calls["n"] += 1
+        if calls["n"] == 1:
+            return httpx.Response(200, json={
+                "choices": [{"message": {
+                    "content": "[BSL Router] All combo chain entries failed for 'm'. Last: upstream 429 (session_busy)"
+                }}]
+            })
+        return httpx.Response(200, json={
+            "choices": [{"message": {"content": "ANSWER: 42"}}]
+        })
+
+    async def go():
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as c:
+            return await v2.call_with_backoff(
+                c, "http://x", "k", "m",
+                {"id": "hj_hard_visual_0", "prompt": "hi", "max_tokens": 64},
+                timeout_s=10, gaps=(0.0,),
+            )
+
+    r = _run(go())
+    assert calls["n"] == 2
+    assert r.status_code == 200
+    assert r.content == "ANSWER: 42"

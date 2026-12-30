@@ -50,7 +50,7 @@ def test_resolve_routable_maps_case():
 def test_canonical_anchors_all_legal():
     for name, lane in L.CANONICAL_ANCHORS.items():
         assert L.lane_violation(lane) is None, (name, lane)
-    assert len(L.CANONICAL_ANCHORS) == 19
+    assert len(L.CANONICAL_ANCHORS) == 21
 
 
 def test_deepseek_flash_exact_lane_only():
