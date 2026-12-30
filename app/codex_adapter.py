@@ -42,10 +42,11 @@ def _resolve_effort(upstream_payload: dict) -> str:
     provider-format transform (see the kiro transform point in main.py).
     We inspect the conventional keys in order and normalize to the Codex
     vocabulary: minimal→low, max→xhigh, default medium.
-    For GPT-Sol models (gpt-5.6-sol, gpt-6.1-sol), max remains max.
+    For GPT-Sol models (gpt-5.6-sol, gpt-6.1-sol, gpt-6.2-sol) and GPT-6 Codex
+    models (gpt-6.2-astra, gpt-6.1-terra, gpt-6-astra, gpt-6-luna), max remains max.
     """
     model_name = str(upstream_payload.get("model") or "").strip().lower()
-    is_sol = "sol" in model_name
+    is_sol = "sol" in model_name or bool(re.search(r"gpt-?6", model_name))
 
     for key in _EFFORT_KEYS:
         val = upstream_payload.get(key)
@@ -422,6 +423,9 @@ def classify_codex_error_status(err_obj: Any, msg: str = "", default_status: int
         "invalid schema", "invalid_schema", "invalid_request", "invalid_function",
         "not of type", "unsupported", "model_not_found", "context_length",
         "string_above_max_length", "missing required", "bad_request",
+        # "The 'X' model is not supported when using Codex with a ChatGPT plan"
+        # is a deterministic client error (stale model id), never an overload.
+        "model is not supported", "model_not_supported",
     )):
         return 400
     if any(m in combined for m in ("invalid_api_key", "unauthorized", "authentication", "token_expired", "auth")):

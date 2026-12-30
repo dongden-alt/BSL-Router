@@ -33,7 +33,16 @@ def _get_probe_url(base_url: str, provider_format: str) -> str | None:
             return f"{base}/models"
         return f"{base}/v1/models"
     elif provider_format == "gemini":
-        return f"{base}/v1beta/models"
+        # Google Generative Language API (AI Studio). The router default base is
+        # the OpenAI-compat surface (.../v1beta/openai); models.list lives on the
+        # native surface one level up. Accept an explicit connection base_url in
+        # any of these shapes without ever doubling the version segment.
+        _native = base
+        if _native.endswith("/openai"):
+            _native = _native[: -len("/openai")]
+        if _native.endswith(("/v1beta", "/v1alpha", "/v1")):
+            return f"{_native}/models"
+        return f"{_native}/v1beta/models"
     elif provider_format == "kiro":
         return None  # No models endpoint
     else:
@@ -49,17 +58,48 @@ def _get_auth_headers(provider_id: str, provider_config: dict) -> dict[str, str]
     headers = {"Content-Type": "application/json", "Accept": "application/json"}
 
     # Try first enabled connection
-    connections = provider_config.get("connections", [])
+    # Guard: provider_config / connections may be malformed (None, bare string,
+    # non-dict entries). Skip unusable shapes instead of crashing the probe.
+    if not isinstance(provider_config, dict):
+        provider_config = {}
+    connections = provider_config.get("connections", []) or []
+    if not isinstance(connections, list):
+        connections = []
     active_conn: dict = {}
     for conn in connections:
+        if not isinstance(conn, dict):
+            continue
         if not conn.get("enabled", True):
             continue
         api_key = conn.get("api_key", "")
         if api_key:
-            # Determine auth scheme by provider_id
+            # Connections persist secrets as the Fernet/DPAPI ``enc:`` envelope.
+            # Decrypt before the key leaves the process; plaintext passes through
+            # unchanged. Without this the ciphertext itself is sent upstream and
+            # every provider answers 400/401 "API key not valid".
+            try:
+                from app.crypto import decrypt_value
+
+                api_key = decrypt_value(str(api_key))
+            except Exception:
+                pass
+            if isinstance(api_key, str) and api_key.startswith("enc:"):
+                # Still ciphertext: decryptor unavailable/failed. Never leak the
+                # envelope upstream — report a config error instead.
+                return headers
+            # Determine auth scheme by provider_id / wire format
             if provider_id in ("claude", "anthropic"):
                 headers["x-api-key"] = api_key
                 headers["anthropic-version"] = "2023-06-01"
+            elif (provider_config.get("format") or "").lower() == "gemini":
+                # Google Generative Language API authenticates API keys through
+                # x-goog-api-key; "Authorization: Bearer" is for OAuth2 access
+                # tokens only, so a Bearer-only probe gets 401/403 from Google.
+                headers["x-goog-api-key"] = api_key
+                _gemini_base = (_get_provider_base_url(provider_id, provider_config) or "").lower()
+                if "googleapis.com" not in _gemini_base:
+                    # Non-Google Gemini-format proxy: keep Bearer as well.
+                    headers["Authorization"] = f"Bearer {api_key}"
             else:
                 headers["Authorization"] = f"Bearer {api_key}"
             active_conn = conn
@@ -94,8 +134,15 @@ def _get_stealth_ua(provider_id: str, main_module=None) -> str | None:
 
 def _get_provider_base_url(provider_id: str, provider_config: dict, main_module=None) -> str:
     """Resolve the base URL for a provider."""
+    # Guard: provider_config / connections may be malformed (None, bare string,
+    # non-dict entries). Normalise so URL resolution cannot raise.
+    if not isinstance(provider_config, dict):
+        provider_config = {}
+    _conns = provider_config.get("connections", []) or []
     # Check connections for base_url
-    for conn in provider_config.get("connections", []):
+    for conn in (_conns if isinstance(_conns, list) else []):
+        if not isinstance(conn, dict):
+            continue
         if conn.get("enabled", True) and conn.get("base_url"):
             return conn["base_url"]
     
@@ -147,8 +194,9 @@ async def discover_models(
     if provider_id in _STATIC_ONLY_PROVIDERS:
         # Return models from config
         static_models = []
-        for m in provider_config.get("models", []):
-            if m.get("enabled", True):
+        _static_rows = provider_config.get("models", []) or []
+        for m in (_static_rows if isinstance(_static_rows, list) else []):
+            if isinstance(m, dict) and m.get("enabled", True):
                 static_models.append({"id": m.get("id"), "object": "model", "owned_by": provider_id})
         return {
             "provider": provider_id,
@@ -188,7 +236,13 @@ async def discover_models(
         headers["User-Agent"] = stealth_ua
     
     try:
-        resp = await http_client.get(probe_url, headers=headers, timeout=15.0)
+        _is_gemini = (provider_format or "").lower() == "gemini"
+        resp = await http_client.get(
+            probe_url,
+            headers=headers,
+            timeout=15.0,
+            params={"pageSize": 1000} if _is_gemini else None,
+        )
         if resp.status_code != 200:
             return {
                 "provider": provider_id,
@@ -199,6 +253,26 @@ async def discover_models(
             }
         
         data = resp.json()
+        # Gemini models.list is paginated (nextPageToken; default page size 50):
+        # follow every page so discovery returns the complete upstream catalogue.
+        if _is_gemini and isinstance(data, dict):
+            _page_token = data.get("nextPageToken")
+            _pages = 0
+            while isinstance(_page_token, str) and _page_token and _pages < 20:
+                _pages += 1
+                _next = await http_client.get(
+                    probe_url,
+                    headers=headers,
+                    timeout=15.0,
+                    params={"pageSize": 1000, "pageToken": _page_token},
+                )
+                if _next.status_code != 200:
+                    break
+                _page = _next.json()
+                if not isinstance(_page, dict) or not isinstance(_page.get("models"), list):
+                    break
+                data.setdefault("models", []).extend(_page["models"])
+                _page_token = _page.get("nextPageToken")
         models = []
         
         # OpenAI format: {"data": [{"id": "..."}, ...]}
@@ -213,12 +287,14 @@ async def discover_models(
         
         # Gemini format: {"models": [{"name": "models/gemini-pro"}, ...]}
         elif isinstance(data, dict) and "models" in data:
+            _seen_ids: set[str] = set()
             for m in data["models"]:
                 model_name = m.get("name", "") if isinstance(m, dict) else str(m)
                 # Strip "models/" prefix
                 if model_name.startswith("models/"):
                     model_name = model_name[7:]
-                if model_name:
+                if model_name and model_name not in _seen_ids:
+                    _seen_ids.add(model_name)
                     models.append({"id": model_name, "object": "model", "owned_by": provider_id})
         
         # Cache results

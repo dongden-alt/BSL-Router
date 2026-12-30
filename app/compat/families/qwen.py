@@ -13,17 +13,21 @@ Official source: https://docs.qwencloud.com/developer-guides/text-generation/thi
                         the model cannot honor, so we omit the field instead.
 
   Axis 2 — `reasoning_effort` (enum). Published PER MODEL, not per vendor.
+           qwen4-max   accepts exactly {low, high, xhigh}; default high.
+                       There is NO `medium` and NO `max`.
            qwen3.8-max accepts exactly {low, medium, xhigh}; default xhigh.
-           There is NO `high` and NO `max`. Older generations publish no enum
-           at all, so sending one is out-of-contract.
+                       There is NO `high` and NO `max`.
+           Older generations publish no enum at all, so sending one is
+           out-of-contract.
 
 Operator-facing ladder (mirrored in app/static/app.js getThinkingSpec):
 
+    qwen4-max               off / enable / low / high / xhigh
     qwen3.8-max             off / enable / low / medium / xhigh
     qwen3.7-max and older   off / enable
 
 Anything outside a model's published enum is CLAMPED, never passed through —
-see _V38_ALIASES for the rationale on direction.
+see _V4_ALIASES and _V38_ALIASES for the rationale on direction.
 
 Two defects this module previously shipped, both now covered by
 app/tests/test_qwen_thinking_levels.py:
@@ -63,6 +67,7 @@ why this contract outranks it — previously guaranteed only by elif order.
 """
 from __future__ import annotations
 
+import math
 import re
 from typing import Any, Dict, Optional
 
@@ -71,6 +76,15 @@ from app.compat.families._base import Contract, Provenance, ProvenanceRecord, Th
 SOURCE = "families/qwen.py"
 
 # ── Axis 2: published effort enums ───────────────────────────────────────
+# qwen4-max, per official Alibaba docs (help.aliyun.com/en/model-studio/qwen4-max):
+# "options: low, high, xhigh; default high". NO `medium`, NO `max`.
+_V4_EFFORTS = ("low", "high", "xhigh")
+_V4_ALIASES = {
+    "minimal": "low",
+    "medium": "high",
+    "max": "xhigh",
+}
+
 # qwen3.8-max, per official docs: "options: low, medium, xhigh; default xhigh".
 _V38_EFFORTS = ("low", "medium", "xhigh")
 
@@ -124,10 +138,19 @@ _FORBIDDEN_SAMPLING = ("frequency_penalty", "n")
 _FORBIDDEN_OBJECTS = ("thinking", "output_config", "reasoning")
 
 # ── Version / mode detection ─────────────────────────────────────────────
+# Matches qwen4-max, qwen-4-max, coding-qwen4-max-preview, Qwen4-Max, ...
+# Excludes parameter-size suffixes like qwen-4b / qwen4b.
+_V4_RE = re.compile(r"qwen-?4(?![0-9.]*b\b)", re.IGNORECASE)
+_OPENROUTER_ROUTE_RE = re.compile(r"(?:^|/)(?:openrouter|open-router)(?:/|$)", re.IGNORECASE)
 # Matches qwen3.8-max, qwen3.8-max-preview, qwen-3.8-max, Qwen3.8-Max, ...
 _V38_RE = re.compile(r"qwen-?3\.8", re.IGNORECASE)
 # Thinking-only SKUs: reasoning cannot be disabled.
 _ALWAYS_ON_RE = re.compile(r"thinking", re.IGNORECASE)
+
+
+def _is_v4(f_val: str) -> bool:
+    """True for the Qwen4 generation (effort enum: low / high / xhigh)."""
+    return bool(_V4_RE.search(f_val or ""))
 
 
 def _is_v38(f_val: str) -> bool:
@@ -138,6 +161,19 @@ def _is_v38(f_val: str) -> bool:
 def _is_always_on(f_val: str) -> bool:
     """True for `*-thinking` SKUs, where thinking cannot be turned off."""
     return bool(_ALWAYS_ON_RE.search(f_val or ""))
+
+
+def _clamp_v4_effort(word: str) -> Optional[str]:
+    """Resolve a requested tier onto qwen4-max's published enum (low/high/xhigh).
+
+    Returns None when no specific depth was requested (or the word is not a
+    depth at all), in which case the effort field is omitted and the model
+    applies its own default of `high`.
+    """
+    w = (word or "").strip().lower()
+    if w in _V4_EFFORTS:
+        return w
+    return _V4_ALIASES.get(w)
 
 
 def _clamp_v38_effort(word: str) -> Optional[str]:
@@ -188,17 +224,26 @@ def _apply(
     # ── Thinking ON ──────────────────────────────────────────────────────
     values["enable_thinking"] = True
 
-    if not _is_v38(ctx.f_val):
+    is_v4 = _is_v4(ctx.f_val)
+    is_v38 = _is_v38(ctx.f_val)
+    if not is_v4 and not is_v38:
         # Hybrid generations (3.7 and earlier) publish no effort enum. The
         # boolean is the ONLY reasoning axis; sending an effort is
         # out-of-contract, so strip any that came in from the client.
         values["reasoning_effort"] = None
         return prov.apply(payload, contract, "enable_thinking_bool", values)
 
-    depth = None if effort in _ENABLE_WORDS else _clamp_v38_effort(effort)
+    if effort in _ENABLE_WORDS:
+        depth = None
+    elif is_v4:
+        depth = _clamp_v4_effort(effort)
+    else:
+        depth = _clamp_v38_effort(effort)
+
     if depth is None:
         # `enable`/`adaptive`, or an unrecognized word: thinking on at the
-        # model's own default depth (xhigh). Drop any stale/invalid effort.
+        # model's own default depth (high for v4, xhigh for v3.8). Drop any
+        # stale/invalid effort.
         values["reasoning_effort"] = None
         return prov.apply(payload, contract, "enable_default_effort", values)
 
@@ -224,8 +269,18 @@ def _sanitize(
     absent. Never override operator/client-set values. Mode is thinking when
     `enable_thinking` is not False; instruct when it is False.
     """
+    # When routed via OpenRouter (aggregator contract at priority 95), preserve
+    # OpenRouter's normalized `reasoning` object and skip DashScope-only
+    # sampling fills (`top_k`/`min_p`/`repetition_penalty`).
+    is_openrouter_route = (
+        any(r.contract_id == "openrouter" for r in prov.records)
+        or bool(_OPENROUTER_ROUTE_RE.search(ctx.f_val or ""))
+    )
+
     removals: Dict[str, Any] = {k: None for k in _FORBIDDEN_SAMPLING}
     for key in _FORBIDDEN_OBJECTS:
+        if is_openrouter_route and key == "reasoning":
+            continue
         removals[key] = None
     payload = prov.apply(payload, contract, "strip_unsupported", removals)
 
@@ -236,11 +291,21 @@ def _sanitize(
     incoming = payload.get("reasoning_effort")
     if isinstance(incoming, str):
         word = incoming.strip().lower()
-        if not _is_v38(ctx.f_val):
+        is_v4 = _is_v4(ctx.f_val)
+        is_v38 = _is_v38(ctx.f_val)
+        if not is_v4 and not is_v38:
             payload = prov.apply(
                 payload, contract, "strip_effort_unsupported", {"reasoning_effort": None}
             )
-        elif word not in _V38_EFFORTS:
+        elif is_v4 and word not in _V4_EFFORTS:
+            clamped = _clamp_v4_effort(word)
+            payload = prov.apply(
+                payload,
+                contract,
+                "clamp_client_effort",
+                {"reasoning_effort": clamped},  # None removes it → model default
+            )
+        elif (not is_v4) and word not in _V38_EFFORTS:
             clamped = _clamp_v38_effort(word)
             payload = prov.apply(
                 payload,
@@ -251,15 +316,29 @@ def _sanitize(
 
     # Official sampling defaults: fill only keys the client/operator left unset.
     # Thinking mode when enable_thinking is not False (True or absent); instruct
-    # when the operator explicitly disabled thinking.
-    defaults = (
-        _INSTRUCT_SAMPLING_DEFAULTS
-        if payload.get("enable_thinking") is False
-        else _THINKING_SAMPLING_DEFAULTS
-    )
-    fills = {k: v for k, v in defaults.items() if k not in payload}
-    if fills:
-        payload = prov.apply(payload, contract, "official_sampling_defaults", fills)
+    # when the operator explicitly disabled thinking. Skip DashScope-specific
+    # defaults on OpenRouter aggregator routes.
+    if not is_openrouter_route:
+        defaults = (
+            _INSTRUCT_SAMPLING_DEFAULTS
+            if payload.get("enable_thinking") is False
+            else _THINKING_SAMPLING_DEFAULTS
+        )
+        fills = {k: v for k, v in defaults.items() if k not in payload}
+        if fills:
+            payload = prov.apply(payload, contract, "official_sampling_defaults", fills)
+
+    # Upstream Qwen-compatible validators require top_k to be an integer
+    # (`int64`). JSON numeric input or intermediate normalization can leave an
+    # integral value as a float (e.g. 20.0), which fails with
+    # `Mismatch type int64 with value number ... top_k:20.0`. Normalize only
+    # finite integral floats; fractional values are left untouched rather than
+    # silently rounded.
+    top_k = payload.get("top_k")
+    if isinstance(top_k, float) and math.isfinite(top_k) and top_k.is_integer():
+        payload = prov.apply(
+            payload, contract, "normalize_top_k_int", {"top_k": int(top_k)}
+        )
 
     # Qwen3.8-Max sometimes generates prose like "Tool X does not exist"
     # instead of emitting structured tool_calls.  Inject a brief reminder

@@ -54,7 +54,9 @@ _OPENAI_REASONING_KEYS = (
 )
 
 _AGENTROUTER_FAMILY_RE = re.compile(r"^agentrouter(?:[-_][a-z0-9_]+)?(?:/|$)", re.IGNORECASE)
-_AGENTROUTER_GPT_SOL_OR_61_RE = re.compile(r"gpt-?(?:5(?:\.\d+)?|6\.1)\b", re.IGNORECASE)
+_AGENTROUTER_GPT_SOL_OR_61_RE = re.compile(r"gpt-?(?:5(?:\.\d+)?|6(?:\.[12])?)(?![0-9.])", re.IGNORECASE)
+_GPT6_ASTRA_RE = re.compile(r"gpt-?6.*astra|astra.*gpt-?6", re.IGNORECASE)
+_ASTRA_DISABLE_WORDS = ("none", "off", "disable", "disabled")
 
 
 def _has_function_tools(payload: Dict[str, Any]) -> bool:
@@ -171,6 +173,22 @@ def _apply_gpt5(
         if strip_vals:
             return prov.apply(payload, contract, "tools_reasoning_strip", strip_vals)
         return payload
+
+    # GPT-6 Astra rejects reasoning_effort='none' (400). On effort='auto'/'off'
+    # strip client-injected disable words while leaving valid client effort intact.
+    if _GPT6_ASTRA_RE.search(ctx.f_val or "") and not ctx.effort_is_explicit:
+        astra_strip: Dict[str, Any] = {}
+        existing_re = payload.get("reasoning_effort")
+        if isinstance(existing_re, str) and existing_re.strip().lower() in _ASTRA_DISABLE_WORDS:
+            astra_strip["reasoning_effort"] = None
+        existing_r = payload.get("reasoning")
+        if isinstance(existing_r, dict):
+            r_eff = str(existing_r.get("effort") or "").strip().lower()
+            if r_eff in _ASTRA_DISABLE_WORDS:
+                new_r = {k: v for k, v in existing_r.items() if k != "effort"}
+                astra_strip["reasoning"] = new_r if new_r else None
+        if astra_strip:
+            payload = prov.apply(payload, contract, "astra_strip_disable", astra_strip)
 
     before_effort = payload.get("reasoning_effort")
     before_reasoning = payload.get("reasoning")

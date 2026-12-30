@@ -37,10 +37,15 @@ def _hook(name: str, fallback):
 
 
 def _provider_namespace_info(prov_id: str):
-    """Return (namespace, is_explicit) for a provider."""
+    """Return (namespace, is_explicit) for a provider.
+
+    Null-safe: a bare `providers:` key or provider block in YAML parses to
+    None, so a malformed config falls back to the provider key, never raises.
+    """
     config = _hook("cs_get_config", cs_get_config)()
-    prov = config.get("providers", {}).get(prov_id, {})
-    ns = prov.get("namespace")
+    providers = config.get("providers") if isinstance(config, dict) else None
+    prov = providers.get(prov_id) if isinstance(providers, dict) else None
+    ns = prov.get("namespace") if isinstance(prov, dict) else None
     if isinstance(ns, str) and ns.strip():
         return ns.strip(), True
     return prov_id, False
@@ -107,19 +112,31 @@ def _public_model_id(prov_id: str, raw_id: str) -> str:
 
 
 def _resolve_namespaced_model(model: str):
-    """Resolve a published namespaced ID to (provider_key, raw_model_id)."""
+    """Resolve a published namespaced ID to (provider_key, raw_model_id).
+
+    Null-safe: a bare `providers:` key in YAML parses to None (not {}), and a
+    provider block can itself be null, so every hop is type-checked — a
+    hand-edited config must resolve to "not found", never raise and 500."""
     config = _hook("cs_get_config", cs_get_config)()
     if not isinstance(model, str) or "/" not in model:
         return None, None
-    for prov_id, prov_data in config.get("providers", {}).items():
-        if prov_data.get("hidden"):
+    providers = config.get("providers") if isinstance(config, dict) else None
+    if not isinstance(providers, dict):
+        return None, None
+    for prov_id, prov_data in providers.items():
+        if not isinstance(prov_data, dict) or prov_data.get("hidden"):
             continue
-        for m in prov_data.get("models", []):
+        models = prov_data.get("models")
+        if not isinstance(models, list):
+            continue
+        for m in models:
+            if not isinstance(m, dict):
+                continue
             raw_id = m.get("id")
             if raw_id and _public_model_id(prov_id, raw_id) == model:
                 return prov_id, raw_id
-    for prov_id, prov_data in config.get("providers", {}).items():
-        if prov_data.get("hidden"):
+    for prov_id, prov_data in providers.items():
+        if not isinstance(prov_data, dict) or prov_data.get("hidden"):
             continue
         ns, explicit = _provider_namespace_info(prov_id)
         if explicit and model.startswith(f"{ns}/"):

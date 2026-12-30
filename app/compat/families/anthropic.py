@@ -123,9 +123,9 @@ def _apply_next(
     )
 
 
-# Fable/Mythos 5.1 — matched BEFORE claude-next (priority 76 > 75) so the
-# 5.x adaptive|enabled contract can never capture a 5.1 id.
-_NEXT51_RE = r"fable-?5[.-]1|mythos-?5[.-]1"
+# Fable/Mythos 5.1 & 5.2 — matched BEFORE claude-next (priority 76 > 75) so the
+# 5.x adaptive|enabled contract can never capture a 5.1/5.2 id.
+_NEXT51_RE = r"fable-?5[.-][12]|mythos-?5[.-][12]"
 _F51_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 
 

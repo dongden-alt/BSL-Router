@@ -39,7 +39,7 @@ from app.compat.families._base import Contract, Provenance, ThinkingContext
 
 SOURCE = "families/kimi.py"
 
-_K3_RE = r"kimi-k3"
+_K3_RE = r"kimi-?k3"
 # K3 official docs: only "low", "high", "max" (default "max"). NO "medium".
 _K3_EFFORT_WORDS = ("low", "high", "max")
 

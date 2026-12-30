@@ -233,8 +233,10 @@ _TOOL_NAME_CLEAN_RE = re.compile(r"^([A-Za-z0-9_.:-]+)")
 _PLACEHOLDER_TOOL_NAMES = frozenset({
     "TOOL_NAME",
     "FUNCTION_NAME",
+    "FUNC_NAME",
     "EXAMPLE_TOOL",
     "YOUR_TOOL_NAME",
+    "TOOL",
 })
 
 # Canonical parameter schemas for built-in Antigravity IDE tools.
@@ -538,9 +540,12 @@ def _is_bogus_tool_call(
     tool_schemas: Optional[Dict[str, Any]] = None,
 ) -> bool:
     """Return True if a tool call is a prompt-template placeholder or undeclared noise."""
-    if not name or name.upper() in _PLACEHOLDER_TOOL_NAMES:
+    s = (name or "").strip()
+    if not s or s.upper() in _PLACEHOLDER_TOOL_NAMES:
         return True
-    if not _TOOL_NAME_CLEAN_RE.match(name):
+    if "..." in s or "\u2026" in s or not any(ch.isascii() and ch.isalnum() for ch in s):
+        return True
+    if not _TOOL_NAME_CLEAN_RE.match(s):
         return True
     if isinstance(args, dict) and args == {"arg_name": "arg_value"}:
         return True
@@ -694,16 +699,33 @@ def _inject_tool_metadata(
     aliases: Dict[str, str] = (schema.get("aliases") if isinstance(schema, dict) else None) or {}
     is_strict = bool(schema.get("strict")) if isinstance(schema, dict) else False
 
-    # 1. Remap common lowercase/snake_case parameter aliases when canonical key is absent.
+    # 1. Remap case-insensitive schema properties and common lowercase/snake_case
+    #    parameter aliases when canonical key is absent (e.g. HTML-attribute
+    #    `commandline` -> `CommandLine`, `waitmsbeforeasync` -> `WaitMsBeforeAsync`,
+    #    `toolsummary` -> `toolSummary`).
     #    Only remap when explicit tool_schemas is active or for `run_command` so synthetic
     #    unit tests calling `read_file({"path": "a.py"})` without schemas retain `path`.
-    if aliases and (explicit_schema is not None or clean_name == "run_command"):
-        for alias_key, canonical_key in list(aliases.items()):
-            if alias_key in args and canonical_key in props and alias_key not in props:
-                if canonical_key not in args:
-                    args[canonical_key] = args.pop(alias_key)
-                else:
-                    args.pop(alias_key, None)
+    if explicit_schema is not None or clean_name == "run_command":
+        if props:
+            lower_to_canon = {pk.lower(): pk for pk in props}
+            for k in list(args.keys()):
+                if k not in props:
+                    canon_ci = lower_to_canon.get(k.lower())
+                    if canon_ci:
+                        if canon_ci not in args:
+                            args[canon_ci] = args.pop(k)
+                        else:
+                            args.pop(k, None)
+        if aliases:
+            lower_aliases = {ak.lower(): cv for ak, cv in aliases.items()}
+            for k in list(args.keys()):
+                if k not in props:
+                    canonical_key = aliases.get(k) or lower_aliases.get(k.lower())
+                    if canonical_key and canonical_key in props:
+                        if canonical_key not in args:
+                            args[canonical_key] = args.pop(k)
+                        else:
+                            args.pop(k, None)
 
     # 2. Strip poisoned/hallucinated `toolAction` unless explicitly in tool schema.
     if "toolAction" not in props:
@@ -2012,7 +2034,22 @@ def openai_response_to_gemini(
         and not message.get("tool_calls")
     ):
         _low_c = message["content"].lower()
-        if any(m in _low_c for m in ("ifm|", "<tool_call", "<tool_use", "tool▁calls", "tool|calls", "tool｜calls", "dsml")):
+        if any(
+            m in _low_c
+            for m in (
+                "ifm|",
+                "<tool_call",
+                "<tool_use",
+                "<minimax:tool_call",
+                "<function=",
+                "tool▁calls",
+                "tool|calls",
+                "tool｜calls",
+                "tool_call_begin",
+                "tool_calls_section",
+                "dsml",
+            )
+        ):
             try:
                 from app.middleware.glm_tools import normalize_glm_tool_calls
                 _norm_copy, _norm_changed = normalize_glm_tool_calls(
@@ -2138,7 +2175,12 @@ def inject_v1beta_gemini_safety_off(
     if prov == "antigravity" or "/v1internal" in url_low or "cloudcode-pa.googleapis.com" in url_low:
         return payload
 
-    is_v1beta_generate = "/v1beta/models/" in url_low or fmt == "gemini"
+    # `safetySettings` is a native generateContent field only. The OpenAI-compat
+    # surface (.../v1beta/openai/chat/completions) answers
+    # "Invalid JSON payload received. Unknown name safetySettings" with HTTP 400,
+    # so a gemini-format provider on that surface must never receive it.
+    _is_openai_compat = "/openai" in url_low
+    is_v1beta_generate = "/v1beta/models/" in url_low or (fmt == "gemini" and not _is_openai_compat)
     is_gemini_paid_v1beta = (
         prov in ("bslforge", "bsl-forge", "chat2api", "gemini")
         and "gemini-paid/" in mdl

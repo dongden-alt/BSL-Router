@@ -79,17 +79,28 @@ def build_fuzzy_index(config: dict) -> dict:
         index.setdefault(canonical_key(alias), []).append(
             {"kind": "combo", "name": alias, "provider": None}
         )
-    for alias in (config.get("aliases", {}) or {}):
-        index.setdefault(canonical_key(alias), []).append(
-            {"kind": "alias", "name": alias, "provider": None}
-        )
-    for prov_id, prov_data in (config.get("providers", {}) or {}).items():
-        for m in (prov_data.get("models", []) or []):
-            mid = m.get("id")
-            if mid:
-                index.setdefault(canonical_key(mid), []).append(
-                    {"kind": "model", "name": mid, "provider": prov_id}
-                )
+    # Guard: aliases/providers/models may hold a malformed shape (bare string,
+    # None, list). Iterating a string would index single characters as aliases,
+    # and a non-dict entry has no .get() at all. Skip instead of crashing.
+    _aliases = config.get("aliases", {}) or {}
+    if isinstance(_aliases, dict):
+        for alias in _aliases:
+            index.setdefault(canonical_key(alias), []).append(
+                {"kind": "alias", "name": alias, "provider": None}
+            )
+    _providers = config.get("providers", {}) or {}
+    if isinstance(_providers, dict):
+        for prov_id, prov_data in _providers.items():
+            if not isinstance(prov_data, dict):
+                continue
+            for m in (prov_data.get("models", []) or []):
+                if not isinstance(m, dict):
+                    continue
+                mid = m.get("id")
+                if mid and isinstance(mid, str):
+                    index.setdefault(canonical_key(mid), []).append(
+                        {"kind": "model", "name": mid, "provider": prov_id}
+                    )
     return index
 
 

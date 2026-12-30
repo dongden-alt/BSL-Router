@@ -108,8 +108,10 @@ def _format_tool_schemas(tools: List[Any], tool_choice: Any = None) -> str:
 
     return (
         f"{_BRIDGE_MARKER}\n"
-        "You have access to the following tools. Never claim you lack tools or cannot access files/commands; "
-        "call the declared tools instead.\n"
+        "You have access to the following tools. The caller's local client executes declared tools "
+        "directly on the caller's machine (where all Windows/POSIX workspace drives and localhost "
+        "ports reside — never inside a server-side container) when you emit <tool_call> blocks and "
+        "returns the result in the next turn.\n"
         "When calling one or more tools, output each tool call wrapped in exact tags using valid JSON:\n"
         "<tool_call>\n"
         '{"name": "<tool_name>", "arguments": {<json_arguments>}}\n'

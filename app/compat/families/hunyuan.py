@@ -117,7 +117,9 @@ CONTRACTS = [
         id="hunyuan-hy3",
         source=SOURCE,
         priority=50,
-        pattern=r"hunyuan|hy3",
+        # Covers Hy3 and Hy4 (hy4, hy4-flash, hy4-preview, hunyuan-hy4-*),
+        # matching app/static/app.js getThinkingSpec (/hy[34]|hunyuan/).
+        pattern=r"hunyuan|hy[34]",
         apply=_apply,
         sanitize=_sanitize,
         # Send no_think even when thinking is off so reasoning is

@@ -4,11 +4,15 @@ GLM (Zhipu) family contract.
 Effort vocabulary differs BY VERSION within the family, which is the
 churn this refactor is designed for:
 
-  GLM-5.3  -> ONLY three accepted words: low / high / max.
+  GLM-5.3 / GLM-5.4 -> ONLY three accepted words: low / high / max.
                 ANY other wire value is an upstream error (code 1210).
                 Thinking is ALWAYS ON — the model rejects disabled/adaptive
                 and bare enabled-without-effort. Even when the operator
                 selects off/auto, the contract forces enabled + low.
+                Official GLM-5.4 docs (docs.z.ai/guides/llm/glm-5.4):
+                text parameters are consistent with GLM-5.3; thinking.type
+                only supports enabled and reasoning_effort supports
+                low / high / max (default max).
                 Coding-plan mapping into that vocab:
                   none/minimal/low -> low
                   medium/high      -> high
@@ -53,13 +57,14 @@ from app.compat.families._effort import coerce_effort
 SOURCE = "families/glm.py"
 
 # Versions that accept graded effort words rather than switch words.
-_GRADED_EFFORT_VERSIONS = r"glm-5\.[23]"
-# GLM-5.3 native wire vocabulary — only these three words are accepted upstream.
+_GRADED_EFFORT_VERSIONS = r"glm-5\.[234]"
+# GLM-5.3 / GLM-5.4 native wire vocabulary — only these three words are accepted upstream.
 _GLM53_EFFORT_WORDS = ("low", "high", "max")
 
 
 def _is_glm53(f_val: str) -> bool:
-    return bool(re.search(r"glm-5\.3", f_val, re.IGNORECASE))
+    """True for GLM-5.3 and GLM-5.4 (both always-on thinking, low/high/max)."""
+    return bool(re.search(r"glm-5\.[34]", f_val, re.IGNORECASE))
 
 
 def _is_glm52(f_val: str) -> bool:
@@ -99,15 +104,38 @@ def _apply(
 ) -> Dict[str, Any]:
     graded = bool(re.search(_GRADED_EFFORT_VERSIONS, ctx.f_val, re.IGNORECASE))
 
-    # GLM-5.3: thinking is MANDATORY. Even off/auto/"" must produce
-    # enabled + low — the upstream rejects disabled/missing thinking
+    # GLM-5.3 / GLM-5.4: thinking is MANDATORY. Even off/auto/"" must produce
+    # enabled + valid effort — the upstream rejects disabled/missing thinking
     # with code 1210 ("该模型始终思考，不支持关闭思考").
+    # Policy: explicit `off` forces "low"; `auto`/"" preserves & coerces any
+    # client-supplied reasoning_effort (e.g. client "max" stays "max"), falling
+    # back to "low" when absent. Foreign output_config/reasoning are stripped.
     if graded and _is_glm53(ctx.f_val) and not ctx.effort_is_explicit:
+        if ctx.effort in ("auto", ""):
+            existing_re = payload.get("reasoning_effort")
+            if isinstance(existing_re, str) and existing_re.strip():
+                coerced = _coerce_glm53_effort(existing_re.strip().lower())
+                return prov.apply(
+                    payload,
+                    contract,
+                    "glm53_preserve_client_effort",
+                    {
+                        "thinking": {"type": "enabled"},
+                        "reasoning_effort": coerced,
+                        "output_config": None,
+                        "reasoning": None,
+                    },
+                )
         return prov.apply(
             payload,
             contract,
             "glm53_forced_on",
-            {"thinking": {"type": "enabled"}, "reasoning_effort": "low"},
+            {
+                "thinking": {"type": "enabled"},
+                "reasoning_effort": "low",
+                "output_config": None,
+                "reasoning": None,
+            },
         )
 
     # auto/off/"" = operator did not pick a level. Leave payload alone.
@@ -134,30 +162,43 @@ def _apply(
 
         if _is_glm52(ctx.f_val):
             effort = _coerce_glm52_effort(ctx.effort)
+            updates: Dict[str, Any] = {
+                "thinking": {"type": "enabled"},
+                "reasoning_effort": effort,
+            }
         else:
-            # GLM-5.3 (and any future graded match that isn't 5.2):
-            # result MUST be one of the three accepted words.
+            # GLM-5.3 / GLM-5.4 (and any future graded match that isn't 5.2):
+            # result MUST be one of the three accepted words and foreign
+            # containers must be stripped to prevent code 1210.
             effort = _coerce_glm53_effort(ctx.effort)
+            updates = {
+                "thinking": {"type": "enabled"},
+                "reasoning_effort": effort,
+                "output_config": None,
+                "reasoning": None,
+            }
 
         return prov.apply(
             payload,
             contract,
             "graded_effort",
-            {
-                "thinking": {"type": "enabled"},
-                "reasoning_effort": effort,
-            },
+            updates,
         )
 
-    # GLM-5.3: "enable"/"adaptive" are switch words from older GLM configs.
-    # The 5.3 upstream does NOT accept them — they must be coerced into
+    # GLM-5.3 / GLM-5.4: "enable"/"adaptive" are switch words from older GLM configs.
+    # The 5.3/5.4 upstream does NOT accept them — they must be coerced into
     # the three-word vocabulary with thinking always enabled.
     if graded and _is_glm53(ctx.f_val) and ctx.effort in ("enable", "adaptive"):
         return prov.apply(
             payload,
             contract,
             "glm53_switch_coerced",
-            {"thinking": {"type": "enabled"}, "reasoning_effort": "high"},
+            {
+                "thinking": {"type": "enabled"},
+                "reasoning_effort": "high",
+                "output_config": None,
+                "reasoning": None,
+            },
         )
 
     if ctx.effort == "enable":

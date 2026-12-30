@@ -53,6 +53,7 @@ from app.compat.families import (
     stepfun as _stepfun,
     particle as _particle,
     nemotron as _nemotron,
+    laguna as _laguna,
 )
 
 # Registry assembly. Order here is irrelevant — resolution is by the
@@ -77,6 +78,7 @@ _FAMILY_MODULES = [
     _stepfun,
     _particle,
     _nemotron,
+    _laguna,
 ]
 
 CONTRACTS: List[Contract] = []
