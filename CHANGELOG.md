@@ -31,7 +31,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **Authenticity Upgrades (`app/authenticity/rate_limiter.py`, `app/authenticity/shadow_diagnostics.py`, `app/authenticity/gate.py`):** Provider-scoped probe rate limiting with bounded concurrency; zero-side-effect shadow-mode diagnostics; v2 gate/probe upgrades; 10 new canonical reference standards (Gemini 4 Carbon/Hydrogen/Neon, GLM 5.4, GPT 6.2 Astra/Sol, Hunyuan HY4, Kimi K3.1 Pro, Qwen4 Max).
 - **New Families & APIs (`app/compat/families/laguna.py`, `app/routers/decisions.py`):** Poolside Laguna family contract (`laguna-s-2.1`, `laguna-xs-2.1`, `laguna-m.1`); Google Decisions API pass-through (`gemini-decision-1`) with idempotent registration/repair scripts; per-family thinking/tool-policy updates (MiniMax, Qwen integer `top_k`, DeepSeek, GLM, Gemini AI Studio fixes, OpenAI orphan-tool sanitization, Hydrogen spam guard).
 - **UI & Observability (`app/static/app.js`, `app/ls_components.py`, `app/observability.py`):** LS switchboard environment detection (vanilla Antigravity / Blacksand Code / Claude Code applicability blur), key-health board upgrades, observability telemetry expansions.
-- **Portability & Hygiene:** Hardcoded `D:\Tools\...` ASAR path replaced with `BSL_BLACKSAND_STUDIO_ASAR` env override + per-user default; `.venv311/` / `.venv312/` CI-parity venvs added to `.gitignore`.
+- **Portability & Hygiene:** Hardcoded machine-specific ASAR path replaced with `BSL_BLACKSAND_STUDIO_ASAR` env override + per-user default; `.venv311/` / `.venv312/` CI-parity venvs added to `.gitignore`.
 
 ### 🇻🇳 Tiếng Việt — Đã Sửa & Bổ Sung trong v1.2.0
 
