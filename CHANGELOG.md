@@ -7,7 +7,41 @@ Mọi thay đổi đáng chú ý của BSL Router được ghi lại trong file 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-**🌐 [English](#114---2026-11-26)** · **🇻🇳 [Tiếng Việt](#-tiếng-việt--đã-sửa--bổ-sung-trong-v114)**
+**🌐 [English](#120---2026-12-30)** · **🇻🇳 [Tiếng Việt](#-tiếng-việt--đã-sửa--bổ-sung-trong-v120)**
+
+---
+
+## [1.2.0] - 2026-12-30
+
+> **Release `v1.2.0`:** Four-Phase Architecture Overhaul (non-blocking config persistence + C-YAML, SQLite WAL state store with granular PATCH API, Strangler-Fig decomposition shrinking `app/main.py` to ~1,200 lines, pure-ASGI `GatewayGuard` sliding-buffer egress firewall), Zero-Waste Harness v7.0 prefix-safe caching & `view_file` dedup, M283 combo-only `content_filter` failover with visible SSE error frames, per-model operating-policy prefill across all lanes (incl. native Google `systemInstruction`), M293 zero-loss thinking-only A2O recovery, M294/M294b dynamic Kiro relay detector (`upstream_backend: auto | claude_api | kiro`) + HTTP 530 immediate circuit-breaking, AnyIO disconnect zombie-stream guards, Authenticity probe rate limiter + shadow diagnostics + 10 new reference standards, Poolside Laguna family contract, Google Decisions API pass-through, and portable ASAR targeting (`BSL_BLACKSAND_STUDIO_ASAR` env override replaces hardcoded machine paths).
+
+### 🇬🇧 English — Fixed & Added
+
+- **Phase 1 — Non-Blocking Config Persistence & Pure ASGI Middleware (`6c78f10`):** Config saves moved off the event loop with C-YAML fast parsing; pure-ASGI middleware replaces BaseHTTPMiddleware on hot paths.
+- **Phase 2 — SQLite WAL State Store (`4680b51`):** Encrypted runtime state migrated to a WAL-mode SQLite store with a granular PATCH API and adversarial-audit fixes; `bsl_state.db*` gitignored.
+- **Phase 3 — Strangler-Fig Decomposition (`661216f`):** 53-file decomposition of the legacy monolith into `app/services/*`, `app/routers/*`, `app/middleware/*`; shared HTTP connection pool; `app/main.py` reduced to ~1,200 lines.
+- **Phase 4 — M282 Egress Firewall (`df40907`):** Pure-ASGI `GatewayGuardASGIMiddleware` sliding-buffer egress firewall.
+- **Zero-Waste Harness v7.0 (`00a52bd`, `a0ee071`, `934622c`):** Prefix-safe prompt caching, stepped masking, pair-content `view_file` dedup, wire E2E coverage, and standalone-archive provenance fixes.
+- **M283 Combo Failover (`d69378e`):** Combo-only consumer `content_filter` failover with protocol-valid visible SSE error frames instead of silent drops.
+- **Per-Model Operating Policy (`1a88904`):** Operating-policy prefill across all lanes including native Google `systemInstruction`.
+- **Qwen4-Max Compaction Exemption (`bb85cd2`):** Full-context qwen4-max lanes exempted from the 48k compaction guard.
+- **M293 Zero-Loss A2O Recovery (`app/compat/stream_normalizer.py`, `app/services/stream_pipeline.py`, `app/services/inference_dispatch.py`):** Keepalive passthrough defeats the 180s chunk-idle timeout during Kiro tool-JSON buffering; visible-text-gated post-block ping-tail cutoff (`240s` buffer); empty `finish_reason`/`[DONE]` frames held until deliverable output is verified; 1-shot cache-preserving in-stream recovery with honest terminal-error fallback.
+- **M294/M294b Dynamic Relay Detector & 530 Breaker (`app/middleware/kiro_filter_guard.py`, `app/circuit_breaker.py`, `app/routing/combo_resolver.py`):** `upstream_backend: auto | claude_api | kiro` per-model/per-provider switching with cryptographic `signature_delta` verification and anti-ping-pong TTL; HTTP 530 Cloudflare-tunnel immediate circuit-breaking, combo open-leaf skip, and HTML error summarization.
+- **Disconnect Zombie Guards (`app/tests/test_anyio_disconnect_upstream_close.py`, `app/tests/test_disconnect_zombie_guard.py`, `tests/test_stream_disconnect_cleanup.py`):** AnyIO client-disconnect now closes upstream streams and drains cancelled async generators (PEP-525), eliminating zombie upstream reads.
+- **Authenticity Upgrades (`app/authenticity/rate_limiter.py`, `app/authenticity/shadow_diagnostics.py`, `app/authenticity/gate.py`):** Provider-scoped probe rate limiting with bounded concurrency; zero-side-effect shadow-mode diagnostics; v2 gate/probe upgrades; 10 new canonical reference standards (Gemini 4 Carbon/Hydrogen/Neon, GLM 5.4, GPT 6.2 Astra/Sol, Hunyuan HY4, Kimi K3.1 Pro, Qwen4 Max).
+- **New Families & APIs (`app/compat/families/laguna.py`, `app/routers/decisions.py`):** Poolside Laguna family contract (`laguna-s-2.1`, `laguna-xs-2.1`, `laguna-m.1`); Google Decisions API pass-through (`gemini-decision-1`) with idempotent registration/repair scripts; per-family thinking/tool-policy updates (MiniMax, Qwen integer `top_k`, DeepSeek, GLM, Gemini AI Studio fixes, OpenAI orphan-tool sanitization, Hydrogen spam guard).
+- **UI & Observability (`app/static/app.js`, `app/ls_components.py`, `app/observability.py`):** LS switchboard environment detection (vanilla Antigravity / Blacksand Code / Claude Code applicability blur), key-health board upgrades, observability telemetry expansions.
+- **Portability & Hygiene:** Hardcoded `D:\Tools\...` ASAR path replaced with `BSL_BLACKSAND_STUDIO_ASAR` env override + per-user default; `.venv311/` / `.venv312/` CI-parity venvs added to `.gitignore`.
+
+### 🇻🇳 Tiếng Việt — Đã Sửa & Bổ Sung trong v1.2.0
+
+- **Cải Tổ Kiến Trúc 4 Giai Đoạn:** Ghi config không chặn event loop + C-YAML; kho trạng thái SQLite WAL với API PATCH chi tiết; phân rã Strangler-Fig thu gọn `app/main.py` còn ~1.200 dòng; tường lửa egress ASGI thuần `GatewayGuard` bộ đệm trượt.
+- **Zero-Waste Harness v7.0:** Cache prefix an toàn, masking theo bậc, khử trùng lặp `view_file` theo cặp nội dung, kiểm thử E2E đầy đủ.
+- **M283 / M293 / M294 / M294b:** Failover `content_filter` chỉ trong combo với khung lỗi SSE hiển thị; phục hồi A2O không mất dữ liệu khi chỉ có thinking; bộ phát hiện relay Kiro động (`auto | claude_api | kiro`) xác thực bằng `signature_delta`; ngắt mạch tức thì HTTP 530 và bỏ qua lá combo mở.
+- **Chống Zombie Khi Ngắt Kết Nối:** Đóng stream thượng nguồn và drain async generator khi client ngắt kết nối (AnyIO/PEP-525).
+- **Authenticity:** Giới hạn tần suất probe theo provider, chẩn đoán chế độ shadow không tác dụng phụ, 10 chuẩn tham chiếu mới.
+- **Họ Model & API Mới:** Hợp đồng họ Poolside Laguna; chuyển tiếp Google Decisions API; cập nhật chính sách thinking/tool theo từng họ model.
+- **UI & Khả Chuyển:** Bảng chuyển đổi LS nhận diện môi trường cài đặt; đường dẫn ASAR hardcoded thay bằng biến môi trường `BSL_BLACKSAND_STUDIO_ASAR`; bỏ qua venv CI (`.venv311/`, `.venv312/`).
 
 ---
 
