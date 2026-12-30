@@ -16,6 +16,20 @@ from app.middleware.refusal_guard import detect_upstream_refusal
 from app.models import ChatCompletionRequest, Message
 from app.normalizer import UniversalNormalizer
 
+# The default map (system_prompts.yaml, tracked) points at a LOCAL prompt
+# corpus that only exists on the dev host. On CI runners warmup loads 0
+# specs and every corpus-dependent assertion below would fail (v1.2.3 CI
+# red: `assert 0 == 9`). Skip those tests when the corpus is absent; the
+# map-mechanics tests (tmp_path fixtures) still run everywhere.
+_CORPUS_PRESENT = (
+    mp.warmup_model_policies().get("loaded", 0) > 0
+    and Path(r"D:\System Prompts").is_dir()
+)
+_needs_corpus = pytest.mark.skipif(
+    not _CORPUS_PRESENT,
+    reason="local system-prompt corpus absent (CI runner) — default map loads 0 specs",
+)
+
 
 @pytest.fixture(autouse=True)
 def _clean_policy_caches(monkeypatch):
@@ -29,6 +43,7 @@ def _clean_policy_caches(monkeypatch):
     mp._WARNED_KEYS.clear()
 
 
+@_needs_corpus
 def test_default_map_covers_all_9_system_prompt_files():
     summary = mp.warmup_model_policies()
     assert summary["enabled"] is True
@@ -43,6 +58,7 @@ def test_default_map_covers_all_9_system_prompt_files():
     assert on_disk == mapped
 
 
+@_needs_corpus
 def test_cleaned_astra_and_grok_prompts_have_zero_ide_conflicts():
     astra_text = Path(r"D:\System Prompts\Astra-6.3.md").read_text(encoding="utf-8")
     grok_text = Path(r"D:\System Prompts\grok-4.7.md").read_text(encoding="utf-8")
@@ -63,6 +79,7 @@ def test_cleaned_astra_and_grok_prompts_have_zero_ide_conflicts():
     assert "terminal, file editing" in grok_text
 
 
+@_needs_corpus
 @pytest.mark.parametrize("wire", ["openai", "anthropic"])
 def test_openai_and_anthropic_roundtrip_conversions_preserve_typed_messages(wire: str):
     pm = mp.get_map()
@@ -112,6 +129,7 @@ def test_openai_and_anthropic_roundtrip_conversions_preserve_typed_messages(wire
         assert "CLIENT_WORKSPACE_RULES" in codex_out["instructions"]
 
 
+@_needs_corpus
 def test_leaf_first_failover_and_generic_combo_resolution():
     # 1. `Gemini-4-Carbon` failing over to `vsllm-o/gemini-4-argon` MUST load Argon, NOT Carbon
     #    (while `bslforge` consumer webchat lanes skip raw pandora policy envelopes cleanly)
@@ -168,6 +186,7 @@ prompts:
     assert mp.resolve("unmapped", "unlisted-prov", "glm-5.4", map_path=str(yaml_file)) is None
 
 
+@_needs_corpus
 def test_skip_providers_and_skip_models_and_auth_probes():
     # Strict enterprise / native lanes in `skip.providers` are skipped even if model name matches
     assert mp.resolve("Gemini-4-Carbon", "antigravity", "gemini-4-carbon-high") is None
@@ -196,6 +215,7 @@ def test_skip_providers_and_skip_models_and_auth_probes():
     assert len(out.messages) == 1
 
 
+@_needs_corpus
 def test_idempotency_client_spoof_resistance_and_failover_replacement():
     base_body = {
         "model": "GLM-5.4",
@@ -334,6 +354,7 @@ def test_runtime_bridge_shield15_preserves_pandora_policy_verbatim_and_intact():
 # ---------------------------------------------------------------------------
 
 
+@_needs_corpus
 def test_resolve_native_matches_tier_variants_and_skips_unmapped_families():
     for variant in ("gemini-4-carbon", "gemini-4-carbon-medium", "gemini-4-carbon-high", "google-gemini-4-carbon-medium"):
         hit = mp.resolve_native(variant)
@@ -348,6 +369,7 @@ def test_resolve_native_matches_tier_variants_and_skips_unmapped_families():
         assert mp.resolve_native(unmapped) is None, unmapped
 
 
+@_needs_corpus
 def test_native_gemini_payload_prepends_policy_before_client_system_instruction():
     payload = {
         "contents": [{"role": "user", "parts": [{"text": "Implement a parser."}]}],
@@ -378,6 +400,7 @@ def test_native_gemini_payload_prepends_policy_before_client_system_instruction(
     assert parts[1]["text"] == "CLIENT_IDE_SYSTEM_RULES"
 
 
+@_needs_corpus
 def test_native_gemini_payload_without_system_instruction_and_unmapped_model():
     payload = {"contents": [{"role": "user", "parts": [{"text": "hi"}]}]}
     changed, _ = mp.apply_model_policy_to_gemini_payload(payload, source_model="gemini-4-carbon-high")
@@ -390,6 +413,7 @@ def test_native_gemini_payload_without_system_instruction_and_unmapped_model():
     assert "systemInstruction" not in untouched
 
 
+@_needs_corpus
 def test_native_forward_hook_wraps_cloud_code_envelope_and_is_fail_open():
     import json as _json
 
