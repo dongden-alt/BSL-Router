@@ -25,9 +25,13 @@ def test_codex_profile():
     headers = {}
     active_conn = {"provider_data": {"chatgptAccountId": "acct-123"}}
     _inject_provider_headers(headers, "my-codex", active_conn, {"header_profile": "codex"})
-    assert headers["originator"] == "codex"
-    assert headers["OpenAI-Beta"] == "codex-1"
+    # Sub2API interactive-client gate (xingchi live 2026-12-30): originator
+    # codex_cli_rs + current version floor; old 'codex'/'codex-1'/0.61.0 => 403.
+    assert headers["originator"] == "codex_cli_rs"
+    assert headers["OpenAI-Beta"] == "responses=experimental"
     assert headers["User-Agent"].startswith("codex_cli_rs/")
+    _ver = tuple(int(x) for x in headers["User-Agent"].split("/", 1)[1].split(" ", 1)[0].split("."))
+    assert _ver >= (0, 174, 0), "UA below Sub2API version floor will 403 client_not_allowed"
     assert headers["ChatGPT-Account-ID"] == "acct-123"
 
 

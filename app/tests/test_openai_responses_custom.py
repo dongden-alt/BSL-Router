@@ -42,8 +42,10 @@ def test_header_injection_openai_responses():
         "header_profile": "codex",
     }
     main._inject_provider_headers(headers, "xingchi", {}, provider_config)
-    assert headers.get("originator") == "codex"
-    assert headers.get("OpenAI-Beta") == "codex-1"
+    # Sub2API interactive-client gate (live 2026-12-30): codex_cli_rs originator
+    # + current version floor; legacy codex/codex-1/0.61.0 => 403 client_not_allowed.
+    assert headers.get("originator") == "codex_cli_rs"
+    assert headers.get("OpenAI-Beta") == "responses=experimental"
     assert "codex_cli_rs" in headers.get("User-Agent", "")
 
 

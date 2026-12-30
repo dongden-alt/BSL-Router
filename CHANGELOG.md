@@ -7,7 +7,21 @@ Mọi thay đổi đáng chú ý của BSL Router được ghi lại trong file 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-**🌐 [English](#121---2026-12-30)** · **🇻🇳 [Tiếng Việt](#-tiếng-việt--đã-sửa-trong-v121)**
+**🌐 [English](#122---2026-12-30)** · **🇻🇳 [Tiếng Việt](#-tiếng-việt--đã-sửa-trong-v122)**
+
+---
+
+## [1.2.2] - 2026-12-30
+
+> **Release `v1.2.2`:** Codex client-identity refresh — Sub2API-family relays (live: Xingchi `gpt-6.3-astra`) enforce a minimum interactive-Codex-CLI version floor; the router's pinned `codex_cli_rs/0.61.0` UA + `originator: codex` + `OpenAI-Beta: codex-1` triggered HTTP 403 `client_not_allowed`. All codex-family UAs bumped to `0.179.0` and the `codex` header profile now sends `originator: codex_cli_rs` + `OpenAI-Beta: responses=experimental` — the exact combination ground-truth-verified passing (200 SSE) against the live relay. Also carries the CI lint fix (`Optional` import, F821) from `cd41baa`.
+
+### 🇬🇧 English — Fixed
+
+- **Codex UA Version Floor (`app/services/upstream_headers.py`):** Sub2API-family gateways reject Codex client identities below ~0.17x with 403 `client_not_allowed` ("only the latest official interactive programming client is supported"). Verified by controlled probe: same key/payload, UA 0.116.0 → 403, UA 0.174.0/0.179.0 → 200 SSE. All codex-family stealth UAs (`codex`, `openai`, `openai-responses`, `openai-image`, `openai-video`) and the `header_profile: codex` block updated to `codex_cli_rs/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal`; profile identity switched to `originator: codex_cli_rs` + `OpenAI-Beta: responses=experimental`. The official ChatGPT OAuth codex block is deliberately unchanged (real backend, not relays). Header-profile tests now assert the version floor (>= 0.174.0) so a downgrade cannot silently re-arm the 403. 37 header/responses/auth tests green on Py3.11 + Py3.12; flake8 hard gate clean.
+
+### 🇻🇳 Tiếng Việt — Đã Sửa trong v1.2.2
+
+- **Sàn Phiên Bản Codex UA:** Các cổng relay họ Sub2API (Xingchi) chặn danh tính client Codex cũ hơn ~0.17x bằng lỗi 403 `client_not_allowed`. Đã nâng toàn bộ UA họ codex lên `0.179.0` và đổi profile `codex` sang `originator: codex_cli_rs` + `OpenAI-Beta: responses=experimental` — tổ hợp đã kiểm chứng thực tế trả 200 SSE. Khối OAuth ChatGPT chính thức giữ nguyên. Test khóa sàn phiên bản (>= 0.174.0); 37 test xanh trên cả hai nhánh CI.
 
 ---
 

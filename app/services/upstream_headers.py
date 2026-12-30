@@ -42,20 +42,20 @@ _STEALTH_USER_AGENTS: dict[str, str] = {
     "gemini-cli": "google-api-nodejs-client/9.15.1",
     "gemini": "google-api-nodejs-client/9.15.1",
     # Align with header_profile=codex so OAuth codex leaf and profile share one UA.
-    "codex": "codex_cli_rs/0.61.0 (Windows NT 10.0; Win64; x64)",
+    "codex": "codex_cli_rs/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
     "kiro": "aws-toolkit-vscode/3.0.0",
     "github": "GitHubCopilotChat/0.26.7",
     "grok-cli": _GROK_CLI_USER_AGENT,
     "qwen": "qwen-cli/1.0.0",
     "cursor": "cursor/0.42.0",
-    "openai": "codex_cli_rs/0.61.0 (Windows NT 10.0; Win64; x64)",
+    "openai": "codex_cli_rs/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
     # Image providers — map to the authentic UA of their app family
-    "openai-image": "codex_cli_rs/0.61.0 (Windows NT 10.0; Win64; x64)",
+    "openai-image": "codex_cli_rs/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
     "gemini-image": "google-api-nodejs-client/9.15.1",
     "grok-image": _GROK_CLI_USER_AGENT,
     "qwen-image": "qwen-cli/1.0.0",
     # Video providers
-    "openai-video": "codex_cli_rs/0.61.0 (Windows NT 10.0; Win64; x64)",
+    "openai-video": "codex_cli_rs/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal",
     "google-veo": "google-api-nodejs-client/9.15.1",
     "grok-video": _GROK_CLI_USER_AGENT,
     "runway-video": "RunwayML-API/1.0",
@@ -212,9 +212,13 @@ def _inject_provider_headers(
     _prof_cfg = provider_config or {}
     profile = str(_prof_cfg.get("header_profile") or "default").lower()
     if profile == "codex":
-        headers["originator"] = "codex"
-        headers["OpenAI-Beta"] = "codex-1"
-        headers["User-Agent"] = "codex_cli_rs/0.61.0 (Windows NT 10.0; Win64; x64)"
+        # Sub2API-family relays (xingchi live 2026-12-30) gate on the interactive
+        # CLI identity: originator codex_cli_rs + current version floor (~0.17x).
+        # 0.61.0 + originator 'codex' + codex-1 beta => 403 client_not_allowed;
+        # 0.179.0 + codex_cli_rs + responses=experimental verified passing.
+        headers["originator"] = "codex_cli_rs"
+        headers["OpenAI-Beta"] = "responses=experimental"
+        headers["User-Agent"] = "codex_cli_rs/0.179.0 (Windows 10.0.26100; x86_64) WindowsTerminal"
         _psd = active_conn.get("provider_data") or {}
         if isinstance(_psd, dict):
             _acct_id = _psd.get("chatgptAccountId") or _psd.get("accountId") or _psd.get("workspaceId")
