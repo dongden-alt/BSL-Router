@@ -217,6 +217,98 @@ def _is_implicit_prefix_family(provider_name: Any, target_model: Any) -> bool:
     return False
 
 
+def merge_system_messages_for_strict_template(
+    payload: Dict[str, Any],
+    provider_name: Any,
+    target_model: Any,
+    tools_config: Optional[Dict[str, Any]] = None,
+) -> Dict[str, Any]:
+    """Collapse multiple leading system/developer messages into ONE system message.
+
+    Qwen-family chat templates on vLLM/SGLang-style upstreams reject a second
+    system turn with HTTP 400 "System message must be at the beginning."
+    `apply_static_first_sort` plus the model-policy prefill can produce two or
+    more leading system messages (router policy block + client system prompt);
+    this egress pass merges the leading run into a single `role="system"`
+    message, preserving order and extra metadata fields (e.g. `name`,
+    last-writer-wins). `cache_control` is intentionally dropped — the Qwen
+    wire has no Anthropic-style breakpoint contract.
+
+    Gate: tools.caching_single_system_egress (default True) AND Qwen-family
+    leaf (provider `qwen*`/`dashscope`, or model leaf starting with `qwen`).
+    Deliberately NOT gated on caching_enabled: this is wire-compatibility
+    hygiene (like _sanitize_openai_egress_messages), not a cache optimization —
+    the model-policy prefill can create two leading systems even with all
+    caching features off.
+    Zero-mutation no-op when the leading system/developer run has <= 1 message,
+    or when any leading block carries non-text content (fail-open bail-out).
+    Fail-open: any error returns the payload untouched.
+    """
+    try:
+        t = tools_config or {}
+        if not t.get("caching_single_system_egress", True):
+            return payload
+        p = str(provider_name or "").lower().strip()
+        m = _normalize_model_leaf(target_model)
+        if not (p.startswith("qwen") or p == "dashscope") and not m.startswith("qwen"):
+            return payload
+        if not isinstance(payload, dict):
+            return payload
+        messages = payload.get("messages")
+        if not isinstance(messages, list) or len(messages) < 2:
+            return payload
+        head = 0
+        for msg in messages:
+            if isinstance(msg, dict) and msg.get("role") in ("system", "developer"):
+                head += 1
+            else:
+                break
+        if head < 2:
+            return payload
+
+        def _text_of(content: Any) -> Optional[str]:
+            """Extract text; return None for non-text (multimodal) blocks so the
+            caller can bail out instead of silently dropping image data."""
+            if isinstance(content, str):
+                return content
+            if isinstance(content, list):
+                parts = []
+                for block in content:
+                    if isinstance(block, dict):
+                        btype = block.get("type")
+                        txt = block.get("text")
+                    else:
+                        btype = getattr(block, "type", None)
+                        txt = getattr(block, "text", None)
+                    if btype is not None and btype != "text":
+                        return None  # non-text block — never drop silently
+                    if isinstance(txt, str) and txt:
+                        parts.append(txt)
+                return "\n\n".join(parts)
+            return "" if content is None else str(content)
+
+        texts = []
+        for msg in messages[:head]:
+            txt = _text_of(msg.get("content"))
+            if txt is None:
+                return payload  # multimodal leading system — leave untouched
+            if txt:
+                texts.append(txt)
+        merged_text = "\n\n".join(texts)
+        merged: Dict[str, Any] = {"role": "system", "content": merged_text}
+        # Preserve extra metadata (e.g. `name`) from the LAST merged message
+        # that carries each key; cache_control is dropped — Qwen wire has no
+        # Anthropic-style breakpoint contract.
+        for msg in messages[:head]:
+            for key, value in msg.items():
+                if key not in ("role", "content", "cache_control"):
+                    merged[key] = value
+        payload["messages"] = [merged] + list(messages[head:])
+    except Exception:
+        pass  # fail-open: egress hygiene must never break dispatch
+    return payload
+
+
 class PromptCachingAdapter:
     @staticmethod
     def apply_provider_caching(

@@ -62,6 +62,7 @@ from app.middleware.anthropic_tools import (
 )
 from app.middleware.caching import (
     PromptCachingAdapter,
+    merge_system_messages_for_strict_template,
     pick_warmest_connection,
     propagate_prompt_cache_key,
     record_cache_warmth,
@@ -1497,6 +1498,15 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
         # `type: "text"` on list-content text blocks. Zero-mutation no-op on
         # valid paired conversations.
         upstream_payload = _sanitize_openai_egress_messages(upstream_payload)
+        # Qwen strict-template hygiene (live 2026-12-30 sybil/Qwen3.8-27B-FP8 400
+        # "System message must be at the beginning."): static-first sort +
+        # model-policy prefill can leave TWO leading system messages; Qwen
+        # vLLM/SGLang chat templates accept only ONE. Merge the leading
+        # system/developer run into a single system message. Qwen-gated,
+        # zero-mutation elsewhere, fail-open.
+        upstream_payload = merge_system_messages_for_strict_template(
+            upstream_payload, provider_name, target_model, config.get("tools", {})
+        )
 
         # Apply prompt caching for OpenAI / compatible / Gemini paths
         upstream_payload = PromptCachingAdapter.apply_provider_caching(

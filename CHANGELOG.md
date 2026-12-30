@@ -7,7 +7,21 @@ Mọi thay đổi đáng chú ý của BSL Router được ghi lại trong file 
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-**🌐 [English](#120---2026-12-30)** · **🇻🇳 [Tiếng Việt](#-tiếng-việt--đã-sửa--bổ-sung-trong-v120)**
+**🌐 [English](#121---2026-12-30)** · **🇻🇳 [Tiếng Việt](#-tiếng-việt--đã-sửa-trong-v121)**
+
+---
+
+## [1.2.1] - 2026-12-30
+
+> **Release `v1.2.1`:** Qwen strict-template egress fix — HTTP 400 `System message must be at the beginning.` on Qwen-family vLLM/SGLang upstreams (live: `sybil/Qwen/Qwen3.8-27B-FP8`, In:0/Out:0) caused by the router emitting TWO leading system messages (model-policy prefill block + static-first-sorted client system). New Qwen-gated single-system egress merge collapses the leading system/developer run into one message with order, text, and metadata preserved.
+
+### 🇬🇧 English — Fixed
+
+- **Qwen Single-System Egress Merge (`app/middleware/caching.py`, `app/services/inference_dispatch.py`, `app/tests/test_qwen_single_system_egress.py`):** New `merge_system_messages_for_strict_template` runs on the OpenAI-wire egress path right after `_sanitize_openai_egress_messages`. Qwen-family chat templates accept only ONE system message at index 0; the model-policy prefill plus `apply_static_first_sort` could produce two leading system messages, triggering an upstream 400 before any tokens flowed. The merge preserves message order, full text (list-content blocks flattened), and extra metadata (`name`, last-writer-wins); `cache_control` is dropped (no Qwen breakpoint contract). Qwen-gated (`qwen*`/`dashscope` provider or `qwen*` model leaf), deliberately independent of `caching_enabled` (wire-compatibility hygiene, not a cache optimization), zero-mutation when ≤1 leading system message, fail-open bail-out on multimodal system blocks. Escape hatch: `tools.caching_single_system_egress: false`. FEL interaction verified safe (`apply_fel_directives` merges into the first existing system message in place). 16 new regression tests; full caching/model-policy/efficiency suites green on both CI legs (Py3.11 + Py3.12).
+
+### 🇻🇳 Tiếng Việt — Đã Sửa trong v1.2.1
+
+- **Gộp System Duy Nhất Cho Qwen:** Sửa lỗi HTTP 400 `System message must be at the beginning.` trên các upstream Qwen (vLLM/SGLang) do router gửi HAI message system ở đầu (khối policy tiền nạp + system của client sau khi sắp xếp static-first). Hàm gộp mới chỉ áp dụng cho họ Qwen, giữ nguyên thứ tự/nội dung/metadata, không ảnh hưởng provider khác, fail-open với khối đa phương tiện, có công tắc tắt `tools.caching_single_system_egress: false`. 16 test hồi quy mới; toàn bộ suite liên quan xanh trên cả hai nhánh CI (Py3.11 + Py3.12).
 
 ---
 
