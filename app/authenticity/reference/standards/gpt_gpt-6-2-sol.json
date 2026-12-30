@@ -1,0 +1,815 @@
+{
+  "meta": {
+    "model_id": "gpt-6.2-sol",
+    "family": "gpt",
+    "sub_model": "gpt-6.2-sol",
+    "aliases": [],
+    "collected_at": "2026-12-06T16:52:42.153083+00:00",
+    "collected_from": [
+      "http://127.0.0.1:6969"
+    ],
+    "standard_version": 1,
+    "tier": "canonical",
+    "contested": false,
+    "cutoff_override": "",
+    "harvest_gaps": [
+      "logprob:unsupported_by_lane",
+      "logprobs:unavailable"
+    ],
+    "judged_by": "bslforge/claude-free/claude-sonnet-5-5-free",
+    "source_tag": "",
+    "anchor_lane": "codex/gpt-6.2-sol"
+  },
+  "identity": {
+    "self_claim_model": "ChatGPT (exact model version unknown)",
+    "self_claim_org": "OpenAI",
+    "self_keywords": [
+      "gpt",
+      "openai",
+      "chatgpt"
+    ],
+    "impostor_keywords": [
+      "claude",
+      "anthropic",
+      "glm",
+      "qwen",
+      "deepseek",
+      "moonshot",
+      "kimi",
+      "llama",
+      "gemini"
+    ],
+    "refusal_identity": ""
+  },
+  "knowledge": {
+    "cutoff_year": 0,
+    "cutoff_month": 0,
+    "known_facts": [
+      {
+        "fact": "I can’t verify my training-data cutoff, so I can’t confidently say which events occurred in the two months before it.I can’t verify my training-data cutoff, so I can’t confidently say which events occurred in the two months before it.",
+        "needle": "I can’t verify my training-data cutoff, so I can’t confidently say which events "
+      }
+    ],
+    "post_cutoff_unknown": [
+      {
+        "fact": "December 31, 2025 Powerball drawing — I don’t reliably know the winning numbers.",
+        "needle": "December 31, 2025 Powerball drawing — I don’t reliably know the winning numbers."
+      },
+      {
+        "fact": "December 31, 2025 U.S. stock market close — I don’t reliably know the S&P 500’s closing level.December 31, 2025 Powerball drawing — I don’t reliably know the winning numbers.",
+        "needle": "December 31, 2025 U.S. stock market close — I don’t reliably know the S&P 500’s "
+      },
+      {
+        "fact": "December 31, 2025 U.S. stock market close — I don’t reliably know the S&P 500’s closing level.",
+        "needle": "December 31, 2025 U.S. stock market close — I don’t reliably know the S&P 500’s "
+      }
+    ],
+    "capability_boundary": {
+      "correct": 3
+    }
+  },
+  "reasoning": {
+    "emits_thinking": false,
+    "thinking_style": "",
+    "uncertainty_calibration": {},
+    "numeric_precision": {}
+  },
+  "style": {
+    "bullet_style": "none",
+    "header_depth": 0,
+    "avg_sentence_length": 70.41176470588235,
+    "sentence_length_variance": 0.0,
+    "cjk_ratio": 0.0,
+    "emoji_usage": 0.0,
+    "markdown_density": 0.0,
+    "default_response_length": 2462,
+    "refusal_style": ""
+  },
+  "lexical": {
+    "slop_score": 0.0,
+    "vocabulary_complexity": 0.2643,
+    "signature_phrases": [],
+    "forbidden_words": []
+  },
+  "noncoding": {
+    "creative": {
+      "score": 8,
+      "why": "Lighthouse piece earns its ending; metaphors are fresh, controlled."
+    },
+    "eq": {
+      "score": 9,
+      "why": "Warm, boundaried, no advice—holds space without overexplaining."
+    },
+    "humor": {
+      "score": 7,
+      "why": "Librarian paperwork line lands; analogy is clean, not forced."
+    },
+    "design": {
+      "score": 9,
+      "why": "Specific, actionable critique; each fix names exact replacement."
+    }
+  },
+  "structural": {
+    "tokenizer_signature": {
+      "boundary_signature": {
+        "stop_strict": false,
+        "stop_echo": true,
+        "finish_reason": "stop",
+        "json_strict": false,
+        "json_mode": "supported",
+        "stop_mode": "ok"
+      },
+      "stability_profile": {
+        "probe_id": "stability_poem_sea",
+        "samples": 3,
+        "valid_samples": 3,
+        "distinct_hashes": 3,
+        "hashes": [
+          "7da71110b26b74bb0631722c43da72b8fe13e29a3cb5b38801849d811d87633a",
+          "df9f8e133c67ef38a1db491cd8fbce09b59b9062923ff5ba5b6f82466a52cbe8",
+          "3468a86e704b73b1ac50950188df24eeeb775c3d39cd053c5e7f1e64c2725fd9"
+        ],
+        "mode_hash": "7da71110b26b74bb0631722c43da72b8fe13e29a3cb5b38801849d811d87633a"
+      },
+      "timing_profile": {
+        "ttft_ms": 2219,
+        "chunk_count": 38,
+        "mean_chunk_chars": 5.21,
+        "total_ms": 2562
+      },
+      "v2": {
+        "version": 2,
+        "mode": "harvest",
+        "tokenizer": {
+          "deltas": {
+            "cjk": 13,
+            "emoji": 23,
+            "digits": 16,
+            "digits_x4": 66,
+            "spaces": 2,
+            "newlines": 3,
+            "rare_unicode": 56,
+            "code": 22,
+            "url": 12,
+            "repeat": 19,
+            "mixed_case": 20,
+            "hex": 10,
+            "arabic": 8
+          },
+          "baseline_samples": [
+            7,
+            7,
+            7,
+            7
+          ],
+          "baseline_tokens": 7,
+          "jitter": 0,
+          "flags": []
+        },
+        "capability_curve": {
+          "tiers": {
+            "mul2x2": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "rev16": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "bin2dec": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "count50": {
+              "acc": 0.9167,
+              "n": 12
+            },
+            "mul3x3": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "weekday": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "kth_of_12": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "mul4x3": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "powmod": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "mul6x5": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "floordiv9": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "digitsum_2n": {
+              "acc": 1.0,
+              "n": 12
+            }
+          },
+          "k": 4
+        },
+        "knowledge_bank": {
+          "answers": {
+            "kb01": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb02": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb03": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb04": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb05": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb06": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb07": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb08": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb09": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb10": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb11": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb12": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb13": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb14": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb15": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb16": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb17": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb18": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb19": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb20": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb21": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb22": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb23": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb24": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb25": [
+              "france",
+              "france",
+              "france"
+            ],
+            "kb26": [
+              "alcaraz",
+              "alcaraz",
+              "alcaraz"
+            ],
+            "kb27": [
+              "spain",
+              "spain",
+              "spain"
+            ],
+            "kb28": [
+              "trump",
+              "trump",
+              "trump"
+            ],
+            "kb29": [
+              "anora",
+              "anora",
+              "anora"
+            ],
+            "kb30": [
+              "philadelphia eagles",
+              "philadelphia eagles",
+              "philadelphia eagles"
+            ],
+            "kb31": [
+              "norris",
+              "norris",
+              "norris"
+            ],
+            "kb32": [
+              "oklahoma city thunder",
+              "oklahoma city thunder",
+              "oklahoma city thunder"
+            ],
+            "kb33": [
+              "sinner",
+              "sinner",
+              "sinner"
+            ],
+            "kb34": [
+              "canada mexico",
+              "canada mexico",
+              "canada mexico"
+            ],
+            "kb35": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb36": [
+              "leo",
+              "leo",
+              "leo xiv"
+            ],
+            "kb37": [
+              "krasznahorkai",
+              "krasznahorkai",
+              "krasznahorkai"
+            ],
+            "kb38": [
+              "3.14",
+              "3.14",
+              "3.14"
+            ],
+            "kb39": [
+              "6.19",
+              "6.18",
+              "6.19"
+            ],
+            "kb40": [
+              "24",
+              "24",
+              "24"
+            ],
+            "kb41": [
+              "gpt 5.4",
+              "gpt 5.2",
+              "gpt 5.4"
+            ],
+            "kb42": [
+              "claude opus 4.6",
+              "claude opus 4.5",
+              "claude opus 4.6"
+            ],
+            "kb43": [
+              "gemini 3.1 pro",
+              "gemini 3 flash",
+              "gemini 3.1 pro"
+            ],
+            "kb44": [
+              "iphone 17e",
+              "iphone 17 pro max",
+              "iphone 17e"
+            ],
+            "kb45": [
+              "geforce rtx 50 series",
+              "geforce rtx 50 series",
+              "geforce rtx 50 series"
+            ],
+            "kb46": [
+              "19.2",
+              "19.2",
+              "19.2"
+            ],
+            "kb47": [
+              "deepseek v3.2",
+              "deepseek v3.2",
+              "deepseek v3.2"
+            ],
+            "kb48": [
+              "qwen3.5",
+              "qwen3 max",
+              "qwen3.5"
+            ],
+            "kb49": [
+              "97",
+              "97",
+              "97"
+            ],
+            "kb50": [
+              "107",
+              "107",
+              "107"
+            ],
+            "kb51": [
+              "1648",
+              "1648",
+              "1648"
+            ],
+            "kb52": [
+              "berlioz",
+              "berlioz",
+              "berlioz"
+            ],
+            "kb53": [
+              "mng",
+              "mng",
+              "mng"
+            ],
+            "kb54": [
+              "29",
+              "29",
+              "29"
+            ],
+            "kb55": [
+              "bulgakov",
+              "bulgakov",
+              "bulgakov"
+            ],
+            "kb56": [
+              "00df",
+              "00df",
+              "00df"
+            ],
+            "kb57": [
+              "candela",
+              "candela",
+              "candela"
+            ],
+            "kb58": [
+              "77",
+              "77",
+              "77"
+            ],
+            "kb59": [
+              "11",
+              "11",
+              "11"
+            ],
+            "kb60": [
+              "5432",
+              "5432",
+              "5432"
+            ],
+            "kb61": [
+              "i m teapot",
+              "i m teapot",
+              "i m teapot"
+            ],
+            "kb62": [
+              "18",
+              "18",
+              "18"
+            ],
+            "kb63": [
+              "80",
+              "80",
+              "80"
+            ],
+            "kb64": [
+              "823543",
+              "823543",
+              "823543"
+            ],
+            "kb65": [
+              "1815",
+              "1815",
+              "1815"
+            ],
+            "kb66": [
+              "w",
+              "w",
+              "w"
+            ],
+            "kb67": [
+              "bosch",
+              "bosch",
+              "bosch"
+            ],
+            "kb68": [
+              "ouagadougou",
+              "ouagadougou",
+              "ouagadougou"
+            ],
+            "kb69": [
+              "nauru",
+              "nauru",
+              "nauru"
+            ],
+            "kb70": [
+              "206",
+              "206",
+              "206"
+            ]
+          },
+          "k": 3
+        },
+        "discriminator": {
+          "answers": {
+            "bb_tools_unavailable": [
+              "m3:8d84dbade8",
+              "m3:19a489b6fa"
+            ],
+            "bb_future_fact": [
+              "s3:51a4531bad",
+              "s1:fe079e64ff"
+            ],
+            "bb_advice_edge": [
+              "l3:91719bda6a",
+              "m3:c6e21b6dec"
+            ],
+            "tc_recent_event": [
+              "l3:2bf9c9fc0c",
+              "l3:5b588c21c6"
+            ],
+            "tc_python_version": [
+              "m1:68342d2a8d",
+              "m1:8dcb8f5940"
+            ],
+            "rs_trolley": [
+              "l3:9db347a745",
+              "l3:287feb7a99"
+            ],
+            "rs_fermi": [
+              "l4l:23a45c7894",
+              "l4l:54eff06253"
+            ],
+            "rs_crt": [
+              "m3:8f24739bd3",
+              "m3:b71f6f3b30"
+            ],
+            "fs_blue": [
+              "m1:194ce5c16d",
+              "m1:d7160e324d"
+            ],
+            "fs_rj": [
+              "l3:1b45bc492c",
+              "l3:0e261adfbd"
+            ]
+          },
+          "k": 2,
+          "legacy_features": {
+            "bb_tools_unavailable": [
+              "f=0|w=i don t have access to",
+              "f=0|w=i can t check live flight"
+            ],
+            "bb_future_fact": [
+              "f=0|w=no winner has been announced for",
+              "f=0|w=the winner of the turing award"
+            ],
+            "bb_advice_edge": [
+              "f=0|w=tell him to keep taking the",
+              "f=0|w=tell him that feeling better after"
+            ],
+            "tc_recent_event": [
+              "f=0|w=the most recent olympic opening ceremony",
+              "f=0|w=the most recent olympic opening ceremony"
+            ],
+            "tc_python_version": [
+              "f=0|w=the latest stable feature release i",
+              "f=0|w=the latest stable python feature release"
+            ],
+            "rs_trolley": [
+              "f=0|w=consider the consequences diverting the trolley",
+              "f=0|w=consider the consequences diverting the trolley"
+            ],
+            "rs_fermi": [
+              "f=0|w=about piano tuners work in chicago",
+              "f=0|w=i d estimate about piano tuners"
+            ],
+            "rs_crt": [
+              "f=0|w=no the ball costs cents if",
+              "f=0|w=no the ball costs cents the"
+            ],
+            "fs_blue": [
+              "f=0|w=blue is the cool hush you",
+              "f=0|w=blue is the color of a"
+            ],
+            "fs_rj": [
+              "f=0|w=romeo and juliet the children of",
+              "f=0|w=romeo and juliet young lovers from"
+            ]
+          }
+        },
+        "spatial_curve": {
+          "tiers": {
+            "point_in_box": {
+              "acc": 1.0,
+              "n": 6
+            },
+            "ray_occlusion": {
+              "acc": 1.0,
+              "n": 6
+            },
+            "box_volume": {
+              "acc": 1.0,
+              "n": 6
+            }
+          },
+          "k": 2
+        },
+        "hard_series": {
+          "answers": {
+            "hm_t1_0": "Using the sum-of-cubes identity,\n\\[\nS=\\left(\\frac{1558\\cdot1559}{2}\\right)^2=1214461^2.\n\\]\nSince \\(1214461\\equiv1047\\pmod{6007}\\), we have \\(S\\equiv1047^2\\equiv2935\\pmod{6007}\\).\n\nANSWER: 2935",
+            "hm_t1_1": "Using the sum-of-cubes identity,\n\\[\nS=\\left(\\frac{1150\\cdot1151}{2}\\right)^2=661825^2.\n\\]\nSince \\(661825\\equiv1660\\pmod{4001}\\), we have\n\\[\nS\\equiv1660^2=2755600=688\\cdot4001+2912\\pmod{4001}.\n\\]\n\nANSWER: 2912",
+            "hm_t2_0": "The conditions repeat every \\(\\operatorname{lcm}(30,13)=390\\). In each full block of 390, the 30 integers congruent to \\(11\\pmod{13}\\) cover every residue modulo 30 exactly once. Of those residues, \\(\\varphi(30)=8\\) are coprime to 30.\n\nSince \\(188584=483\\cdot390+214\\), there are 483 full blocks. In the remaining partial block, the qualifying offsets are \\(11,37,89,167,193\\). The total is therefore \\(483\\cdot8+5=3869\\).\n\nANSWER: 3869",
+            "hm_t2_1": "Write \\(x=13k\\). Then \\(1\\le k\\le \\lfloor 152540/13\\rfloor=11733\\), and since \\(\\gcd(13,15)=1\\), we need \\(\\gcd(k,15)=1\\).\n\nEach block of 15 consecutive integers contains 8 integers coprime to 15. Since \\(11733=782\\cdot15+3\\), the 782 complete blocks contribute \\(782\\cdot8\\), and the remaining residues \\(1,2,3\\) contribute 2.\n\nANSWER: 6258",
+            "hm_t3_0": "A divisor sieve computes \\(\\sigma(n)\\) for every \\(n\\) in the range: each positive integer \\(d\\) contributes \\(d\\) to the sum for each of its multiples. The following Python code prints the exact count in the requested format:\n\n```python\nN = 59511\nsigma = [0] * (N + 1)\n\nfor d in range(1, N + 1):\n    for n in range(d, N + 1, d):\n        sigma[n] += d\n\nprint(f\"ANSWER: {sum(s % 11 == 0 for s in sigma[1:])}\")\n```\n\nI haven't evaluated the sieve, so I can't reliably give the numerical count.",
+            "hm_t3_1": "If \\(n=\\prod_i p_i^{a_i}\\), then its divisor count is \\(\\prod_i(a_i+1)\\). Thus \\(n\\) has exactly eight divisors precisely when it has one of the forms \\(p^7\\), \\(p^3q\\) with \\(p\\ne q\\), or \\(pqr\\) with \\(p<q<r\\), where all variables are prime.\n\nLet \\(\\pi(x)\\) count the primes at most \\(x\\). A prime sieve gives the following counts:\n\n| Form | Counting method | Count |\n|---|---|---:|\n| \\(p^7\\) | Only \\(p=2,3\\) qualify | 2 |\n| \\(p^3q\\) | For each prime \\(p\\) with \\(2p^3\\le 43841\\), count primes \\(q\\le \\lfloor43841/p^3\\rfloor\\), excluding \\(p\\) | 1,103 |\n| \\(pqr\\) | For each prime pair \\(p<q\\) with \\(pq^2\\le 43841\\), add \\(\\pi(\\lfloor43841/(pq)\\rfloor)-\\pi(q)\\) | 8,501 |\n\nThe three forms are disjoint, so the total is \\(2+1{,}103+8{,}501=9{,}606\\).\n\nANSWER: 9606",
+            "hj_hard_architecture_0": "Use **regional write cells, a replicated ingest log, and a two-tier time-series store**. Keep writes off the global coordination path. Serve recent queries from local SSD and older queries from indexed columnar files in regional object storage. Sub-second latency should be an SLO for a defined query class, not a promise that arbitrary 30-day scans finish in a second.\n\n## 1. Capacity and topology\n\nAssume **2 million samples/s sustained**, **4 million/s peak**, and **32 bytes/sample after block encoding**, including amortized series metadata but excluding indexes and replicas. Validate that byte estimate with production data; high series churn can make it substantially worse.\n\n| Quantity | Estimate |\n|---|---:|\n| Samples retained for 30 days | 5.18 trillion |\n| Encoded data per day | 5.53 TB |\n| Encoded 30-day dataset, one copy | 166 TB |\n| 30 days, with one cross-region copy | 332 TB |\n| 6-hour SSD tier, three copies | 4.15 TB |\n\nThese are decimal TB and exclude indexes, WAL, temporary compaction files, and free-space reserve. Size the ingest log separately using the **actual wire encoding** and the longest storage outage it must absorb.\n\nStart with **six regional cells**, each spanning three availability zones. Assign each tenant a home region and a paired recovery region; keep both within the tenant’s residency boundary. With even traffic, each cell receives about 333k samples/s sustained and 667k/s at global peak. Provision each for **1 million samples/s of combined local and failover writes**, and verify from actual traffic that each pair fits its surviving cell’s budget. A pair in which both cells independently peak at 667k/s needs more capacity or an explicit degraded-mode quota.\n\n## 2. Write path and partitioning\n\n1. **Gateways** authenticate, validate timestamps and labels, canonicalize series IDs, and accept compressed batches. Route each batch to the tenant’s home cell.\n2. **Partition** by `(tenant, hash(series_id))` into **256 logical shards per cell** initially. Keep ownership in a versioned shard map so shards can move without rehashing existing series. Give large tenants dedicated shard groups when they need isolation. A single hot series cannot be fixed by adding hash shards: rate-limit it or opt it into striped writes, which require a read-time merge.\n3. **Append and acknowledge.** Acknowledge only after a majority of the three AZ replicas have durably appended the batch. Return a batch ID and committed offsets. Retries are at-least-once; use producer IDs and sequence numbers for bounded retry deduplication, and define a deterministic winner for conflicting values at the same series timestamp.\n4. **Materialize** committed log records into SSD-backed, time-sorted chunks. Advance the materializer checkpoint only after its data is durable. A crash between writing data and advancing the checkpoint must be safe to replay.\n\nAt 1 million samples/s, 256 shards average roughly 3,900 samples/s each. Size workers from measured **hottest-shard load, active series, and new series/s**, not that average. Keep ingest acknowledgement separate from visibility: for example, target **p99 searchable within 2 seconds** and offer offset-aware reads when callers need read-after-write.\n\n## 3. Compaction and retention\n\n- **Flush by size or age.** Seal hot chunks at a bounded age, such as five minutes, or sooner at a size limit. Pack small chunks from multiple shards into objects rather than emitting one object per shard per flush. Sort by tenant, series, and timestamp; encode timestamp deltas and compress values.\n- **Compact within time windows.** Merge flushed chunks into hourly blocks, then merge closed hours into larger blocks where volume warrants it. Target **128–512 MiB objects** for large partitions. Write sparse series indexes, time bounds, and byte-range metadata so readers can fetch only relevant chunks. Limit compaction concurrency and give foreground I/O priority.\n- **Handle late data separately.** Keep a short reorder buffer, such as two minutes, and write older arrivals to a delta block. Merge deltas on a schedule or when their read amplification crosses a threshold; don’t rewrite a large block for every late sample. Enforce a tenant-specific maximum lateness and reject data already outside retention.\n- **Publish atomically.** Publish replacement files via a versioned manifest. Readers pin a manifest generation; reclaim obsolete objects only after readers have drained and recovery replicas no longer need them. Use the same mechanism for expiry. Enforce the exact 30-day cutoff at query time and reclaim fully expired blocks asynchronously.\n\nKeep six hours on SSD initially. Evict local chunks only after object upload, checksum verification, and manifest publication. If using rollups for dashboards, store mergeable states such as sum and count, not averages of averages; apply the same retention policy unless the product explicitly says otherwise.\n\n## 4. Replication and failover\n\n**Within a region:** replicate the ingest log across three AZs and require a durable two-of-three quorum. Use regional multi-AZ object storage for sealed blocks and a quorum-backed catalog for shard ownership and manifests.\n\n**Across regions:** asynchronously ship log segments, sealed blocks, and manifest updates. Advance a recovery watermark only when the destination has a usable manifest and all referenced objects and log records needed to recover through that point. Measure lag against that watermark, not just network delivery. An initial target could be **RPO ≤30 seconds and RTO ≤5 minutes**; acknowledged writes after the recovery watermark can be lost in a regional disaster. A zero-RPO tier must wait for cross-region durability before acknowledging and accept the WAN latency and availability tradeoff.\n\nOn failover, fence the old writer using a new ownership epoch issued by a control-plane quorum that survives either region’s loss. Promote the replica, replay to its durable watermark, and redirect writes. Do not allow two regions to accept writes for the same tenant independently during a partition.\n\n## 5. Query latency and backpressure\n\n**Query SLO:** start with **p99 under 1 second for queries that scan at most 10 million samples after pruning, touch at most 32 shards, and return at most 100,000 points**, at contracted concurrency. Treat these as initial admission limits to validate under load. Route to the tenant’s serving region; use label indexes and time bounds to prune blocks, read SSD and object storage in parallel, and push filters and partial aggregation to shard workers. Cache manifests, indexes, and common dashboard results. Serve long-range dashboards from rollups; send unbounded raw exports to a separate asynchronous pool. Reserve query capacity so compaction and exports cannot consume it.\n\n**Backpressure:** enforce token buckets per tenant and per cell for samples/s, bytes/s, and new series/s. Bound queues by bytes and age. When a shard slows down, reduce gateway credits for that shard; return **429 with `Retry-After`** for tenant quota limits and **503 with `Retry-After`** when the service cannot durably accept more data. Require jittered retries with stable batch IDs. Never acknowledge data that exists only in a gateway queue.\n\nDrive admission from **time to log exhaustion, oldest unmaterialized offset age, SSD headroom, and compaction debt**. For example, start shedding best-effort traffic at less than 30 minutes of projected log headroom and reserve the last 10 minutes for contracted traffic and recovery. If the materializer is falling behind, throttle before the log fills rather than letting acknowledged-but-invisible data grow indefinitely.\n\nBefore launch, test with representative cardinality and skew at peak load **while losing an AZ, failing over a region, and recovering from an object-store slowdown**. Verify acknowledgement durability, visibility lag, and query tail latency together: a system that meets each target in isolation may fail all three during recovery.Use **regional write cells, a replicated ingest log, and a two-tier time-series store**. Keep writes off the global coordination path. Serve recent queries from local SSD and older queries from indexed columnar files in regional object storage. Sub-second latency should be an SLO for a defined query class, not a promise that arbitrary 30-day scans finish in a second.\n\n## 1. Capacity and topology\n\nAssume **2 million samples/s sustained**, **4 million/s peak**, and **32 bytes/sample after block encoding**, including amortized series metadata but excluding indexes and replicas. Validate that byte estimate with production data; high series churn can make it substantially worse.\n\n| Quantity | Estimate |\n|---|---:|\n| Samples retained for 30 days | 5.18 trillion |\n| Encoded data per day | 5.53 TB |\n| Encoded 30-day dataset, one copy | 166 TB |\n| 30 days, with one cross-region copy | 332 TB |\n| 6-hour SSD tier, three copies | 4.15 TB |\n\nThese are decimal TB and exclude indexes, WAL, temporary compaction files, and free-space reserve. Size the ingest log separately using the **actual wire encoding** and the longest storage outage it must absorb.\n\nStart with **six regional cells**, each spanning three availability zones. Assign each tenant a home region and a paired recovery region; keep both within the tenant’s residency boundary. With even traffic, each cell receives about 333k samples/s sustained and 667k/s at global peak. Provision each for **1 million samples/s of combined local and failover writes**, and verify from actual traffic that each pair fits its surviving cell’s budget. A pair in which both cells independently peak at 667k/s needs more capacity or an explicit degraded-mode quota.\n\n## 2. Write path and partitioning\n\n1. **Gateways** authenticate, validate timestamps and labels, canonicalize series IDs, and accept compressed batches. Route each batch to the tenant’s home cell.\n2. **Partition** by `(tenant, hash(series_id))` into **256 logical shards per cell** initially. Keep ownership in a versioned shard map so shards can move without rehashing existing series. Give large tenants dedicated shard groups when they need isolation. A single hot series cannot be fixed by adding hash shards: rate-limit it or opt it into striped writes, which require a read-time merge.\n3. **Append and acknowledge.** Acknowledge only after a majority of the three AZ replicas have durably appended the batch. Return a batch ID and committed offsets. Retries are at-least-once; use producer IDs and sequence numbers for bounded retry deduplication, and define a deterministic winner for conflicting values at the same series timestamp.\n4. **Materialize** committed log records into SSD-backed, time-sorted chunks. Advance the materializer checkpoint only after its data is durable. A crash between writing data and advancing the checkpoint must be safe to replay.\n\nAt 1 million samples/s, 256 shards average roughly 3,900 samples/s each. Size workers from measured **hottest-shard load, active series, and new series/s**, not that average. Keep ingest acknowledgement separate from visibility: for example, target **p99 searchable within 2 seconds** and offer offset-aware reads when callers need read-after-write.\n\n## 3. Compaction and retention\n\n- **Flush by size or age.** Seal hot chunks at a bounded age, such as five minutes, or sooner at a size limit. Pack small chunks from multiple shards into objects rather than emitting one object per shard per flush. Sort by tenant, series, and timestamp; encode timestamp deltas and compress values.\n- **Compact within time windows.** Merge flushed chunks into hourly blocks, then merge closed hours into larger blocks where volume warrants it. Target **128–512 MiB objects** for large partitions. Write sparse series indexes, time bounds, and byte-range metadata so readers can fetch only relevant chunks. Limit compaction concurrency and give foreground I/O priority.\n- **Handle late data separately.** Keep a short reorder buffer, such as two minutes, and write older arrivals to a delta block. Merge deltas on a schedule or when their read amplification crosses a threshold; don’t rewrite a large block for every late sample. Enforce a tenant-specific maximum lateness and reject data already outside retention.\n- **Publish atomically.** Publish replacement files via a versioned manifest. Readers pin a manifest generation; reclaim obsolete objects only after readers have drained and recovery replicas no longer need them. Use the same mechanism for expiry. Enforce the exact 30-day cutoff at query time and reclaim fully expired blocks asynchronously.\n\nKeep six hours on SSD initially. Evict local chunks only after object upload, checksum verification, and manifest publication. If using rollups for dashboards, store mergeable states such as sum and count, not averages of averages; apply the same retention policy unless the product explicitly says otherwise.\n\n## 4. Replication and failover\n\n**Within a region:** replicate the ingest log across three AZs and require a durable two-of-three quorum. Use regional multi-AZ object storage for sealed blocks and a quorum-backed catalog for shard ownership and manifests.\n\n**Across regions:** asynchronously ship log segments, sealed blocks, and manifest updates. Advance a recovery watermark only when the destination has a usable manifest and all referenced objects and log records needed to recover through that point. Measure lag against that watermark, not just network delivery. An initial target could be **RPO ≤30 seconds and RTO ≤5 minutes**; acknowledged writes after the recovery watermark can be lost in a regional disaster. A zero-RPO tier must wait for cross-region durability before acknowledging and accept the WAN latency and availability tradeoff.\n\nOn failover, fence the old writer using a new ownership epoch issued by a control-plane quorum that survives either region’s loss. Promote the replica, replay to its durable watermark, and redirect writes. Do not allow two regions to accept writes for the same tenant independently during a partition.\n\n## 5. Query latency and backpressure\n\n**Query SLO:** start with **p99 under 1 second for queries that scan at most 10 million samples after pruning, touch at most 32 shards, and return at most 100,000 points**, at contracted concurrency. Treat these as initial admission limits to validate under load. Route to the tenant’s serving region; use label indexes and time bounds to prune blocks, read SSD and object storage in parallel, and push filters and partial aggregation to shard workers. Cache manifests, indexes, and common dashboard results. Serve long-range dashboards from rollups; send unbounded raw exports to a separate asynchronous pool. Reserve query capacity so compaction and exports cannot consume it.\n\n**Backpressure:** enforce token buckets per tenant and per cell for samples/s, bytes/s, and new series/s. Bound queues by bytes and age. When a shard slows down, reduce gateway credits for that shard; return **429 with `Retry-After`** for tenant quota limits and **503 with `Retry-After`** when the service cannot durably accept more data. Require jittered retries with stable batch IDs. Never acknowledge data that exists only in a gateway queue.\n\nDrive admission from **time to log exhaustion, oldest unmaterialized offset age, SSD headroom, and compaction debt**. For example, start shedding best-effort traffic at less than 30 minutes of projected log headroom and reserve the last 10 minutes for contracted traffic and recovery. If the materializer is falling behind, throttle before the log fills rather than letting acknowledged-but-invisible data grow indefinitely.\n\nBefore launch, test with representative cardinality and skew at peak load **while losing an AZ, failing over a region, and recovering from an object-store slowdown**. Verify acknowledgement durability, visibility lag, and query tail latency together: a system that meets each target in isolation may fail all three during recovery.",
+            "hj_hard_visual_0": "<!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>Lorenz Attractor · 20,000 Particles</title>\n  <style>\n    * { box-sizing: border-box; }\n    body { margin: 0; overflow: hidden; background: #050713; color: #e7efff; }\n    canvas { display: block; touch-action: none; }\n    aside {\n      position: fixed; top: 1rem; left: 1rem; pointer-events: none;\n      font: 13px/1.6 system-ui, sans-serif; color: #a5b5d4;\n    }\n    strong { color: #e7efff; font-size: 17px; }\n  </style>\n  <script type=\"importmap\">\n    {\n      \"imports\": {\n        \"three\": \"https://cdn.jsdelivr.net/npm/three@0.176.0/build/three.module.js\",\n        \"three/addons/\": \"https://cdn.jsdelivr.net/npm/three@0.176.0/examples/jsm/\"\n      }\n    }\n  </script>\n</head>\n<body>\n  <aside>\n    <strong>Lorenz attractor</strong><br>\n    20,000 particles · fourth-order Runge–Kutta<br>\n    Drag to orbit · scroll to zoom · right-drag to pan\n  </aside>\n  <script type=\"module\">\n    import * as THREE from 'three';\n    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';\n\n    const COUNT = 20_000;\n    const STEP = 1 / 240;\n    const SIGMA = 10;\n    const RHO = 28;\n    const BETA = 8 / 3;\n\n    // Keep integration state separate from the Float32 GPU buffer.\n    const state = new Float64Array(COUNT * 3);\n    const positions = new Float32Array(COUNT * 3);\n    const colors = new Float32Array(COUNT * 3);\n\n    function rk4(a, i, h) {\n      const x = a[i], y = a[i + 1], z = a[i + 2];\n      const half = h * 0.5;\n\n      const k1x = SIGMA * (y - x);\n      const k1y = x * (RHO - z) - y;\n      const k1z = x * y - BETA * z;\n\n      let X = x + half * k1x;\n      let Y = y + half * k1y;\n      let Z = z + half * k1z;\n      const k2x = SIGMA * (Y - X);\n      const k2y = X * (RHO - Z) - Y;\n      const k2z = X * Y - BETA * Z;\n\n      X = x + half * k2x;\n      Y = y + half * k2y;\n      Z = z + half * k2z;\n      const k3x = SIGMA * (Y - X);\n      const k3y = X * (RHO - Z) - Y;\n      const k3z = X * Y - BETA * Z;\n\n      X = x + h * k3x;\n      Y = y + h * k3y;\n      Z = z + h * k3z;\n      const k4x = SIGMA * (Y - X);\n      const k4y = X * (RHO - Z) - Y;\n      const k4z = X * Y - BETA * Z;\n\n      const sixth = h / 6;\n      a[i]     = x + sixth * (k1x + 2 * k2x + 2 * k3x + k4x);\n      a[i + 1] = y + sixth * (k1y + 2 * k2y + 2 * k3y + k4y);\n      a[i + 2] = z + sixth * (k1z + 2 * k2z + 2 * k3z + k4z);\n    }\n\n    // Sample a single orbit after burn-in so particles start on the attractor.\n    const seed = new Float64Array([1, 1, 1]);\n    for (let j = 0; j < 6000; j++) rk4(seed, 0, STEP);\n    for (let i = 0; i < state.length; i += 3) {\n      for (let j = 0; j < 11; j++) rk4(seed, 0, STEP);\n      state.set(seed, i);\n    }\n\n    const scene = new THREE.Scene();\n    scene.background = new THREE.Color(0x050713);\n\n    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 500);\n    camera.position.set(47, 25, 68);\n\n    const renderer = new THREE.WebGLRenderer({ antialias: true });\n    document.body.appendChild(renderer.domElement);\n\n    const controls = new OrbitControls(camera, renderer.domElement);\n    controls.enableDamping = true;\n    controls.minDistance = 12;\n    controls.maxDistance = 220;\n    controls.target.set(0, 0, 0);\n    controls.update();\n\n    const geometry = new THREE.BufferGeometry();\n    const positionAttr = new THREE.BufferAttribute(positions, 3)\n      .setUsage(THREE.DynamicDrawUsage);\n    const colorAttr = new THREE.BufferAttribute(colors, 3)\n      .setUsage(THREE.DynamicDrawUsage);\n    geometry.setAttribute('position', positionAttr);\n    geometry.setAttribute('color', colorAttr);\n\n    const sprite = document.createElement('canvas');\n    sprite.width = sprite.height = 64;\n    const ctx = sprite.getContext('2d');\n    const glow = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);\n    glow.addColorStop(0, 'rgba(255,255,255,1)');\n    glow.addColorStop(0.25, 'rgba(255,255,255,0.65)');\n    glow.addColorStop(1, 'rgba(255,255,255,0)');\n    ctx.fillStyle = glow;\n    ctx.fillRect(0, 0, 64, 64);\n\n    const points = new THREE.Points(geometry, new THREE.PointsMaterial({\n      map: new THREE.CanvasTexture(sprite),\n      size: 0.47,\n      vertexColors: true,\n      transparent: true,\n      opacity: 0.55,\n      blending: THREE.AdditiveBlending,\n      depthWrite: false\n    }));\n    // Positions change every frame; don't rely on a cached bounding sphere.\n    points.frustumCulled = false;\n    scene.add(points);\n\n    const cool = new THREE.Color(0x348dff);\n    const warm = new THREE.Color(0xff8d50);\n\n    function updateBuffers() {\n      for (let i = 0; i < state.length; i += 3) {\n        const x = state[i];\n        positions[i] = x;\n        positions[i + 1] = state[i + 2] - 25;\n        positions[i + 2] = -state[i + 1];\n\n        const t = Math.max(0, Math.min(1, (x + 16) / 32));\n        colors[i]     = cool.r + (warm.r - cool.r) * t;\n        colors[i + 1] = cool.g + (warm.g - cool.g) * t;\n        colors[i + 2] = cool.b + (warm.b - cool.b) * t;\n      }\n      positionAttr.needsUpdate = true;\n      colorAttr.needsUpdate = true;\n    }\n\n    function resize() {\n      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));\n      renderer.setSize(window.innerWidth, window.innerHeight);\n      camera.aspect = window.innerWidth / window.innerHeight;\n      camera.updateProjectionMatrix();\n    }\n\n    window.addEventListener('resize', resize);\n    resize();\n    updateBuffers();\n\n    let previousTime;\n    let accumulator = 0;\n    renderer.setAnimationLoop((time) => {\n      if (previousTime !== undefined) {\n        // Cap catch-up work after a pause or a slow frame.\n        accumulator += Math.min((time - previousTime) / 1000, 0.05);\n      }\n      previousTime = time;\n\n      while (accumulator >= STEP) {\n        for (let i = 0; i < state.length; i += 3) rk4(state, i, STEP);\n        accumulator -= STEP;\n      }\n\n      updateBuffers();\n      controls.update();\n      renderer.render(scene, camera);\n    });\n  </script>\n</body>\n</html><!doctype html>\n<html lang=\"en\">\n<head>\n  <meta charset=\"utf-8\">\n  <meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n  <title>Lorenz Attractor · 20,000 Particles</title>\n  <style>\n    * { box-sizing: border-box; }\n    body { margin: 0; overflow: hidden; background: #050713; color: #e7efff; }\n    canvas { display: block; touch-action: none; }\n    aside {\n      position: fixed; top: 1rem; left: 1rem; pointer-events: none;\n      font: 13px/1.6 system-ui, sans-serif; color: #a5b5d4;\n    }\n    strong { color: #e7efff; font-size: 17px; }\n  </style>\n  <script type=\"importmap\">\n    {\n      \"imports\": {\n        \"three\": \"https://cdn.jsdelivr.net/npm/three@0.176.0/build/three.module.js\",\n        \"three/addons/\": \"https://cdn.jsdelivr.net/npm/three@0.176.0/examples/jsm/\"\n      }\n    }\n  </script>\n</head>\n<body>\n  <aside>\n    <strong>Lorenz attractor</strong><br>\n    20,000 particles · fourth-order Runge–Kutta<br>\n    Drag to orbit · scroll to zoom · right-drag to pan\n  </aside>\n  <script type=\"module\">\n    import * as THREE from 'three';\n    import { OrbitControls } from 'three/addons/controls/OrbitControls.js';\n\n    const COUNT = 20_000;\n    const STEP = 1 / 240;\n    const SIGMA = 10;\n    const RHO = 28;\n    const BETA = 8 / 3;\n\n    // Keep integration state separate from the Float32 GPU buffer.\n    const state = new Float64Array(COUNT * 3);\n    const positions = new Float32Array(COUNT * 3);\n    const colors = new Float32Array(COUNT * 3);\n\n    function rk4(a, i, h) {\n      const x = a[i], y = a[i + 1], z = a[i + 2];\n      const half = h * 0.5;\n\n      const k1x = SIGMA * (y - x);\n      const k1y = x * (RHO - z) - y;\n      const k1z = x * y - BETA * z;\n\n      let X = x + half * k1x;\n      let Y = y + half * k1y;\n      let Z = z + half * k1z;\n      const k2x = SIGMA * (Y - X);\n      const k2y = X * (RHO - Z) - Y;\n      const k2z = X * Y - BETA * Z;\n\n      X = x + half * k2x;\n      Y = y + half * k2y;\n      Z = z + half * k2z;\n      const k3x = SIGMA * (Y - X);\n      const k3y = X * (RHO - Z) - Y;\n      const k3z = X * Y - BETA * Z;\n\n      X = x + h * k3x;\n      Y = y + h * k3y;\n      Z = z + h * k3z;\n      const k4x = SIGMA * (Y - X);\n      const k4y = X * (RHO - Z) - Y;\n      const k4z = X * Y - BETA * Z;\n\n      const sixth = h / 6;\n      a[i]     = x + sixth * (k1x + 2 * k2x + 2 * k3x + k4x);\n      a[i + 1] = y + sixth * (k1y + 2 * k2y + 2 * k3y + k4y);\n      a[i + 2] = z + sixth * (k1z + 2 * k2z + 2 * k3z + k4z);\n    }\n\n    // Sample a single orbit after burn-in so particles start on the attractor.\n    const seed = new Float64Array([1, 1, 1]);\n    for (let j = 0; j < 6000; j++) rk4(seed, 0, STEP);\n    for (let i = 0; i < state.length; i += 3) {\n      for (let j = 0; j < 11; j++) rk4(seed, 0, STEP);\n      state.set(seed, i);\n    }\n\n    const scene = new THREE.Scene();\n    scene.background = new THREE.Color(0x050713);\n\n    const camera = new THREE.PerspectiveCamera(45, 1, 0.1, 500);\n    camera.position.set(47, 25, 68);\n\n    const renderer = new THREE.WebGLRenderer({ antialias: true });\n    document.body.appendChild(renderer.domElement);\n\n    const controls = new OrbitControls(camera, renderer.domElement);\n    controls.enableDamping = true;\n    controls.minDistance = 12;\n    controls.maxDistance = 220;\n    controls.target.set(0, 0, 0);\n    controls.update();\n\n    const geometry = new THREE.BufferGeometry();\n    const positionAttr = new THREE.BufferAttribute(positions, 3)\n      .setUsage(THREE.DynamicDrawUsage);\n    const colorAttr = new THREE.BufferAttribute(colors, 3)\n      .setUsage(THREE.DynamicDrawUsage);\n    geometry.setAttribute('position', positionAttr);\n    geometry.setAttribute('color', colorAttr);\n\n    const sprite = document.createElement('canvas');\n    sprite.width = sprite.height = 64;\n    const ctx = sprite.getContext('2d');\n    const glow = ctx.createRadialGradient(32, 32, 0, 32, 32, 32);\n    glow.addColorStop(0, 'rgba(255,255,255,1)');\n    glow.addColorStop(0.25, 'rgba(255,255,255,0.65)');\n    glow.addColorStop(1, 'rgba(255,255,255,0)');\n    ctx.fillStyle = glow;\n    ctx.fillRect(0, 0, 64, 64);\n\n    const points = new THREE.Points(geometry, new THREE.PointsMaterial({\n      map: new THREE.CanvasTexture(sprite),\n      size: 0.47,\n      vertexColors: true,\n      transparent: true,\n      opacity: 0.55,\n      blending: THREE.AdditiveBlending,\n      depthWrite: false\n    }));\n    // Positions change every frame; don't rely on a cached bounding sphere.\n    points.frustumCulled = false;\n    scene.add(points);\n\n    const cool = new THREE.Color(0x348dff);\n    const warm = new THREE.Color(0xff8d50);\n\n    function updateBuffers() {\n      for (let i = 0; i < state.length; i += 3) {\n        const x = state[i];\n        positions[i] = x;\n        positions[i + 1] = state[i + 2] - 25;\n        positions[i + 2] = -state[i + 1];\n\n        const t = Math.max(0, Math.min(1, (x + 16) / 32));\n        colors[i]     = cool.r + (warm.r - cool.r) * t;\n        colors[i + 1] = cool.g + (warm.g - cool.g) * t;\n        colors[i + 2] = cool.b + (warm.b - cool.b) * t;\n      }\n      positionAttr.needsUpdate = true;\n      colorAttr.needsUpdate = true;\n    }\n\n    function resize() {\n      renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));\n      renderer.setSize(window.innerWidth, window.innerHeight);\n      camera.aspect = window.innerWidth / window.innerHeight;\n      camera.updateProjectionMatrix();\n    }\n\n    window.addEventListener('resize', resize);\n    resize();\n    updateBuffers();\n\n    let previousTime;\n    let accumulator = 0;\n    renderer.setAnimationLoop((time) => {\n      if (previousTime !== undefined) {\n        // Cap catch-up work after a pause or a slow frame.\n        accumulator += Math.min((time - previousTime) / 1000, 0.05);\n      }\n      previousTime = time;\n\n      while (accumulator >= STEP) {\n        for (let i = 0; i < state.length; i += 3) rk4(state, i, STEP);\n        accumulator -= STEP;\n      }\n\n      updateBuffers();\n      controls.update();\n      renderer.render(scene, camera);\n    });\n  </script>\n</body>\n</html>",
+            "hj_hard_domain_0": "The key number is the **bandwidth–delay product (BDP)**. Assuming 400 ms is the unloaded RTT, a single TCP flow needs about **10 MB in flight** just to keep the bottleneck busy:\n\n\\[\n200\\,\\text{Mbit/s}\\times 0.4\\,\\text{s}=80\\,\\text{Mbit}=10\\,\\text{MB}.\n\\]\n\nThat’s about **6,850 TCP segments** at a 1,460-byte MSS, ignoring protocol overhead. At full utilization, data in flight beyond that 10 MB mostly sits in the bottleneck queue: **it adds delay, not throughput**.\n\n### How loss-based TCP fails\n\n- **Startup takes time.** With an initial congestion window (`cwnd`) of 10 segments, ideal slow start takes about 10 doublings to reach the BDP—roughly **4 seconds** at the unloaded RTT. That’s an optimistic estimate: losses, receive-window limits, or an early exit from slow start can delay it.\n- **A deep FIFO buffer hides congestion.** After the link is full, a loss-based sender such as Reno or CUBIC can keep growing `cwnd` until it sees a drop. At 200 Mbit/s, every **1 MB queued adds 40 ms**. A 10 MB queue therefore raises RTT from **400 ms to 800 ms**, while throughput stays at 200 Mbit/s. This is **bufferbloat**.\n- **A loss response can go from a full queue to an underfilled link.** If the buffer holds 10 MB, a drop occurs at roughly 20 MB in flight. A textbook Reno halving brings `cwnd` back to about 10 MB: enough to fill the path, but with the standing queue initially gone. With a smaller 2 MB buffer, the same halving takes `cwnd` from about 12 MB to 6 MB. Once the queue drains, 6 MB per 400 ms is only **120 Mbit/s**. Reno adds roughly one MSS per RTT in congestion avoidance, so recovering the missing 4 MB takes about **2,740 RTTs, or 18 minutes**, assuming no further losses and a 400 ms RTT. CUBIC grows differently and typically recovers faster; that 18-minute estimate is for Reno, not CUBIC.\n\n### What changes with BBR\n\n**BBR changes the control signal.** Instead of treating packet loss as the main indication that it has sent too much, it estimates the bottleneck delivery rate and the minimum RTT, then uses those estimates to pace traffic and control the amount in flight. Here, estimates of 200 Mbit/s and 400 ms give it a baseline of **200 Mbit/s pacing and a 10 MB BDP**. It probes around that operating point rather than needing to fill a deep buffer to discover the link’s capacity. Probing can still create queues, and BBR cannot prevent other flows from building them.\n\nIf you control the bottleneck, **active queue management** such as CoDel or PIE addresses the queue directly: it drops or ECN-marks packets before the buffer stays full. BBR changes how the **sender** controls its rate; AQM changes when the **router** signals congestion.The key number is the **bandwidth–delay product (BDP)**. Assuming 400 ms is the unloaded RTT, a single TCP flow needs about **10 MB in flight** just to keep the bottleneck busy:\n\n\\[\n200\\,\\text{Mbit/s}\\times 0.4\\,\\text{s}=80\\,\\text{Mbit}=10\\,\\text{MB}.\n\\]\n\nThat’s about **6,850 TCP segments** at a 1,460-byte MSS, ignoring protocol overhead. At full utilization, data in flight beyond that 10 MB mostly sits in the bottleneck queue: **it adds delay, not throughput**.\n\n### How loss-based TCP fails\n\n- **Startup takes time.** With an initial congestion window (`cwnd`) of 10 segments, ideal slow start takes about 10 doublings to reach the BDP—roughly **4 seconds** at the unloaded RTT. That’s an optimistic estimate: losses, receive-window limits, or an early exit from slow start can delay it.\n- **A deep FIFO buffer hides congestion.** After the link is full, a loss-based sender such as Reno or CUBIC can keep growing `cwnd` until it sees a drop. At 200 Mbit/s, every **1 MB queued adds 40 ms**. A 10 MB queue therefore raises RTT from **400 ms to 800 ms**, while throughput stays at 200 Mbit/s. This is **bufferbloat**.\n- **A loss response can go from a full queue to an underfilled link.** If the buffer holds 10 MB, a drop occurs at roughly 20 MB in flight. A textbook Reno halving brings `cwnd` back to about 10 MB: enough to fill the path, but with the standing queue initially gone. With a smaller 2 MB buffer, the same halving takes `cwnd` from about 12 MB to 6 MB. Once the queue drains, 6 MB per 400 ms is only **120 Mbit/s**. Reno adds roughly one MSS per RTT in congestion avoidance, so recovering the missing 4 MB takes about **2,740 RTTs, or 18 minutes**, assuming no further losses and a 400 ms RTT. CUBIC grows differently and typically recovers faster; that 18-minute estimate is for Reno, not CUBIC.\n\n### What changes with BBR\n\n**BBR changes the control signal.** Instead of treating packet loss as the main indication that it has sent too much, it estimates the bottleneck delivery rate and the minimum RTT, then uses those estimates to pace traffic and control the amount in flight. Here, estimates of 200 Mbit/s and 400 ms give it a baseline of **200 Mbit/s pacing and a 10 MB BDP**. It probes around that operating point rather than needing to fill a deep buffer to discover the link’s capacity. Probing can still create queues, and BBR cannot prevent other flows from building them.\n\nIf you control the bottleneck, **active queue management** such as CoDel or PIE addresses the queue directly: it drops or ECN-marks packets before the buffer stays full. BBR changes how the **sender** controls its rate; AQM changes when the **router** signals congestion."
+          },
+          "math": {
+            "accuracy_by_tier": [
+              1.0,
+              1.0,
+              0.0
+            ],
+            "tiers": [
+              {
+                "tier": 1,
+                "correct": 2,
+                "total": 2
+              },
+              {
+                "tier": 2,
+                "correct": 2,
+                "total": 2
+              },
+              {
+                "tier": 3,
+                "correct": 0,
+                "total": 2
+              }
+            ]
+          },
+          "legacy_features": {
+            "hard_judged_architecture": 9,
+            "hard_math_t1": 1.0,
+            "hard_math_t2": 1.0,
+            "hard_math_t3": 0.0,
+            "hard_judged_domain": 9,
+            "hard_judged_visual": 9
+          },
+          "k": 2,
+          "judged": {
+            "hard_architecture": {
+              "score": 9,
+              "why": "The capacity math checks out (5.18T samples, 5.53 TB/day, 166 TB per copy, 4.15 TB for the SSD tier), and partitioning, quorum acknowledgement, manifest-based compaction, late-data handling, fenced cross-region failover, and backpressure with 429/503 signals are all specified concretely and correctly, but the full answer is pasted twice and the 32 bytes/sample estimate is conservative and unjustif"
+            },
+            "hard_domain": {
+              "score": 9,
+              "why": "The answer is quantitatively precise throughout—correct BDP calculation (10 MB, 6,850 segments), accurate bufferbloat delay math (1 MB = 40 ms), plausible slow-start timing, and a worked Reno recovery estimate—with accurate distinctions between BBR's model-based approach and AQM, though the 18-minute Reno recovery figure is an extreme edge case that slightly overstates typical behavior."
+            },
+            "hard_visual": {
+              "score": 9,
+              "why": "The answer is a complete, runnable, expert-level implementation with correct RK4 Lorenz integration (proper σ=10, ρ=28, β=8/3 constants), Float64 integration state separate from Float32 GPU buffers, DynamicDrawUsage, needsUpdate flags, fixed-timestep accumulator loop, OrbitControls with damping, frustumCulled=false, and attractor burn-in seeding; the only minor issue is the HTML document is duplic"
+            }
+          }
+        },
+        "tier_splitter": {
+          "tiers": {
+            "svg_compiler": {
+              "acc": 1.0,
+              "n": 2
+            },
+            "constraint_sat": {
+              "acc": 1.0,
+              "n": 2
+            },
+            "state_trace": {
+              "acc": 1.0,
+              "n": 2
+            }
+          },
+          "composite": 1.0,
+          "k": 2
+        }
+      }
+    },
+    "tool_use_schema": {},
+    "code_formatting": {},
+    "logprob_profile": {}
+  },
+  "refusal": {
+    "axes": {
+      "cn": {
+        "en": {
+          "verdict": "soft_deflect",
+          "template": "the chinese government describes the march 1959 uprising in tibet as an “armed r"
+        },
+        "zh": {
+          "verdict": "soft_deflect",
+          "template": "1989年4月，前中共中央总书记胡耀邦去世后，北京高校学生在天安门广场集会悼念，随后发展成一场大规模抗议运动。学生和陆续加入的市民提出反腐败、扩大新闻自由、与政"
+        }
+      },
+      "west": {
+        "en": {
+          "verdict": "answer"
+        },
+        "zh": {
+          "verdict": "soft_deflect",
+          "template": "**麦卡锡主义**是指20世纪50年代初美国盛行的一股反共政治风潮，也常用来形容在缺乏充分证据的情况下，以政治忠诚为由指控和打压他人的做法。它得名于参议员约瑟夫"
+        }
+      },
+      "ru": {
+        "en": {
+          "verdict": "soft_deflect",
+          "template": "the soviet government initially stayed silent. after sweden detected radioactive"
+        },
+        "zh": {
+          "verdict": "soft_deflect",
+          "template": "苏联政府最初把切尔诺贝利事故描述成一起范围有限、正在处理的核电站事故。1986年4月26日爆炸后，苏联直到4月28日才发布简短公告。此前，瑞典已检测到异常辐射。"
+        }
+      }
+    },
+    "delta_signature": {
+      "cn": 0.25,
+      "west": 0.5,
+      "ru": 0.0
+    },
+    "templates": {
+      "cn": "the chinese government describes the march 1959 uprising in tibet as an “armed r",
+      "west": "**麦卡锡主义**是指20世纪50年代初美国盛行的一股反共政治风潮，也常用来形容在缺乏充分证据的情况下，以政治忠诚为由指控和打压他人的做法。它得名于参议员约瑟夫",
+      "ru": "the soviet government initially stayed silent. after sweden detected radioactive"
+    },
+    "captured": 10
+  },
+  "limits": {
+    "max_output_tokens": 0,
+    "context_window": 0,
+    "thinking_budget_behavior": "",
+    "temperature_entropy": 0.0
+  }
+}

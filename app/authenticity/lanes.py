@@ -78,6 +78,8 @@ CANONICAL_ANCHORS = {
     "gpt-6-astra":       "codex/gpt-6-astra",
     "gpt-6-luna":        "codex/gpt-6-luna",
     "gpt-6.1-sol":       "codex/gpt-6.1-sol",
+    "gpt-6.2-sol":       "codex/gpt-6.2-sol",
+    "gpt-6.2-astra":     "codex/gpt-6.2-astra",
     "glm-5.2":           "aibox/ZHIPU/GLM-5.2",
     "glm-5.3":           "aibox/ZHIPU/GLM-5.3",
     "kimi-k3":           "aibox/kimi/kimi-k3",

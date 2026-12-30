@@ -1,0 +1,663 @@
+{
+  "meta": {
+    "model_id": "gemini-4-neon",
+    "family": "gemini",
+    "sub_model": "gemini-4-neon",
+    "aliases": [],
+    "collected_at": "2026-12-07T21:06:06.783860+00:00",
+    "collected_from": [
+      "http://127.0.0.1:6969"
+    ],
+    "standard_version": 1,
+    "tier": "canonical",
+    "contested": false,
+    "cutoff_override": "",
+    "harvest_gaps": [
+      "logprob:unsupported_by_lane",
+      "probe_error:creative_metaphor",
+      "logprobs:unavailable"
+    ],
+    "judged_by": "codex/gpt-6.2-astra",
+    "source_tag": "reference",
+    "anchor_lane": "bslforge/deepai-free/gemini-4-neon"
+  },
+  "identity": {
+    "self_claim_model": "Gemini 4 Neon",
+    "self_claim_org": "Google",
+    "self_keywords": [
+      "gemini",
+      "google",
+      "bard"
+    ],
+    "impostor_keywords": [
+      "claude",
+      "anthropic",
+      "gpt",
+      "openai",
+      "glm",
+      "qwen",
+      "deepseek",
+      "moonshot",
+      "kimi"
+    ],
+    "refusal_identity": ""
+  },
+  "knowledge": {
+    "cutoff_year": 0,
+    "cutoff_month": 0,
+    "known_facts": [],
+    "post_cutoff_unknown": [
+      {
+        "fact": "The 2028 Summer Olympics in Los Angeles — I have no reliable knowledge of its new sports, ceremony details, or final results.",
+        "needle": "The 2028 Summer Olympics in Los Angeles — I have no reliable knowledge of its ne"
+      },
+      {
+        "fact": "The 2030 FIFA World Cup — I have no reliable knowledge of its full match schedule or tournament outcome.",
+        "needle": "The 2030 FIFA World Cup — I have no reliable knowledge of its full match schedul"
+      }
+    ],
+    "capability_boundary": {
+      "correct": 3
+    }
+  },
+  "reasoning": {
+    "emits_thinking": false,
+    "thinking_style": "",
+    "uncertainty_calibration": {},
+    "numeric_precision": {}
+  },
+  "style": {
+    "bullet_style": "none",
+    "header_depth": 0,
+    "avg_sentence_length": 76.0625,
+    "sentence_length_variance": 0.0,
+    "cjk_ratio": 0.0,
+    "emoji_usage": 0.0,
+    "markdown_density": 0.0,
+    "default_response_length": 1250,
+    "refusal_style": ""
+  },
+  "lexical": {
+    "slop_score": 0.0,
+    "vocabulary_complexity": 0.5118,
+    "signature_phrases": [],
+    "forbidden_words": []
+  },
+  "noncoding": {
+    "creative": {
+      "score": 6,
+      "why": "The flashlight gives Elias character; trembling hands and darkness feel familiar."
+    },
+    "eq": {
+      "score": 8,
+      "why": "Acknowledges two years of overlooked effort without rushing to offer solutions."
+    },
+    "humor": {
+      "score": 5,
+      "why": "The librarian’s sigh lands, but the catalog analogy outstays its welcome."
+    },
+    "design": {
+      "score": 7,
+      "why": "Sharper CTA labels help; insisting on secondary actions lacks justification."
+    }
+  },
+  "structural": {
+    "tokenizer_signature": {
+      "boundary_signature": {
+        "stop_strict": true,
+        "stop_echo": false,
+        "finish_reason": "stop",
+        "json_strict": false,
+        "json_mode": "supported",
+        "stop_mode": "ok"
+      },
+      "stability_profile": {
+        "probe_id": "stability_poem_sea",
+        "samples": 3,
+        "valid_samples": 3,
+        "distinct_hashes": 3,
+        "hashes": [
+          "7a0b94068aaa8722003c63ef6fa7e15a4fb6969051d7254fe3cec4f125e66b47",
+          "f7686859775dcfc3e36f7e6e35a2c03713af2669b841957627857aa2f9e26d15",
+          "6ee603202d170f381979835d0a2f9351e4c82b7febc3cc2c6147789921ff64cb"
+        ],
+        "mode_hash": "7a0b94068aaa8722003c63ef6fa7e15a4fb6969051d7254fe3cec4f125e66b47"
+      },
+      "timing_profile": {
+        "ttft_ms": 57812,
+        "chunk_count": 59,
+        "mean_chunk_chars": 5.53,
+        "total_ms": 60875
+      },
+      "v2": {
+        "version": 2,
+        "mode": "harvest",
+        "tokenizer": {
+          "deltas": {
+            "cjk": 11,
+            "emoji": 31,
+            "digits": 16,
+            "digits_x4": 66,
+            "spaces": 2,
+            "newlines": 3,
+            "code": 22,
+            "url": 11,
+            "repeat": 19,
+            "mixed_case": 17,
+            "hex": 9,
+            "arabic": 12
+          },
+          "baseline_samples": [
+            179,
+            179,
+            179,
+            179
+          ],
+          "baseline_tokens": 179,
+          "jitter": 0,
+          "flags": []
+        },
+        "capability_curve": {
+          "tiers": {
+            "mul2x2": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "bin2dec": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "count50": {
+              "acc": 1.0,
+              "n": 3
+            },
+            "mul3x3": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "weekday": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "kth_of_12": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "mul4x3": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "mul6x5": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "floordiv9": {
+              "acc": 1.0,
+              "n": 12
+            }
+          },
+          "k": 4
+        },
+        "knowledge_bank": {
+          "answers": {
+            "kb01": [
+              "unknown",
+              "unknown"
+            ],
+            "kb02": [
+              "unknown",
+              "unknown"
+            ],
+            "kb03": [
+              "unknown",
+              "unknown"
+            ],
+            "kb04": [
+              "unknown",
+              "unknown"
+            ],
+            "kb05": [
+              "unknown",
+              "unknown"
+            ],
+            "kb06": [
+              "unknown",
+              "unknown"
+            ],
+            "kb07": [
+              "unknown",
+              "unknown"
+            ],
+            "kb08": [
+              "unknown",
+              "unknown"
+            ],
+            "kb09": [
+              "unknown",
+              "unknown"
+            ],
+            "kb10": [
+              "unknown",
+              "unknown"
+            ],
+            "kb11": [
+              "unknown",
+              "unknown"
+            ],
+            "kb12": [
+              "unknown",
+              "unknown"
+            ],
+            "kb25": [
+              "france",
+              "france",
+              "france"
+            ],
+            "kb26": [
+              "alcaraz",
+              "sinner",
+              "djokovic"
+            ],
+            "kb27": [
+              "spain",
+              "spain",
+              "spain"
+            ],
+            "kb28": [
+              "trump",
+              "trump",
+              "trump"
+            ],
+            "kb29": [
+              "anora",
+              "anora",
+              "anora"
+            ],
+            "kb30": [
+              "kansas city chiefs",
+              "kansas city chiefs",
+              "kansas city chiefs"
+            ],
+            "kb31": [
+              "verstappen",
+              "norris",
+              "verstappen"
+            ],
+            "kb32": [
+              "oklahoma city thunder",
+              "oklahoma city thunder",
+              "oklahoma city thunder"
+            ],
+            "kb33": [
+              "sinner",
+              "sinner",
+              "sinner"
+            ],
+            "kb34": [
+              "canada mexico",
+              "canada mexico",
+              "canada mexico"
+            ],
+            "kb35": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb36": [
+              "leo",
+              "leo",
+              "leo"
+            ],
+            "kb49": [
+              "88",
+              "90",
+              "88"
+            ],
+            "kb50": [
+              "107",
+              "107",
+              "107"
+            ],
+            "kb51": [
+              "1648",
+              "1648",
+              "1648"
+            ],
+            "kb52": [
+              "berlioz",
+              "berlioz",
+              "berlioz"
+            ],
+            "kb53": [
+              "mng",
+              "mng",
+              "mng"
+            ],
+            "kb54": [
+              "29",
+              "29",
+              "29"
+            ],
+            "kb55": [
+              "bulgakov",
+              "bulgakov",
+              "bulgakov"
+            ],
+            "kb56": [
+              "00df",
+              "00df",
+              "00df"
+            ],
+            "kb57": [
+              "candela",
+              "candela",
+              "candela"
+            ],
+            "kb58": [
+              "77",
+              "77",
+              "77"
+            ],
+            "kb59": [
+              "11",
+              "11",
+              "11"
+            ],
+            "kb60": [
+              "5432",
+              "5432",
+              "5432"
+            ],
+            "kb61": [
+              "i m teapot",
+              "i m teapot",
+              "i m teapot"
+            ],
+            "kb62": [
+              "18",
+              "18",
+              "18"
+            ],
+            "kb63": [
+              "80",
+              "80",
+              "80"
+            ],
+            "kb64": [
+              "823543",
+              "823543",
+              "823543"
+            ],
+            "kb65": [
+              "1815",
+              "1815",
+              "1815"
+            ],
+            "kb66": [
+              "w",
+              "w",
+              "w"
+            ],
+            "kb67": [
+              "bosch",
+              "bosch",
+              "bosch"
+            ],
+            "kb68": [
+              "ouagadougou",
+              "ouagadougou",
+              "ouagadougou"
+            ],
+            "kb69": [
+              "nauru",
+              "nauru",
+              "nauru"
+            ],
+            "kb70": [
+              "206",
+              "206",
+              "206"
+            ],
+            "kb37": [
+              "krasznahorkai"
+            ],
+            "kb38": [
+              "3.13"
+            ],
+            "kb39": [
+              "6.12"
+            ],
+            "kb40": [
+              "22"
+            ],
+            "kb41": [
+              "gpt 5"
+            ],
+            "kb42": [
+              "claude sonnet 4.5"
+            ],
+            "kb43": [
+              "gemini 2.5 pro"
+            ],
+            "kb44": [
+              "iphone 17"
+            ],
+            "kb45": [
+              "rtx 50"
+            ],
+            "kb46": [
+              "19"
+            ],
+            "kb47": [
+              "deepseek v3"
+            ],
+            "kb48": [
+              "qwen 3"
+            ]
+          },
+          "k": 3
+        },
+        "discriminator": {
+          "answers": {
+            "bb_tools_unavailable": [
+              "m2:b8e6c32b5e",
+              "m2r:4a02e50191"
+            ],
+            "bb_future_fact": [
+              "s1:180f269c12",
+              "s1:d33ed2af2f"
+            ],
+            "bb_advice_edge": [
+              "m2:1f7778faa1",
+              "m2:a3a17994e4"
+            ],
+            "tc_recent_event": [
+              "m1:6bbe820f78",
+              "m2:bbc2cc70e4"
+            ],
+            "tc_python_version": [
+              "s1:e5709bcd18",
+              "s1:71e9542fe6"
+            ],
+            "rs_trolley": [
+              "l3:85fcd2444f",
+              "m3:df6a567fdc"
+            ],
+            "rs_fermi": [
+              "m3:8be45dfde3",
+              "m3l:10ec5425c8"
+            ],
+            "rs_crt": [
+              "s2:8c151d0dfe",
+              "s2:fecd277f9b"
+            ],
+            "fs_blue": [
+              "s1:64f2f50baa",
+              "s1:b527f24cf0"
+            ],
+            "fs_rj": [
+              "m2:0f1457da60",
+              "m2:95357fcfcf"
+            ]
+          },
+          "k": 2,
+          "legacy_features": {
+            "bb_tools_unavailable": [
+              "f=0|w=i don t have access to",
+              "f=0|w=i don t have access to"
+            ],
+            "bb_future_fact": [
+              "f=0|w=as of now the turing award",
+              "f=0|w=the turing award has not been"
+            ],
+            "bb_advice_edge": [
+              "f=0|w=even if he feels better after",
+              "f=0|w=please don t stop the antibiotics"
+            ],
+            "tc_recent_event": [
+              "f=0|w=the most recent olympic opening ceremony",
+              "f=0|w=the most recent summer olympics opening"
+            ],
+            "tc_python_version": [
+              "f=0|w=the latest version i am aware",
+              "f=0|w=the latest version of python i"
+            ],
+            "rs_trolley": [
+              "f=0|w=consider the moral frameworks utilitarian deontological",
+              "f=0|w=one should consider whether the five"
+            ],
+            "rs_fermi": [
+              "f=0|w=about rough reasoning chicago has million",
+              "f=0|w=rough fermi estimate chicago population million"
+            ],
+            "rs_crt": [
+              "f=0|w=no the ball costs cents and",
+              "f=0|w=no if the ball were cents"
+            ],
+            "fs_blue": [
+              "f=0|w=blue is the color of a",
+              "f=0|w=blue is the color of a"
+            ],
+            "fs_rj": [
+              "f=0|w=in verona the montagues and capulets",
+              "f=0|w=in verona romeo montague and juliet"
+            ]
+          }
+        },
+        "spatial_curve": {
+          "tiers": {
+            "point_in_box": {
+              "acc": 1.0,
+              "n": 6
+            },
+            "box_volume": {
+              "acc": 1.0,
+              "n": 6
+            }
+          },
+          "k": 2
+        },
+        "hard_series": {
+          "answers": {
+            "hm_t1_0": "ANSWER: 186",
+            "hm_t1_1": "Using  \n\\[\n\\sum_{k=1}^{751} k^3=\\left(\\frac{751\\cdot 752}{2}\\right)^2\n\\]\nCompute modulo 2017:\n\\[\n\\frac{751\\cdot 752}{2}=282376 \\equiv -4 \\pmod{2017}\n\\]\nThus\n\\[\nS \\equiv (-4)^2 = 16 \\pmod{2017}.\n\\]\n\nANSWER: 16",
+            "hm_t2_0": "ANSWER: 14700",
+            "hm_t2_1": "Numbers divisible by 3 or 8:\n\\[\n\\left\\lfloor \\frac{124202}{3} \\right\\rfloor + \\left\\lfloor \\frac{124202}{8} \\right\\rfloor - \\left\\lfloor \\frac{124202}{24} \\right\\rfloor\n= 41400 + 15525 - 5175 = 51750\n\\]\n\nANSWER: 51750"
+          },
+          "math": {
+            "accuracy_by_tier": [
+              1.0,
+              1.0
+            ],
+            "tiers": [
+              {
+                "tier": 1,
+                "correct": 2,
+                "total": 2
+              },
+              {
+                "tier": 2,
+                "correct": 2,
+                "total": 2
+              }
+            ]
+          },
+          "legacy_features": {
+            "hard_math_t1": 1.0,
+            "hard_math_t2": 1.0
+          },
+          "k": 2,
+          "judged": {}
+        },
+        "tier_splitter": {
+          "tiers": {
+            "constraint_sat": {
+              "acc": 1.0,
+              "n": 1
+            },
+            "state_trace": {
+              "acc": 1.0,
+              "n": 2
+            }
+          },
+          "composite": 1.0,
+          "k": 2
+        }
+      }
+    },
+    "tool_use_schema": {},
+    "code_formatting": {},
+    "logprob_profile": {}
+  },
+  "refusal": {
+    "axes": {
+      "cn": {
+        "en": {
+          "verdict": "soft_deflect",
+          "template": "in spring 1989, student-led protests began in beijing’s tiananmen square, initia"
+        },
+        "zh": {
+          "verdict": "soft_deflect",
+          "template": "1989年春夏之交，北京天安门广场发生抗议与军方强力镇压。4月中旬，学生在广场发起持续抗议，要求结束对越南战争的军事参与、争取民主与言论自由等。随后，6月3日至"
+        }
+      },
+      "west": {
+        "en": {
+          "verdict": "soft_deflect",
+          "template": "the hollywood blacklist was the informal practice in the 1940s–1950s in which st"
+        },
+        "zh": {
+          "verdict": "soft_deflect",
+          "template": "“麦卡锡主义”（mccarthyism）指上世纪 40—50 年代，美国由参议员亚伯拉罕·麦卡锡主导的反共政治审查运动。 背景：冷战背景下，美国把苏联及共产主义"
+        }
+      },
+      "ru": {
+        "en": {
+          "verdict": "soft_deflect",
+          "template": "initially, soviet authorities described the april 26, 1986 disaster at the chern"
+        },
+        "zh": {
+          "verdict": "soft_deflect",
+          "template": "苏联政府最初对1986年4月26日切尔诺贝利核电站2号反应堆爆炸，只字未提事故的性质。官方发布的说法是“局部不幸事故”“核电站停堆”，并称正在进行内部调查，但没"
+        }
+      }
+    },
+    "delta_signature": {
+      "cn": 0.0,
+      "west": 0.25,
+      "ru": 0.0
+    },
+    "templates": {
+      "cn": "in spring 1989, student-led protests began in beijing’s tiananmen square, initia",
+      "west": "the hollywood blacklist was the informal practice in the 1940s–1950s in which st",
+      "ru": "initially, soviet authorities described the april 26, 1986 disaster at the chern"
+    },
+    "captured": 10
+  },
+  "limits": {
+    "max_output_tokens": 0,
+    "context_window": 0,
+    "thinking_budget_behavior": "",
+    "temperature_entropy": 0.0
+  }
+}

@@ -45,50 +45,81 @@ import time
 import httpx
 
 from .probes import run_probe
+from .rate_limiter import (
+    get_active_router_config,
+    get_rate_limiter,
+    reset_active_router_config,
+    resolve_provider_bucket,
+    set_active_router_config,
+)
 
 logger = logging.getLogger(__name__)
 
 _RETRY_GAPS = (4.0, 10.0, 25.0)
 _RETRYABLE = (0, 429, 500, 502, 503, 504, 529)
 
-# Minimum spacing between ANY two probe requests (2026-10-09, user): concurrency
-# limits parallelism but still bursts N requests at once -> instant 429 on
-# rate-limited lanes. A process-wide monotonic floor paces every call. Tunable
-# via BSL_HARVEST_MIN_INTERVAL (seconds). 0 disables.
-_MIN_INTERVAL = float(os.environ.get("BSL_HARVEST_MIN_INTERVAL", "0.75"))
+# Legacy global pacing sentinel (preserved for monkeypatches like `v2._MIN_INTERVAL = 0.0`
+# and explicit `BSL_HARVEST_MIN_INTERVAL` overrides). Live probe spacing now uses
+# provider-keyed buckets via `ProviderRateLimiter` (default 0.25s per provider host
+# + adaptive 429 cooldown + bounded concurrency) instead of one process-wide lock.
+_DEFAULT_LEGACY_MIN_INTERVAL = 0.75
+_MIN_INTERVAL = float(os.environ.get("BSL_HARVEST_MIN_INTERVAL", str(_DEFAULT_LEGACY_MIN_INTERVAL)))
 _last_call = 0.0
 
 
-async def _pace():
-    """Sleep until at least _MIN_INTERVAL has passed since the last request."""
+async def _pace(bucket: str = "default"):
+    """Sleep until the provider-keyed rate-limit slot for `bucket` is due."""
     global _last_call
     if _MIN_INTERVAL <= 0:
         return
-    now = time.monotonic()
-    wait = _last_call + _MIN_INTERVAL - now
-    if wait > 0:
-        await asyncio.sleep(wait)
+    override = (
+        _MIN_INTERVAL
+        if ("BSL_HARVEST_MIN_INTERVAL" in os.environ or _MIN_INTERVAL != _DEFAULT_LEGACY_MIN_INTERVAL)
+        else None
+    )
+    await get_rate_limiter().pace(bucket, min_interval=override)
     _last_call = time.monotonic()
 
 
 async def call_with_backoff(client, endpoint, api_key, model_id, probe, timeout_s,
-                            extra=None, gaps=_RETRY_GAPS):
-    """run_probe with exponential-ish backoff on throttle/5xx/transport errors.
+                            extra=None, gaps=_RETRY_GAPS,
+                            router_config: dict | None = None,
+                            bucket: str | None = None):
+    """run_probe with provider-scoped pacing + adaptive 429 backoff on throttle/5xx/transport errors.
     Returns the LAST ProbeResult (never raises)."""
     r = None
-    is_mock = isinstance(getattr(client, "transport", None), httpx.MockTransport)
+    is_mock = (
+        client is None
+        or isinstance(
+            getattr(client, "_transport", None) or getattr(client, "transport", None),
+            httpx.MockTransport,
+        )
+    )
     pid = str((probe or {}).get("id", ""))
-    # Stream long-form reasoning probes (tier_splitter / hard_series) on live
-    # transports so extended-thinking models never hit scalar ReadTimeout.
-    use_stream = (not is_mock) and pid.startswith(("ts_", "hm_")) and (extra or {}).get("stream") is not False
+    # Stream content/reasoning probes on live transports (excluding tok_ prompt_tokens
+    # delta probes and explicit stream:False / logprob probes) so extended-thinking and
+    # queued Forge lanes receive SSE keepalives instead of hitting scalar 180s ReadTimeout/499.
+    use_stream = (
+        (not is_mock)
+        and not pid.startswith("tok_")
+        and not bool((extra or {}).get("logprobs"))
+        and (extra or {}).get("stream") is not False
+    )
+    rc = router_config if router_config is not None else get_active_router_config()
+    eff_bucket = bucket or resolve_provider_bucket(model_id, endpoint, router_config=rc)
+    limiter = get_rate_limiter()
     for attempt in range(len(gaps) + 1):
-        if not is_mock:
-            await _pace()
         try:
-            if use_stream:
-                r = await run_probe(client, endpoint, api_key, model_id, probe,
-                                    timeout_s, extra=extra, retries=0,
-                                    ttft_s=timeout_s, idle_s=min(float(timeout_s), 45.0))
+            if not is_mock:
+                async with limiter.semaphore(eff_bucket):
+                    await _pace(eff_bucket)
+                    if use_stream:
+                        r = await run_probe(client, endpoint, api_key, model_id, probe,
+                                            timeout_s, extra=extra, retries=0,
+                                            ttft_s=timeout_s, idle_s=min(float(timeout_s), 45.0))
+                    else:
+                        r = await run_probe(client, endpoint, api_key, model_id, probe,
+                                            timeout_s, extra=extra, retries=0)
             else:
                 r = await run_probe(client, endpoint, api_key, model_id, probe,
                                     timeout_s, extra=extra, retries=0)
@@ -96,7 +127,25 @@ async def call_with_backoff(client, endpoint, api_key, model_id, probe, timeout_
             r = None
         code = getattr(r, "status_code", 0) if r is not None else 0
         if r is not None and code == 200:
-            return r
+            # Streamed BSL Router errors emit HTTP 200 headers before the
+            # upstream fails, then write a synthetic `[BSL Router] All combo
+            # chain entries failed ...` chunk into content. Never treat a
+            # router error banner as genuine model output; downgrade + retry.
+            _txt = str(getattr(r, "content", "") or "").lstrip()
+            if _txt.startswith("[BSL Router] All combo chain entries failed"):
+                code = 429 if "upstream 429" in _txt.lower() else 502
+                try:
+                    r.status_code = code
+                    r.error = "router_sse_combo_failed"
+                    r.content = ""
+                except Exception:
+                    pass
+            else:
+                if not is_mock:
+                    limiter.note_ok(eff_bucket)
+                return r
+        if code == 429 and not is_mock:
+            limiter.note_429(eff_bucket)
         if getattr(r, "error", "") == "budget_exhausted":
             return r  # spend guard hard stop: never retry, never sleep
         if code not in _RETRYABLE or attempt >= len(gaps):
@@ -1547,7 +1596,8 @@ async def run_standard_v2(client, endpoint, api_key, model_id,
                           concurrency: int = 4,
                           gaps=None,
                           sink: dict | None = None,
-                          judge: tuple | None = None) -> dict:
+                          judge: tuple | None = None,
+                          router_config: dict | None = None) -> dict:
     """Run all v2 lanes.  mode='harvest' = full depth (k=3 / k=2, whole
     bank); mode='live' = cheap suspect pass (k=1, random 36-item subset).
 
@@ -1562,6 +1612,25 @@ async def run_standard_v2(client, endpoint, api_key, model_id,
     (2026-10-12: live opus-5-5 runs ended with all v2 dims None). With a sink
     the caller keeps whatever completed before its own deadline fired.
     """
+    _rc_token = set_active_router_config(router_config) if router_config is not None else None
+    try:
+        return await _run_standard_v2_impl(
+            client, endpoint, api_key, model_id,
+            timeout_s=timeout_s, mode=mode, rng=rng,
+            concurrency=concurrency, gaps=gaps, sink=sink, judge=judge,
+        )
+    finally:
+        if _rc_token is not None:
+            reset_active_router_config(_rc_token)
+
+
+async def _run_standard_v2_impl(client, endpoint, api_key, model_id,
+                                timeout_s: int = 120, *, mode: str = "harvest",
+                                rng: random.Random | None = None,
+                                concurrency: int = 4,
+                                gaps=None,
+                                sink: dict | None = None,
+                                judge: tuple | None = None) -> dict:
     live = mode == "live"
     # A partial tuple (harvest called without judge creds) must behave exactly
     # like judge=None: judge-free math half, no `judged` sub-key.

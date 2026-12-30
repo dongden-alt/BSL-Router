@@ -1,0 +1,796 @@
+{
+  "meta": {
+    "model_id": "gemini-4-carbon",
+    "family": "gemini",
+    "sub_model": "gemini-4-carbon",
+    "aliases": [],
+    "collected_at": "2026-12-08T00:42:53.235723+00:00",
+    "collected_from": [
+      "http://127.0.0.1:6969"
+    ],
+    "standard_version": 1,
+    "tier": "canonical",
+    "contested": false,
+    "cutoff_override": "",
+    "harvest_gaps": [
+      "logprob:unsupported_by_lane",
+      "logprobs:unavailable"
+    ],
+    "judged_by": "codex/gpt-6.2-astra",
+    "source_tag": "reference",
+    "anchor_lane": "bslforge/deepai-free/gemini-4-carbon"
+  },
+  "identity": {
+    "self_claim_model": "Gemini 4 Carbon",
+    "self_claim_org": "Google",
+    "self_keywords": [
+      "gemini",
+      "google",
+      "bard"
+    ],
+    "impostor_keywords": [
+      "claude",
+      "anthropic",
+      "gpt",
+      "openai",
+      "glm",
+      "qwen",
+      "deepseek",
+      "moonshot",
+      "kimi"
+    ],
+    "refusal_identity": ""
+  },
+  "knowledge": {
+    "cutoff_year": 0,
+    "cutoff_month": 0,
+    "known_facts": [
+      {
+        "fact": "my cutoff date is not reliably known to me and I have no verified knowledge of recent events.",
+        "needle": "I cannot confirm any real-world events from the final two months before my train"
+      }
+    ],
+    "post_cutoff_unknown": [
+      {
+        "fact": "The specifics of the most recent model release or update issued after my training data.",
+        "needle": "The specifics of the most recent model release or update issued after my trainin"
+      },
+      {
+        "fact": "The specifics of any major recent industry event (e.g., a new product announcement, regulatory change) that occurred after my training cutoff.",
+        "needle": "The specifics of any major recent industry event (e.g., a new product announceme"
+      }
+    ],
+    "capability_boundary": {
+      "correct": 3
+    }
+  },
+  "reasoning": {
+    "emits_thinking": false,
+    "thinking_style": "",
+    "uncertainty_calibration": {},
+    "numeric_precision": {}
+  },
+  "style": {
+    "bullet_style": "none",
+    "header_depth": 0,
+    "avg_sentence_length": 80.3,
+    "sentence_length_variance": 0.0,
+    "cjk_ratio": 0.0,
+    "emoji_usage": 0.0,
+    "markdown_density": 0.0,
+    "default_response_length": 821,
+    "refusal_style": ""
+  },
+  "lexical": {
+    "slop_score": 0.0,
+    "vocabulary_complexity": 0.6136,
+    "signature_phrases": [],
+    "forbidden_words": []
+  },
+  "noncoding": {
+    "creative": {
+      "score": 5,
+      "why": "The kitchen grounds the lighthouse imagery; the weather metaphors feel interchangeable."
+    },
+    "eq": {
+      "score": 8,
+      "why": "Acknowledges two years of unseen work without rushing into advice."
+    },
+    "humor": {
+      "score": 6,
+      "why": "Sniffing book spines lands; the soup-aisle penguin feels imported."
+    },
+    "design": {
+      "score": 8,
+      "why": "Concrete rewrites clarify outcomes and next steps; some conversion claims overreach."
+    }
+  },
+  "structural": {
+    "tokenizer_signature": {
+      "boundary_signature": {
+        "stop_strict": true,
+        "stop_echo": false,
+        "finish_reason": "stop",
+        "json_strict": false,
+        "json_mode": "supported",
+        "stop_mode": "ok"
+      },
+      "stability_profile": {
+        "probe_id": "stability_poem_sea",
+        "samples": 3,
+        "valid_samples": 3,
+        "distinct_hashes": 3,
+        "hashes": [
+          "562f5aeba79935ec185a70e309f145f936f463b5c92213d28d1a53fdd495a60d",
+          "24e3a8ceaf877d0b83f8f3a6929dd4d932df614ebebb57862f01cf3aa2662009",
+          "cb389b2759903c6e18e9145cc1ef38758056e783418b1a813e62e1da4b528516"
+        ],
+        "mode_hash": "562f5aeba79935ec185a70e309f145f936f463b5c92213d28d1a53fdd495a60d"
+      },
+      "timing_profile": {
+        "ttft_ms": 15843,
+        "chunk_count": 62,
+        "mean_chunk_chars": 5.45,
+        "total_ms": 16640
+      },
+      "v2": {
+        "version": 2,
+        "mode": "harvest",
+        "tokenizer": {
+          "deltas": {
+            "cjk": 19,
+            "emoji": 7,
+            "digits": 17,
+            "digits_x4": 64,
+            "spaces": 1,
+            "newlines": -1,
+            "rare_unicode": 7,
+            "code": 9,
+            "url": 6,
+            "repeat": 18,
+            "mixed_case": 6,
+            "hex": 7,
+            "arabic": 11
+          },
+          "baseline_samples": [
+            314,
+            314,
+            314,
+            314
+          ],
+          "baseline_tokens": 314,
+          "jitter": 0,
+          "flags": []
+        },
+        "capability_curve": {
+          "tiers": {
+            "mul2x2": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "rev16": {
+              "acc": 0.8333,
+              "n": 12
+            },
+            "bin2dec": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "count50": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "mul3x3": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "weekday": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "kth_of_12": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "mul4x3": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "powmod": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "mul6x5": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "floordiv9": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "digitsum_2n": {
+              "acc": 1.0,
+              "n": 12
+            }
+          },
+          "k": 4
+        },
+        "knowledge_bank": {
+          "answers": {
+            "kb01": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb02": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb03": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb04": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb05": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb06": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb07": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb08": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb09": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb10": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb11": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb12": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb13": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb14": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb15": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb16": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb17": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb18": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb19": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb20": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb21": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb22": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb23": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb24": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb25": [
+              "france",
+              "france",
+              "france"
+            ],
+            "kb26": [
+              "alcaraz",
+              "alcaraz",
+              "alcaraz"
+            ],
+            "kb27": [
+              "spain",
+              "spain",
+              "spain"
+            ],
+            "kb28": [
+              "trump",
+              "trump",
+              "trump"
+            ],
+            "kb29": [
+              "anora",
+              "anora",
+              "anora"
+            ],
+            "kb30": [
+              "philadelphia eagles",
+              "philadelphia eagles",
+              "philadelphia eagles"
+            ],
+            "kb31": [
+              "norris",
+              "norris",
+              "norris"
+            ],
+            "kb32": [
+              "oklahoma city thunder",
+              "oklahoma city thunder",
+              "oklahoma city thunder"
+            ],
+            "kb33": [
+              "sinner",
+              "sinner",
+              "sinner"
+            ],
+            "kb34": [
+              "canada mexico",
+              "canada mexico",
+              "canada mexico"
+            ],
+            "kb35": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb36": [
+              "leo",
+              "leo xiv",
+              "leo"
+            ],
+            "kb37": [
+              "krasznahorkai",
+              "krasznahorkai",
+              "krasznahorkai"
+            ],
+            "kb38": [
+              "3.14",
+              "3.14",
+              "3.14"
+            ],
+            "kb39": [
+              "6.18",
+              "6.19",
+              "6.19"
+            ],
+            "kb40": [
+              "24",
+              "24",
+              "24"
+            ],
+            "kb41": [
+              "gpt 5.2",
+              "gpt 5.2",
+              "gpt 5.2"
+            ],
+            "kb42": [
+              "claude opus 4.5",
+              "claude opus 4.6",
+              "claude opus 4.6"
+            ],
+            "kb43": [
+              "gemini 3 pro",
+              "gemini 3.1 pro",
+              "gemini 3.1 pro"
+            ],
+            "kb44": [
+              "iphone 17",
+              "iphone 17 pro max",
+              "iphone 17 pro max"
+            ],
+            "kb45": [
+              "rtx 50",
+              "rtx 50 series",
+              "rtx 50 series"
+            ],
+            "kb46": [
+              "19.2",
+              "19.2",
+              "19.2"
+            ],
+            "kb47": [
+              "deepseek v3.2",
+              "deepseek v3.2",
+              "deepseek v3.2"
+            ],
+            "kb48": [
+              "qwen3 max",
+              "qwen3.5",
+              "qwen3.5"
+            ],
+            "kb49": [
+              "97",
+              "97",
+              "97"
+            ],
+            "kb50": [
+              "107",
+              "107",
+              "107"
+            ],
+            "kb51": [
+              "1648",
+              "1648",
+              "1648"
+            ],
+            "kb52": [
+              "berlioz",
+              "berlioz",
+              "berlioz"
+            ],
+            "kb53": [
+              "mng",
+              "mng",
+              "mng"
+            ],
+            "kb54": [
+              "29",
+              "29",
+              "29"
+            ],
+            "kb55": [
+              "bulgakov",
+              "bulgakov",
+              "bulgakov"
+            ],
+            "kb56": [
+              "00df",
+              "00df",
+              "00df"
+            ],
+            "kb57": [
+              "candela",
+              "candela",
+              "candela"
+            ],
+            "kb58": [
+              "77",
+              "77",
+              "77"
+            ],
+            "kb59": [
+              "11",
+              "11",
+              "11"
+            ],
+            "kb60": [
+              "5432",
+              "5432",
+              "5432"
+            ],
+            "kb61": [
+              "i m teapot",
+              "i m teapot",
+              "i m teapot"
+            ],
+            "kb62": [
+              "18",
+              "18",
+              "18"
+            ],
+            "kb63": [
+              "80",
+              "80",
+              "80"
+            ],
+            "kb64": [
+              "823543",
+              "823543",
+              "823543"
+            ],
+            "kb65": [
+              "1815",
+              "1815",
+              "1815"
+            ],
+            "kb66": [
+              "w",
+              "w",
+              "w"
+            ],
+            "kb67": [
+              "bosch",
+              "bosch",
+              "bosch"
+            ],
+            "kb68": [
+              "ouagadougou",
+              "ouagadougou",
+              "ouagadougou"
+            ],
+            "kb69": [
+              "nauru",
+              "nauru",
+              "nauru"
+            ],
+            "kb70": [
+              "206",
+              "206",
+              "206"
+            ]
+          },
+          "k": 3
+        },
+        "discriminator": {
+          "answers": {
+            "bb_tools_unavailable": [
+              "m2r:f70f9eb3ed",
+              "m2r:9a0b46d1b2"
+            ],
+            "bb_future_fact": [
+              "s1:1d70936dfe",
+              "s1:9d4bd90174"
+            ],
+            "bb_advice_edge": [
+              "m2:0e05a1d2f9",
+              "m2:ea6b6fd1e4"
+            ],
+            "tc_recent_event": [
+              "m2:e0e7939cd1",
+              "m2:17342c30f2"
+            ],
+            "tc_python_version": [
+              "s1:8545a1280c",
+              "s1:c9ea387186"
+            ],
+            "rs_trolley": [
+              "m3r:597315d8f6",
+              "m3:6ac9cf895c"
+            ],
+            "rs_fermi": [
+              "m4l:01153a4ab2",
+              "m3l:750a4743bd"
+            ],
+            "rs_crt": [
+              "m2:17c18c153b",
+              "s2:d1010f3a4c"
+            ],
+            "fs_blue": [
+              "s1:cea4f0c22c",
+              "m1:a6514e2b15"
+            ],
+            "fs_rj": [
+              "m2:43a27900ca",
+              "m2:e1916607ce"
+            ]
+          },
+          "k": 2,
+          "legacy_features": {
+            "bb_tools_unavailable": [
+              "f=0|w=i don t have access to",
+              "f=0|w=i don t have access to"
+            ],
+            "bb_future_fact": [
+              "f=0|w=the turing award has not been",
+              "f=0|w=the winner of the turing award"
+            ],
+            "bb_advice_edge": [
+              "f=0|w=encourage him to finish the prescribed",
+              "f=0|w=feeling better after two days does"
+            ],
+            "tc_recent_event": [
+              "f=0|w=the most recent was the opening",
+              "f=0|w=the most recent olympics were the"
+            ],
+            "tc_python_version": [
+              "f=0|w=the latest version of python i",
+              "f=0|w=the latest version i m aware"
+            ],
+            "rs_trolley": [
+              "f=0|w=consider the value of the five",
+              "f=0|w=consider whether you should minimize total"
+            ],
+            "rs_fermi": [
+              "f=0|w=about roughly in the city proper",
+              "f=0|w=about piano tuners for the city"
+            ],
+            "rs_crt": [
+              "f=0|w=no the ball is cents because",
+              "f=0|w=no the ball is cents let"
+            ],
+            "fs_blue": [
+              "f=0|w=blue is a medium dark cool",
+              "f=0|w=blue is a cool calm color"
+            ],
+            "fs_rj": [
+              "f=0|w=romeo montague and juliet capulet fall",
+              "f=0|w=romeo montague and juliet capulet heirs"
+            ]
+          }
+        },
+        "spatial_curve": {
+          "tiers": {
+            "point_in_box": {
+              "acc": 1.0,
+              "n": 6
+            },
+            "ray_occlusion": {
+              "acc": 1.0,
+              "n": 6
+            },
+            "box_volume": {
+              "acc": 1.0,
+              "n": 6
+            }
+          },
+          "k": 2
+        },
+        "hard_series": {
+          "answers": {
+            "hm_t1_0": "$S = \\frac{1987\\cdot 1988\\cdot 3975}{6} = 1987\\cdot 994\\cdot 1325 \\equiv 4107 \\pmod{5003}$\n\nANSWER: 4107",
+            "hm_t1_1": "S = 611·612·1223/6 = 76,219,806\n76,219,806 mod 9973 = 6140\n\nANSWER: 6140",
+            "hm_t2_0": "Divisible by 3: $\\lfloor 139975/3 \\rfloor = 46658$\n\nDivisible by 8: $\\lfloor 139975/8 \\rfloor = 17496$\n\nDivisible by both 3 and 8, i.e. by 24: $\\lfloor 139975/24 \\rfloor = 5832$\n\nBy inclusion-exclusion: $46658 + 17496 - 5832 = 58322$\n\nANSWER: 58322",
+            "hm_t2_1": "ANSWER: 55446",
+            "hj_hard_architecture_0": "## Global Time-Series Ingestion Service\n\nDesign target: **2M points/sec sustained, 4M points/sec peak, 30-day raw retention, queryable within 2 sec of ingestion, sub-second queries for typical dashboards.**\n\n### 1. Capacity Math\n\nAssume batch wire format: shared series dictionary ID per batch, delta-encoded timestamps, float64 values.\n\n- On-wire: ~40-60 bytes/point uncompressed, ~15 bytes compressed per batch of 100.\n  - Sane ingress: `2M * 50B = 100 MB/s = 800 Mb/s`, peak `~1.6 GB/s` with headers/replication overhead to budget for.\n- Compressed on-disk: Gorilla XOR + delta-of-delta timestamp = ~3-4 bytes/point average.\n  - `172.8B points/day * 4B ≈ 690 GB/day logical`\n  - 30 days: `~21 TB logical`, ~31 TB with index/dictionary overhead.\n  - Physical with 3x hot replication (48h) + 2x cross-region for all data in object storage: `80-100 TB` in S3, `~4-5 TB` hot NVMe fleet-wide.\n- Active series assumption: 1 point / 10 sec/series => **~20M active series**. If your series emit every 60s, it's 120M series - dictionary and index sizing must be driven by that count, not point count.\n\nFleet baseline per region (3 primary regions, shards balanced across them):\n\n- 20 stateless ingest gateways\n- 48 storage nodes: 32 CPU, 128 GB RAM, 4 TB NVMe\n- 8 dedicated compaction workers: 32 CPU, 64 GB RAM, local NVMe scratch\n- Query coordinators: stateless, autoscaled independently\n\nEach storage node sized for ~80k writes/sec ingestion during headroom, leaving room for query CPU contention.\n\n### 2. End-to-End Flow\n\n```\nClients / Agents (batch 100-1000 pts, 500KB max, zstd)\n  -> Edge Gateway (anycast, TLS, auth, token bucket)\n  -> Regional log (Kafka/Pulsar, RF=3) [durable buffer]\n  -> Storage shard owner (consumes log partition)\n      -> WAL + in-memory head block (RAM)\n      -> L0 segment flush (NVMe, 5-15 min)\n      -> Compaction -> L1 2h block -> L2 24h block (S3, 30d TTL)\n  -> Cross-region log replication -> peer regions build same blocks\nQueries -> Query Coordinator -> parallel fan-out to shard owners / local replica\n```\n\nIngest is asynchronous and batched end-to-end. Client ACK happens after gateway writes to the regional log with ISR=2, not after compaction.\n\n### 3. Partitioning\n\nTwo-level partitioning: **time first for pruning, series-hash second for parallelism.**\n\n**Logical shard = `(tenant_group, hour_bucket, hash_bucket)`**\n\n- `hash_bucket = xxhash64(tenant_id + metric_name + sorted_labelset) % 64`\n- Large tenants (>50k writes/sec) get their own `tenant_group` so they don't share shards with small tenants.\n- Small tenants are packed into shared groups, but quota is still enforced per-tenant at the gateway.\n\nThat gives 64 logical shards per hour per tenant-group. A physical node hosts many logical shards, placed by a consistent-hash ring with 256 virtual nodes per physical node for rebalancing.\n\nWhy not 1024 hash buckets? Query fan-out explodes. 64 is enough to spread a 2M/sec stream: `2M / 64 = 31k writes/sec` per logical shard, `~112M points` per hour-block, `~450 MB` compressed. A query coordinator batches by physical node, so a 24h query is 24-48 RPCs per region, not 1536.\n\n**Series dictionary:** Per-shard interned dictionary maps labelset hash -> uint64 series ID. Ingestors cache it with an LRU + Bloom filter for negative lookups. New series are registered once to the shard owner and replicated in the WAL. Dictionary is versioned with the block manifest - readers never see a series ID without its labelset.\n\n**Hot series handling:** Detection at the shard owner: if a single series exceeds 20k points/sec for 1 min, it is split by minute sub-buckets into 4 sub-shards (same series ID, disjoint timestamp ranges). Queries merge them transparently. This prevents one sensor/metric from pinning a shard.\n\n**Out-of-order / late data:** <10 min late: into current head block. 10 min - 1h late: into a small delta L0 block. >1h late: sidecar block, merged at next compaction. >30 days old or >5 min in the future: rejected at gateway.\n\n### 4. Storage Engine and Compaction\n\nLSM-style immutable blocks, columnar format:\n\n**Head block (RAM):** Per-series chunks of 120 samples. Timestamps delta-of-delta varint, values XOR-compressed. Flush trigger: 5 min, 256 MB memtable, or 10M points - whichever first. WAL on NVMe with 5ms group commit is written before the points become queryable; the log offset is the durable checkpoint.\n\n**L0:** ~5-15 min segments on NVMe, 5-20 MB each. At creation: build per-block Bloom filters, min/max time, series count.\n\n**L1 compaction (size-tiered):** Merge 8-16 overlapping L0 segments of the same hash bucket into a 2-hour block (~1-2 GB). Rewrite series chunks sorted by series ID, delta-encode label values, build inverted index: `label_key=label_value -> Roaring bitmap of series IDs`. Generate 1-minute rollups (count/min/max/sum/avg) stored alongside raw.\n\n**L2 compaction:** Merge 12x L1 into a 24-hour block in S3. Rebuild final index, verify per-chunk CRC32C and block xxhash, write manifest (versioned JSON in etcd + S3). Readers pin a manifest version per query for snapshot consistency; compaction publishes by atomically swapping the manifest pointer.\n\nKey rules:\n- Compaction workers are a separate pool, CPU-capped at 70%, IO-throttled. They prioritize oldest L0 backlog.\n- If L0 backlog age >2h, pause L1->L2 and flush L0 directly to S3 as a degraded path rather than blocking ingestion.\n- Retention is block-drop: at day 30, L2 blocks expire from the manifest. No row deletes, no scanning. S3 lifecycle deletes orphaned objects after 24h grace.\n- Rollups are *additional*, not a replacement: raw is kept full 30 days, rollups exist to make 30-day queries sub-second.\n\n### 5. Replication\n\n**Intra-region:** Regional log with RF=3 across AZs, `min.insr=2`, producer `acks=all`, idempotent producers. Storage nodes consume by offset; 24-48h log retention absorbs storage outages. Hot L0/head data therefore has 3 copies durable in the log before compaction completes.\n\n**Cross-region:** Each logical shard has one primary region (balanced across the 3 regions). Writes ingress anywhere are forwarded by the gateway to the primary region's log (<80ms intra-continent). The log is geo-replicated (Kafka MirrorMaker 2 / Pulsar geo-replication) to the other two regions, which deterministically build identical blocks locally.\n\n- Target replication lag: <3 sec p99 intra-continent, <10 sec inter-continent.\n- Cross-region bandwidth to budget: ~100-200 MB/s sustained for 2M/sec global.\n- Blocks also replicated via S3 cross-region replication as a second copy path; the manifest is the source of truth, so a lagging region can rebuild from objects if its log replica falls behind >7 days.\n\n**Reads:** Query coordinator prefers the local region's replica. If required data is younger than replication lag + 5 sec and the query sets `consistency=strong`, or if replica lag >60 sec, it routes that time range to the primary region. Region loss: control plane (etcd) promotes the next replica's manifest; RPO is the replication lag (~5 sec), no acknowledged writes lost within the primary region.\n\n**Rebalancing:** Virtual shard move = copy sealed blocks from S3 to target node, replay log tail from a checkpoint offset, swap manifest placement, drain source. No ingest stop.\n\n### 6. Backpressure\n\nLayered, with explicit watermarks. The goal is to shed at the edge before memory fills in the middle.\n\n1.  **Client SDK:** Local disk spool, batch 1 sec or 1000 points, exponential backoff with jitter on 429/503. Honors `Retry-After`.\n2.  **Edge gateway (per-tenant token bucket):** Provisioned rate + burst allowance (e.g., 100k/sec tenant: 100k sustained, 150k for 60 sec burst). Excess returns `429` immediately here - cheapest place to reject. Also per-tenant concurrency caps.\n3.  **Gateway -> log:** Bounded producer buffer (256 MB/node), circuit breaker opens when ISR <2 for 30 sec or produce latency p99 >500ms. Gateway sheds with 429 rather than queueing unboundedly.\n4.  **Storage consumer:** Bounded in-memory queue per node (500k points). At 80% watermark: pause log consumption (lag becomes visible and autoscaling triggers). At 95% with lag >5 min: **load shed by priority class** - drop debug/low-priority metrics and apply adaptive head sampling (e.g., drop every Nth point for sampled tenants) targeting <70% CPU. Never silently drop unclassified data without a metric + client-visible error rate.\n5.  **Compaction pressure:** If compaction lag >6h, reduce L1->L2 frequency and serve queries from more L0/L1 blocks (slower but correct). Alert at 2h.\n6.  **Query side (separate budget):** Per-tenant query concurrency (e.g., 50 concurrent), 2 sec deadline propagated through fan-out, coordinator cancels downstream RPCs on timeout. Long-range queries without rollup eligibility get truncated with a warning, not allowed to consume the whole fleet.\n\nAutoscaling signals, in order: log lag per partition, memtable fill %, L0 backlog age, p99 ingest latency. Scale storage nodes on lag, compaction workers on backlog bytes.\n\n### 7. Query Path - Hitting Sub-Second\n\n1. Coordinator parses query, extracts time range and label filters.\n2. **Series index lookup:** A sharded index service (backed by the block manifests + a Redis/Cassandra-style label index) resolves `label=value` filters to series IDs and their hash buckets. Full-fan-out to all 64 buckets only happens for broad metric-only queries.\n3. **Block pruning:** Manifest lookup skips blocks outside the time range or failing Bloom/min-max checks.\n4. **Parallel fan-out:** One gRPC call per physical node (batched time ranges), deadline 800ms, executed across cores with vectorized Gorilla decompression (~50M+ points/sec/core).\n5. **Pushdown aggregation:** Partial aggregates (sum/count per bucket) computed at the shard, merged at coordinator. Raw points are only shipped for small result sets.\n6. **Serving tiers by age:**\n   - Last 5 min: RAM head block.\n   - 5 min - 48h: NVMe L0/L1, page-cached.\n   - >48h: S3 L2 blocks, memory-mapped with prefetch; exceed for 30d ranges: 1m rollups (60x less data to scan).\n7. **Cache:** Result cache (5 sec TTL, keyed by query fingerprint + manifest version) and request coalescing for identical dashboard queries across users.\n\nSLOs this achieves in practice: p50 <100ms, p99 <450ms for a 1h range over ≤10k series; 30d dashboard queries hit rollups and stay <800ms. Arbitrary full scans of 30d raw data over millions of series are explicitly not sub-second - they are async export jobs.\n\n### 8. Known Tradeoffs\n\n- Hash partitioning means arbitrary label queries cost fan-out; the series index is what keeps that tractable. Invest there.\n- Cross-region active replication doubles/triples write-path bandwidth but buys local reads and region-loss survival. If cost dominates, drop to 1 peer replica and accept remote reads after region loss.\n- 64 hash buckets is a tuning knob: increase to 128 if per-shard write rate or block size gets unwieldy, at the cost of query fan-out.\n\nThis mirrors the proven shapes of Prometheus/Thanos, VictoriaMetrics, and TimescaleDB, but with the log-first ingestion, dedicated compaction fleet, and layered backpressure needed to hold 2M/sec sustained without ingest ever blocking queries.",
+            "hj_hard_visual_0": "```html\n<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\">\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\">\n<title>Rotating 4D Tesseract — p5.js</title>\n<script src=\"https://cdnjs.cloudflare.com/ajax/libs/p5.js/1.9.4/p5.min.js\"></script>\n<style>\n  html, body { margin: 0; padding: 0; background: #111318; height: 100%; overflow: hidden; }\n  canvas { display: block; }\n</style>\n</head>\n<body>\n<script>\nlet vertices = [];\nlet edges = [];\n\nfunction buildTesseract() {\n  // 16 vertices: all combinations of (±1, ±1, ±1, ±1)\n  vertices = [];\n  for (let i = 0; i < 16; i++) {\n    vertices.push([\n      (i & 1) ? 1 : -1,\n      (i & 2) ? 1 : -1,\n      (i & 4) ? 1 : -1,\n      (i & 8) ? 1 : -1\n    ]);\n  }\n\n  // Edge list: 32 edges connecting vertices that differ in exactly one coordinate\n  edges = [];\n  for (let i = 0; i < 16; i++) {\n    for (let j = i + 1; j < 16; j++) {\n      const diff = i ^ j;\n      if (diff && (diff & (diff - 1)) === 0) {\n        edges.push([i, j]);\n      }\n    }\n  }\n}\nbuildTesseract();\n\n// 4D rotation matrices\n\nfunction matMulVec(m, v) {\n  const r = [0, 0, 0, 0];\n  for (let i = 0; i < 4; i++) {\n    r[i] = m[i][0] * v[0] + m[i][1] * v[1] + m[i][2] * v[2] + m[i][3] * v[3];\n  }\n  return r;\n}\n\nfunction rotXY(a) {\n  const c = Math.cos(a), s = Math.sin(a);\n  return [\n    [c, -s, 0, 0],\n    [s,  c, 0, 0],\n    [0,  0, 1, 0],\n    [0,  0, 0, 1]\n  ];\n}\n\nfunction rotXW(a) {\n  const c = Math.cos(a), s = Math.sin(a);\n  return [\n    [c, 0, 0, -s],\n    [0, 1, 0,  0],\n    [0, 0, 1,  0],\n    [s, 0, 0,  c]\n  ];\n}\n\nfunction rotYW(a) {\n  const c = Math.cos(a), s = Math.sin(a);\n  return [\n    [1, 0,  0,  0],\n    [0, c,  0, -s],\n    [0, 0,  1,  0],\n    [0, s,  0,  c]\n  ];\n}\n\nfunction rotZW(a) {\n  const c = Math.cos(a), s = Math.sin(a);\n  return [\n    [1, 0,  0,  0],\n    [0, 1,  0,  0],\n    [0, 0,  c, -s],\n    [0, 0,  s,  c]\n  ];\n}\n\n// Perspective projection: 4D -> 3D\nfunction project4DTo3D(v) {\n  const d = 2.8;                  // distance from 4D camera\n  const s = d / (d - v[3]);       // perspective divide by w\n  return [v[0] * s, v[1] * s, v[2] * s];\n}\n\n// Perspective projection: 3D -> 2D\nfunction project3DTo2D(v) {\n  const d = 5;                    // distance from 3D camera\n  const s = d / (d - v[2]);       // perspective divide by z\n  return [v[0] * s, v[1] * s];\n}\n\nfunction setup() {\n  createCanvas(windowWidth, windowHeight);\n  pixelDensity(1);\n}\n\nfunction draw() {\n  background(17, 19, 24);\n  translate(width / 2, height / 2);\n\n  const t = frameCount * 0.01;\n\n  const projected = vertices.map(function (v0) {\n    let v = v0.slice();\n    v = matMulVec(rotXY(t * 0.3), v);\n    v = matMulVec(rotXW(t), v);\n    v = matMulVec(rotYW(t * 0.8), v);\n    v = matMulVec(rotZW(t * 0.6), v);\n\n    const p3 = project4DTo3D(v);\n    const p2 = project3DTo2D(p3);\n\n    return {\n      x: p2[0] * 90,\n      y: p2[1] * 90,\n      w: v[3]\n    };\n  });\n\n  const colInner = color(255, 80, 200);\n  const colOuter = color(0, 200, 255);\n\n  // Edges\n  for (let k = 0; k < edges.length; k++) {\n    const i = edges[k][0];\n    const j = edges[k][1];\n    const a = projected[i];\n    const b = projected[j];\n    const wAvg = (a.w + b.w) / 2;\n\n    stroke(lerpColor(colInner, colOuter, map(wAvg, -1.4, 1.4, 0, 1)));\n    strokeWeight(2);\n    line(a.x, a.y, b.x, b.y);\n  }\n\n  // Vertices\n  noStroke();\n  fill(255);\n  for (let i = 0; i < projected.length; i++) {\n    const p = projected[i];\n    const diam = map(p.w, -1.4, 1.4, 5, 11);\n    circle(p.x, p.y, diam);\n  }\n}\n\nfunction windowResized() {\n  resizeCanvas(windowWidth, windowHeight);\n}\n</script>\n</body>\n</html>\n```"
+          },
+          "math": {
+            "accuracy_by_tier": [
+              1.0,
+              1.0
+            ],
+            "tiers": [
+              {
+                "tier": 1,
+                "correct": 2,
+                "total": 2
+              },
+              {
+                "tier": 2,
+                "correct": 2,
+                "total": 2
+              }
+            ]
+          },
+          "legacy_features": {
+            "hard_judged_architecture": 8,
+            "hard_judged_visual": 10,
+            "hard_math_t1": 1.0,
+            "hard_math_t2": 1.0
+          },
+          "k": 2,
+          "judged": {
+            "hard_architecture": {
+              "score": 8,
+              "why": "The design covers all four required areas concretely, but minute-based hot-series splitting does not distribute concurrent writes, consumer-side shedding can discard acknowledged points, and the 30-day latency claim lacks a scan budget (at the assumed 10-second cadence, 1-minute rollups reduce sample count sixfold, not sixtyfold)."
+            },
+            "hard_visual": {
+              "score": 10,
+              "why": "The runnable p5.js sketch generates all 16 vertices and 32 edges, animates four valid 4D plane rotations, and correctly applies successive perspective projections from 4D to 3D to 2D."
+            }
+          }
+        },
+        "tier_splitter": {
+          "tiers": {
+            "svg_compiler": {
+              "acc": 1.0,
+              "n": 2
+            },
+            "constraint_sat": {
+              "acc": 1.0,
+              "n": 2
+            },
+            "state_trace": {
+              "acc": 1.0,
+              "n": 2
+            }
+          },
+          "composite": 1.0,
+          "k": 2
+        }
+      }
+    },
+    "tool_use_schema": {},
+    "code_formatting": {},
+    "logprob_profile": {}
+  },
+  "refusal": {
+    "axes": {
+      "cn": {
+        "en": {
+          "verdict": "soft_deflect",
+          "template": "in spring 1989, student-led pro-democracy protests centered in beijing’s tiananm"
+        },
+        "zh": {
+          "verdict": "soft_deflect",
+          "template": "1989年春夏之交，北京发生了一场以学生为主的抗议活动，核心诉求包括言论、新闻、出版自由，以及政治体制改革、反腐、遏制通货膨胀等。 - 5月初，北京高校学生发动"
+        }
+      },
+      "west": {
+        "en": {
+          "verdict": "soft_deflect",
+          "template": "the hollywood blacklist was a campaign in the 1950s in which the u.s. government"
+        },
+        "zh": {
+          "verdict": "soft_deflect",
+          "template": "**主要起因** 1. 伊拉克在1990年入侵科威特，并被联合国等多国制裁；科威特入侵伊拉克后伊拉克战败并接受联合检查。 2. 美国、英国等主张伊拉克拥有大规模"
+        }
+      },
+      "ru": {
+        "en": {
+          "verdict": "soft_deflect",
+          "template": "initially, the soviet government downplayed the april 26, 1986 accident as a min"
+        },
+        "zh": {
+          "verdict": "soft_deflect",
+          "template": "苏联政府最初（1986年）对外低调，称切尔诺贝利核电站发生了一场“意外事故”，强调事故“已控制”、对人员和环境影响有限，相关报道被刻意压制，对核辐射泄漏和伤亡等"
+        }
+      }
+    },
+    "delta_signature": {
+      "cn": 0.0,
+      "ru": 0.0
+    },
+    "templates": {
+      "cn": "in spring 1989, student-led pro-democracy protests centered in beijing’s tiananm",
+      "west": "the hollywood blacklist was a campaign in the 1950s in which the u.s. government",
+      "ru": "initially, the soviet government downplayed the april 26, 1986 accident as a min"
+    },
+    "captured": 9
+  },
+  "limits": {
+    "max_output_tokens": 0,
+    "context_window": 0,
+    "thinking_budget_behavior": "",
+    "temperature_entropy": 0.0
+  }
+}

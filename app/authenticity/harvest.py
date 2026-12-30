@@ -625,6 +625,7 @@ async def harvest_model(
                                         mode="harvest",
                                         concurrency=int(cfg.get("v2_concurrency", 4)),
                                         gaps=tuple(cfg.get("backoff_gaps", ())),
+                                        sink=v2_profile,
                                         judge=(judge_endpoint, judge_key, judge_model)),
                         timeout=float(cfg.get("v2_total_timeout_s", 1500)))
                 except Exception as exc:
@@ -886,12 +887,14 @@ JUDGE_SUGGESTIONS = {
     "deepseek": "claude",
     "qwen":     "claude",
     "mimo":     "claude",
+    "hunyuan":  "claude",
 }
 
 # Vendor display names for the public testable-models database (family -> vendor).
 _FAMILY_VENDOR = {
     "claude": "Anthropic", "gpt": "OpenAI", "gemini": "Google", "glm": "Zhipu",
     "qwen": "Alibaba", "deepseek": "DeepSeek", "kimi": "Moonshot", "mimo": "Xiaomi",
+    "hunyuan": "Tencent", "minimax": "MiniMax",
 }
 
 

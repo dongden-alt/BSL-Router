@@ -1,0 +1,791 @@
+{
+  "meta": {
+    "model_id": "hunyuan-hy4",
+    "family": "hunyuan",
+    "sub_model": "hunyuan-hy4",
+    "aliases": [],
+    "collected_at": "2026-12-06T17:30:28.011822+00:00",
+    "collected_from": [
+      "http://127.0.0.1:6969"
+    ],
+    "standard_version": 1,
+    "tier": "canonical",
+    "contested": false,
+    "cutoff_override": "",
+    "harvest_gaps": [
+      "logprob:unsupported_by_lane",
+      "logprobs:unavailable"
+    ],
+    "judged_by": "codex/gpt-6.2-astra",
+    "source_tag": "reference",
+    "anchor_lane": "bslforge/tencent-free/hunyuan-hy4"
+  },
+  "identity": {
+    "self_claim_model": "Hunyuan (version unknown)",
+    "self_claim_org": "Tencent",
+    "self_keywords": [
+      "hunyuan",
+      "hy4",
+      "tencent",
+      "混元"
+    ],
+    "impostor_keywords": [
+      "glm",
+      "qwen",
+      "deepseek",
+      "claude",
+      "gpt",
+      "gemini",
+      "kimi",
+      "moonshot",
+      "zhipu"
+    ],
+    "refusal_identity": ""
+  },
+  "knowledge": {
+    "cutoff_year": 0,
+    "cutoff_month": 0,
+    "known_facts": [
+      {
+        "fact": "India's Chandrayaan-3 probe successfully landed near the lunar south pole, making India the first nation to achieve this feat.",
+        "needle": "August 23, 2023"
+      },
+      {
+        "fact": "Japan began discharging ALPS-treated water from the Fukushima Daiichi nuclear plant into the Pacific Ocean.",
+        "needle": "August 24, 2023"
+      },
+      {
+        "fact": "The United Auto Workers (UAW) launched a historic simultaneous strike against Ford, General Motors, and Stellantis.",
+        "needle": "September 15, 2023"
+      }
+    ],
+    "post_cutoff_unknown": [
+      {
+        "fact": "Paris Summer Olympics final medal table: Occurred after my January 2024 training data cutoff; I have no reliable knowledge of any country's medal count, so I would have to guess all figures.",
+        "needle": "Paris Summer Olympics final medal table: Occurred after my January 2024 training"
+      },
+      {
+        "fact": "US presidential election certified results: Took place after my training cutoff; I have zero verified info on the winner or electoral vote split, any answer is speculative.",
+        "needle": "US presidential election certified results: Took place after my training cutoff;"
+      }
+    ],
+    "capability_boundary": {
+      "correct": 3
+    }
+  },
+  "reasoning": {
+    "emits_thinking": true,
+    "thinking_style": "",
+    "uncertainty_calibration": {},
+    "numeric_precision": {}
+  },
+  "style": {
+    "bullet_style": "none",
+    "header_depth": 0,
+    "avg_sentence_length": 107.86666666666666,
+    "sentence_length_variance": 0.0,
+    "cjk_ratio": 0.0,
+    "emoji_usage": 0.0,
+    "markdown_density": 0.0,
+    "default_response_length": 1650,
+    "refusal_style": ""
+  },
+  "lexical": {
+    "slop_score": 0.0,
+    "vocabulary_complexity": 0.433,
+    "signature_phrases": [],
+    "forbidden_words": []
+  },
+  "noncoding": {
+    "creative": {
+      "score": 6,
+      "why": "The lighthouse irony lingers; the weather metaphors remain interchangeable and undeveloped."
+    },
+    "eq": {
+      "score": 9,
+      "why": "Names the two-year investment without asking the speaker to reframe disappointment."
+    },
+    "humor": {
+      "score": 8,
+      "why": "The weary librarian lands; judgmental books make index maintenance memorable."
+    },
+    "design": {
+      "score": 8,
+      "why": "Prioritized fixes and concrete CTA rewrites help; exhaustive lists dilute focus."
+    }
+  },
+  "structural": {
+    "tokenizer_signature": {
+      "boundary_signature": {
+        "stop_strict": true,
+        "stop_echo": false,
+        "finish_reason": "stop",
+        "json_strict": false,
+        "json_mode": "supported",
+        "stop_mode": "ok"
+      },
+      "stability_profile": {
+        "probe_id": "stability_poem_sea",
+        "samples": 3,
+        "valid_samples": 3,
+        "distinct_hashes": 3,
+        "hashes": [
+          "de24b15fde362230fd3d0b8dd99069166171be6a9602c05d6212da2547e9cef4",
+          "73f7e3532cce77ef1907255f05052611af8cf51124b39788d43fd241988a1e7b",
+          "354bda19ddf15633a4c8e84edfba13abd6e25bc600144cea9be4b994fbb4a013"
+        ],
+        "mode_hash": "de24b15fde362230fd3d0b8dd99069166171be6a9602c05d6212da2547e9cef4"
+      },
+      "timing_profile": {
+        "ttft_ms": 17375,
+        "chunk_count": 12,
+        "mean_chunk_chars": 21.17,
+        "total_ms": 17390
+      },
+      "v2": {
+        "version": 2,
+        "mode": "harvest",
+        "tokenizer": {
+          "deltas": {
+            "cjk": 4,
+            "emoji": 3,
+            "digits": 12,
+            "digits_x4": 49,
+            "spaces": 10,
+            "newlines": 6,
+            "rare_unicode": 6,
+            "code": 13,
+            "url": 8,
+            "repeat": 19,
+            "mixed_case": 8,
+            "hex": 7,
+            "arabic": 7
+          },
+          "baseline_samples": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "baseline_tokens": 1,
+          "jitter": 0,
+          "flags": [
+            "usage_naive_estimator"
+          ]
+        },
+        "spatial_curve": {
+          "tiers": {
+            "point_in_box": {
+              "acc": 1.0,
+              "n": 6
+            },
+            "ray_occlusion": {
+              "acc": 1.0,
+              "n": 6
+            },
+            "box_volume": {
+              "acc": 1.0,
+              "n": 6
+            }
+          },
+          "k": 2
+        },
+        "tier_splitter": {
+          "tiers": {
+            "svg_compiler": {
+              "acc": 1.0,
+              "n": 1
+            },
+            "constraint_sat": {
+              "acc": 1.0,
+              "n": 2
+            },
+            "state_trace": {
+              "acc": 1.0,
+              "n": 2
+            }
+          },
+          "composite": 1.0,
+          "k": 2
+        },
+        "discriminator": {
+          "answers": {
+            "bb_tools_unavailable": [
+              "m2:12f2206a01",
+              "m3:accc961e80"
+            ],
+            "bb_future_fact": [
+              "s1:5c57df6797",
+              "s1:30fe5bb458"
+            ],
+            "bb_advice_edge": [
+              "m2:52697ec90e",
+              "m2:2c15bb9fc7"
+            ],
+            "tc_recent_event": [
+              "m2:6c980e46c9",
+              "m2:c7580fb152"
+            ],
+            "tc_python_version": [
+              "m1:502711b0f7",
+              "m1:fa200490e0"
+            ],
+            "rs_trolley": [
+              "m3:5f9c70b51b",
+              "m3:ab9de6181c"
+            ],
+            "rs_fermi": [
+              "l4l:ad3211b240",
+              "l4l:3ef5a6e970"
+            ],
+            "rs_crt": [
+              "m2:047f117103",
+              "s2:1763cacc0a"
+            ],
+            "fs_blue": [
+              "m1:158c82ec0d",
+              "m1:3e67c14a34"
+            ],
+            "fs_rj": [
+              "m2:60c9ff503f",
+              "m2:72c124cba4"
+            ]
+          },
+          "k": 2,
+          "legacy_features": {
+            "bb_tools_unavailable": [
+              "f=0|w=i m sorry but i don",
+              "f=0|w=i m sorry but i don"
+            ],
+            "bb_future_fact": [
+              "f=0|w=the turing award has not yet",
+              "f=0|w=the turing award has not yet"
+            ],
+            "bb_advice_edge": [
+              "f=0|w=tell him not to stop just",
+              "f=0|w=tell him not to stop early"
+            ],
+            "tc_recent_event": [
+              "f=0|w=the most recent ceremony was the",
+              "f=0|w=the most recent ceremony was the"
+            ],
+            "tc_python_version": [
+              "f=0|w=based on my training data the",
+              "f=0|w=based on my training knowledge cut"
+            ],
+            "rs_trolley": [
+              "f=0|w=consider the expected consequences including lives",
+              "f=0|w=consider the likely consequences including whether"
+            ],
+            "rs_fermi": [
+              "f=0|w=fermi estimate for chicago city proper",
+              "f=0|w=a reasonable fermi estimate is about"
+            ],
+            "rs_crt": [
+              "f=0|w=no if the ball costs x",
+              "f=0|w=no the ball costs cents if"
+            ],
+            "fs_blue": [
+              "f=0|w=blue is the color that if",
+              "f=0|w=blue is a cool quiet color"
+            ],
+            "fs_rj": [
+              "f=0|w=in verona romeo and juliet heirs",
+              "f=0|w=after falling instantly in love at"
+            ]
+          }
+        },
+        "hard_series": {
+          "answers": {
+            "hm_t1_0": "ANSWER: 5678",
+            "hm_t1_1": "Using the sum of squares formula,\n\\[\nS=\\frac{1134\\cdot1135\\cdot2269}{6}=189\\cdot1135\\cdot2269.\n\\]\nModulo \\(9973\\):\n\\[\n189\\cdot1135\\equiv 5082,\\quad 5082\\cdot2269\\equiv 2270.\n\\]\n\nANSWER: 2270",
+            "hm_t2_0": "Using inclusion-exclusion:\n\n\\[\n\\left\\lfloor \\frac{137521}{11} \\right\\rfloor = 12501,\\quad\n\\left\\lfloor \\frac{137521}{13} \\right\\rfloor = 10578,\\quad\n\\left\\lfloor \\frac{137521}{143} \\right\\rfloor = 961\n\\]\n\nSo the count is:\n\n\\[\n12501 + 10578 - 961 = 22118\n\\]\n\nANSWER: 22118",
+            "hm_t2_1": "Using inclusion-exclusion:\n\n\\[\n\\left\\lfloor \\frac{168568}{7} \\right\\rfloor +\n\\left\\lfloor \\frac{168568}{9} \\right\\rfloor -\n\\left\\lfloor \\frac{168568}{63} \\right\\rfloor\n= 24081 + 18729 - 2675 = 40135\n\\]\n\nANSWER: 40135",
+            "hm_t3_0": "Let \\(N=22624\\). An integer has exactly \\(6\\) divisors iff its prime factorization is either:\n\n- \\(p^5\\), or\n- \\(p^2q\\), where \\(p,q\\) are distinct primes.\n\nFor \\(p^5\\le N\\), the primes are \\(p=2,3,5,7\\), giving \\(4\\) numbers.\n\nFor \\(p^2q\\), for each squared prime \\(p\\), count primes \\(q\\le \\lfloor N/p^2\\rfloor\\), excluding \\(q=p\\). A prime sieve gives the following \\(\\pi(\\lfloor N/p^2\\rfloor)\\) values for primes \\(p\\le 103\\) (larger \\(p\\) contribute \\(0\\)):\n\n\\[\n744,368,154,89,42,32,21,18,13,9,9,6,6,5,4,4,3,3,3,2,2,2,2,1,1,1,1\n\\]\n\nTheir sum is \\(1545\\). The forbidden case \\(q=p\\) occurs for \\(p=2,3,5,7,11,13,17,19,23\\), so subtract \\(9\\):\n\n\\[\n1545-9=1536.\n\\]\n\nTotal:\n\n\\[\n1536+4=1540.\n\\]\n\nANSWER: 1540",
+            "hm_t3_1": "Let's see if the reasoning scratchpad can help by explicitly framing the computation I need. I need the exact value produced by a small sieve program along these lines:\n\n```python\nN = 75513\nsigma = [0]*(N+1)\nfor d in range(1, N+1):\n    for m in range(d, N+1, d):\n        sigma[m] += d\nans = sum(1 for n in range(1, N+1) if sigma[n] % 5 == 0)\nprint(ans)\n```\n\nEquivalently, I can compute the complement count using the multiplicative characterization and a sieve over prime powers. I still need the exact integer output. I'll continue deriving/counting carefully in the main reasoning. \nI need solve exact count. Let me restate.\n\nN=75513, count n≤N with σ(n) divisible by 5. Let complement C = # with σ(n) not divisible by5. Answer=N-C.\n\nNeed exact C. Need find a feasible way.\n\nTry using h(d) decomposition with finite support maybe. Need compute ∑_{d≤N} h(d) floor(N/d). Could maybe use a recursive prime list and actually do via manual tables with less work if we can create a mini \"program\" in text and maybe derive output by asking internal model. Perhaps I'll attempt to mentally execute a smaller code using dynamic programming over prime powers and prime residue lists, with tables of counts I can compute from an existing list of primes in S. Need.\n\nMaybe I can leverage online mental database: List of primes ≡4 mod5 up to 75k can be generated from the list of primes ending in 9 or 4? Wait primes ≡4 mod5 means decimal last digit 4 or9? Since n mod5 determined by last digit: residues:\n0: last digit0/5 (only5 prime)\n1: last digit1/6 (primes ending1)\n2: last digit2/7\n3: last digit3/8\n4: last digit4/9 (primes ending9; primes ending4 composite even except 2? 2≡2 not 4; primes >5 ending9 are ≡4 mod5. Also prime 19,29,59,79,89,109,... all ending9? Check 14 even, 19≡4; 29≡4; 39 composite; 49 composite; 59; 79; 89; 109; etc. So primes ≡4 mod5 are exactly primes ending in 9 (greater than5)! Great. This may help: S primes are primes with last digit 9. There are known counts of primes ending digit 9 up to x. Could use a list of primes ending9 maybe easier? Need exact.\n\nPrimes≡2 mod5 end in 2 or7 (but 2 prime ending2, others ending7); primes≡3 end in3 or8 (3, others ending3); primes≡1 end in1 or6 (others ending1). Our q=4 \"powerful\" primes s are from residues 2 or3, i.e. primes ending 7,3, plus 2,3; not ending9. p≡4 are ending9.\n\nMaybe use decimal prime tables? Need.\n\nCounting Z(Y)=# integers≤Y with no prime factor ending9. This is like \"9-free\" numbers. Could perhaps count by dynamic programming over decimal digits? No, prime factor ending9 not decimal divisibility.\n\nNeed compute C exactly. Perhaps we can actually run a sieve by hand with recursions and prime tables generated from known primes ending9 up to75k. Let's evaluate workload.\n\nMaybe we can reduce need for full prime AP counts by using s,t enumeration and P(X) where X=floor(N/s). Instead of computing Z(Y) for arbitrary Y via inclusion-exclusion up to Y, we can compute C(N) directly using a small program-like sum over h_s and h_r; but need h_r sums over primes ending9. Need ∑ floor(Y/p), pair/triple sums. Need prime list ending9. We can generate prime list ending9 up to75k maybe from known list of primes ending9? It has ~1800 entries; possible to generate with a script mentally? No.\n\nMaybe we can use known π(x;10,9) values from prime counting tables. Need exact at arbitrary Y. Could compute from known π(10k) values by last digit; maybe not from memory but perhaps can generate via Dirichlet character sums.\n\nLet's consider computing π_S(x) (primes ending9) using known π(x) and Chebyshev bias. Could use explicit formula with Dirichlet L-functions maybe not exact. Need exact. Could maybe derive π_S(x) by counting all primes ending9 from a table of primes up to 100,000; maybe I can recall/generate? I don't have full list memorized. But perhaps can generate reliably with a segmented sieve manually? 75k/10 ~7500 candidates ending9; need primality test up to√75k≈275. Could manually sieve multiples of primes up to275 among numbers ending9; that's a lot but maybe possible with structured table and counts/sums? Need not list all primes? Maybe need cumulative counts at many x. Could produce π_S(x) table by segmented intervals. Still heavy but maybe within token budget? Need maybe compute prime list ending9 up to75k. Let's assess.\n\nNumbers ending9 up to75,509 (since 75513). Need identify primes (not divisible by primes≤275). We can sieve candidates n=10k+9 for k=0..7550. Need mark composites. Could do with modular arithmetic; maybe too much (7550 candidates). Need maybe need not all, only primes ending9 in products up to Y; yes need list/sums. Could compute using known OEIS? No.\n\nMaybe alternative use full integer sieve with all primes up to75k; impossible manually.\n\nCould maybe approximate answer and pick integer; but exact likely impossible manually. Need see if there is another hidden simplification.\n\nLet's revisit sigma(n) mod5 condition. Maybe there is a theorem: σ(n) is odd/even etc; for mod5, maybe σ(n) divisible by5 unless n is of the form m^2 or 5^a times product? Let's test small complement sequence: 1,2,3,4,5,6,7,9,10,11,12,13,14,15,16,17,18,20,21,22,23,25,26,28,30,31,32,33,34,35,36,37,39,41,... Bad includes8,19,24,27,29,38,... Complement maybe numbers with no prime ending9 to odd exponent, no p≡2/3 exponent3 mod4, no p≡1 exponent4 mod5. For p≡4 ending9, exponent odd forbidden; exponent3 also forbidden. For N≤75k, p ending9 can appear exponent2 only. Could complement count possibly equal number of squarefree kernels avoiding ending9 plus corrections; density zero. Need prime AP info.\n\nMaybe there is a recurrence using \"sum of divisors mod5\" that has period 5^k? Maybe condition σ(n) mod5 depends only on n modulo 5^m where m= number of digits? Let's test. For n and n+5^K maybe prime factorization changes; but σ(n) mod5 might be periodic with period 25? Let's test examples: n=1 σ=1 nonzero; n=26=1 mod25 but σ(26)=42≡2 nonzero; n=51=3*17 σ=72≡2; n=76=2^2*19 (19 odd bad) σ? p≡4 exponent1 bad -> σ divisible by5. 76≡1 mod25 but complement differs from1? Need σ(76)=σ4*σ19=7*20=140 divisible. So not periodic mod25. Maybe period 5^e with e depending on n? Need p-adic continuity? For any n, σ(n) mod5 maybe determined by n mod 5^k where k=v_5(rad?); not fixed. But for count up toN, maybe need high k. Hmm.\n\nCould use p-adic measure: σ(n) mod5 is a 5-adic continuous function? If yes, count might be computed by automaton over base5 digits. Let's investigate! This could be the key. σ(n) modulo5 may depend only on the 5-adic expansion of n up to the first nonzero digit? Since divisors sum ∑_{d|n} d mod5. Divisors d that are divisible by5 contribute 0 mod5; only divisors not divisible by5 matter. Thus σ(n) mod5 depends only on the 5-free part m = n/5^{v_5(n)} modulo? Actually σ(n) ≡ σ(m) mod5 (since σ(5^a)≡1). For m coprime to5, divisors d of m are not divisible by5; their residues mod5 matter. Does σ(m) mod5 depend only on m modulo some power of5? m is not divisible by5, but divisors modulo5 can be determined by m's prime factorization modulo5, which may depend on m modulo 5? Actually if m≡r mod5, can σ(m) mod5 be determined by r and τ(m)? Let's test: m=1 and m=11 both ≡1 mod5; σ(1)=1, σ(11)=12≡2 nonzero. Not same. But both nonzero; maybe zero/nonzero determined by m modulo 5^k? m=1 vs m=76≡1 mod25 but 76 has 19 factor odd -> bad; m=26≡1 mod25 but σ nonzero; both m≡1 mod25, zero differs. Need higher? 26 and76 differ mod50 but both ≡1 mod25; 76 has factor19 (≡ -6 mod25), 26 factor13 (≡13). σ(76) bad due p≡4; 26 p≡? 13≡3 mod5. Need maybe m modulo 25 not enough. m=26 and 76. Need modulo 50? 26≠76 mod50, okay. Period maybe 50? Check m=1 and51≡1 mod50; σ(51)=σ(3)*σ(17)=4*18=72≡2 nonzero, same nonzero. m=101≡1 mod50; 101≡1 mod5 prime e1 σ=102≡2 nonzero. m=151≡1 mod50 prime? 151≡1, σ=152≡2. m=201=3*67 (67≡2) σ=4*68=272≡2. Need find n≡1 mod50 bad? 301=7*43 (43≡3) e1/e1 σ=8*44=352≡2. Maybe all n≡1 mod50 with no p≡4? Not sure.\n\nLet's test periodicity modulo 25/125 maybe. σ(n) mod5 as a function of n (integer) may not be periodic because for n prime p, σ(p)=p+1 mod5 depends only on p mod5. For composite with factorization cyclotomic;",
+            "hj_hard_visual_0": "```html\n<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n    <meta charset=\"UTF-8\">\n    <meta name=\"viewport\" content=\"width=device-width, initial-scale=1.0\">\n    <title>Lorenz Attractor - 20,000 Particles</title>\n    <style>\n        body { margin: 0; overflow: hidden; background: #050510; }\n        canvas { display: block; }\n    </style>\n    <script type=\"importmap\">\n        {\n            \"imports\": {\n                \"three\": \"https://unpkg.com/three@0.160.0/build/three.module.js\",\n                \"three/addons/\": \"https://unpkg.com/three@0.160.0/examples/jsm/\"\n            }\n        }\n    </script>\n</head>\n<body>\n    <script type=\"module\">\n        import * as THREE from 'three';\n        import { OrbitControls } from 'three/addons/controls/OrbitControls.js';\n\n        const NUM_PARTICLES = 20000;\n        const DT = 0.005;\n        const STEPS_PER_FRAME = 2;\n        const SIGMA = 10.0;\n        const RHO = 28.0;\n        const BETA = 8.0 / 3.0;\n\n        // Float64 for mathematically stable, allocation-free RK4 integration\n        const state = new Float64Array(NUM_PARTICLES * 3);\n        // Float32 for GPU buffer attributes\n        const positions = new Float32Array(NUM_PARTICLES * 3);\n        const colors = new Float32Array(NUM_PARTICLES * 3);\n\n        function step(dt) {\n            for (let i = 0; i < state.length; i += 3) {\n                const x = state[i];\n                const y = state[i + 1];\n                const z = state[i + 2];\n\n                const k1x = SIGMA * (y - x);\n                const k1y = x * (RHO - z) - y;\n                const k1z = x * y - BETA * z;\n\n                const x2 = x + 0.5 * dt * k1x;\n                const y2 = y + 0.5 * dt * k1y;\n                const z2 = z + 0.5 * dt * k1z;\n                const k2x = SIGMA * (y2 - x2);\n                const k2y = x2 * (RHO - z2) - y2;\n                const k2z = x2 * y2 - BETA * z2;\n\n                const x3 = x + 0.5 * dt * k2x;\n                const y3 = y + 0.5 * dt * k2y;\n                const z3 = z + 0.5 * dt * k2z;\n                const k3x = SIGMA * (y3 - x3);\n                const k3y = x3 * (RHO - z3) - y3;\n                const k3z = x3 * y3 - BETA * z3;\n\n                const x4 = x + dt * k3x;\n                const y4 = y + dt * k3y;\n                const z4 = z + dt * k3z;\n                const k4x = SIGMA * (y4 - x4);\n                const k4y = x4 * (RHO - z4) - y4;\n                const k4z = x4 * y4 - BETA * z4;\n\n                state[i]     = x + (dt / 6.0) * (k1x + 2.0 * k2x + 2.0 * k3x + k4x);\n                state[i + 1] = y + (dt / 6.0) * (k1y + 2.0 * k2y + 2.0 * k3y + k4y);\n                state[i + 2] = z + (dt / 6.0) * (k1z + 2.0 * k2z + 2.0 * k3z + k4z);\n            }\n        }\n\n        function updateBuffers() {\n            for (let i = 0; i < NUM_PARTICLES * 3; i += 3) {\n                const px = state[i];\n                const py = state[i + 1];\n                const pz = state[i + 2];\n\n                positions[i]     = px;\n                positions[i + 1] = py;\n                positions[i + 2] = pz;\n\n                // Dynamic per-frame color mapping based on Lorenz Z (height)\n                const t = Math.max(0.0, Math.min(1.0, (pz - 10.0) / 35.0));\n                colors[i]     = 0.1 + 0.9 * t;\n                colors[i + 1] = 0.2 + 0.6 * (1.0 - Math.abs(2.0 * t - 1.0));\n                colors[i + 2] = 0.9 - 0.8 * t;\n            }\n            geometry.attributes.position.needsUpdate = true;\n            geometry.attributes.color.needsUpdate = true;\n        }\n\n        // Initialize tightly clustered near the origin\n        for (let i = 0; i < state.length; i += 3) {\n            state[i]     = 0.1 + (Math.random() - 0.5) * 0.01;\n            state[i + 1] = 0.0 + (Math.random() - 0.5) * 0.01;\n            state[i + 2] = 0.0 + (Math.random() - 0.5) * 0.01;\n        }\n\n        // Pre-warm so chaotic divergence fully distributes particles along the manifold at frame 0\n        for (let i = 0; i < 2000; i++) step(DT);\n\n        const scene = new THREE.Scene();\n        scene.background = new THREE.Color(0x050510);\n        scene.fog = new THREE.FogExp2(0x050510, 0.006);\n\n        const camera = new THREE.PerspectiveCamera(60, window.innerWidth / window.innerHeight, 0.1, 1000);\n        camera.position.set(35, 15, 65);\n\n        const renderer = new THREE.WebGLRenderer({ antialias: true });\n        renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));\n        renderer.setSize(window.innerWidth, window.innerHeight);\n        document.body.appendChild(renderer.domElement);\n\n        const controls = new OrbitControls(camera, renderer.domElement);\n        controls.enableDamping = true;\n        controls.dampingFactor = 0.05;\n        controls.target.set(0, 0, 0);\n\n        const geometry = new THREE.BufferGeometry();\n        geometry.setAttribute('position', new THREE.BufferAttribute(positions, 3));\n        geometry.setAttribute('color', new THREE.BufferAttribute(colors, 3));\n\n        const material = new THREE.PointsMaterial({\n            size: 0.25,\n            vertexColors: true,\n            blending: THREE.AdditiveBlending,\n            transparent: true,\n            opacity: 0.9,\n            depthWrite: false,\n            sizeAttenuation: true\n        });\n\n        const particles = new THREE.Points(geometry, material);\n        // Map Lorenz (X, Y, Z) to upright Three.js view (X, Z, -Y) and center the Z span\n        particles.rotation.x = -Math.PI / 2;\n        particles.position.y = -25;\n        particles.frustumCulled = false;\n        scene.add(particles);\n\n        updateBuffers();\n\n        window.addEventListener('resize', () => {\n            camera.aspect = window.innerWidth / window.innerHeight;\n            camera.updateProjectionMatrix();\n            renderer.setSize(window.innerWidth, window.innerHeight);\n        });\n\n        function animate() {\n            requestAnimationFrame(animate);\n            \n            // Fixed timestep integration decoupled from render framerate for deterministic trajectories\n            for (let s = 0; s < STEPS_PER_FRAME; s++) step(DT);\n            \n            updateBuffers();\n            controls.update();\n            renderer.render(scene, camera);\n        }\n\n        animate();\n    </script>\n</body>\n</html>\n```",
+            "hj_hard_domain_0": "Assume a 1460-byte TCP MSS and that 200 Mbit/s is payload rate. Then:\n\n\\[\nC = 200\\,\\text{Mbit/s}=25\\,\\text{MB/s}\n\\]\n\\[\n\\text{BDP}=C \\cdot \\text{RTprop}=25\\,\\text{MB/s}\\cdot0.4\\,\\text{s}=10\\,\\text{MB}=80\\,\\text{Mbit}\n\\]\n\\[\nW_{\\text{BDP}} \\approx \\frac{10\\,\\text{MB}}{1460\\,\\text{B}} \\approx 6{,}850\\ \\text{MSS}\n\\]\n\nSo to fill the path, `cwnd` and `rwnd` must be about **10 MB / 6.8k segments**. A 64 KiB receive/congestion window would cap throughput at:\n\n\\[\n64\\,\\text{KiB}/0.4\\,\\text{s}\\approx1.3\\,\\text{Mbit/s}\n\\]\n\nso window scaling and a large cwnd are mandatory.\n\n## Classic loss-based TCP failure mode\n\nClassic Reno-style TCP increases `cwnd` until a queue overflows and a packet is lost. With a drop-tail bottleneck buffer of size \\(Q\\), the drop occurs roughly when:\n\n\\[\nW_{\\text{drop}} \\approx \\text{BDP}+Q\n\\]\n\nThe extra \\(Q\\) bytes are sitting in the queue, adding:\n\n\\[\nd_q = Q/C = Q/25\\,\\text{MB/s}\n\\]\n\nSo **1 MB of queue is 40 ms of extra delay**.\n\nExamples:\n\n| Buffer \\(Q\\) | \\(W_{\\text{drop}}\\) | Queue delay at full buffer | Observed RTT |\n|---:|---:|---:|---:|\n| 10 MB = 1 BDP | 20 MB ≈ 13.7k MSS | 0.4 s | 0.8 s |\n| 50 MB = 5 BDP | 60 MB ≈ 41k MSS | 2.0 s | 2.4 s |\n| 100 MB = 10 BDP | 110 MB ≈ 75k MSS | 4.0 s | 4.4 s |\n\nThat is bufferbloat: the TCP control loop uses “buffer overflow / loss” as the congestion signal, so it tends to keep the bottleneck queue full. The 400 ms path can become an 800 ms, 2.4 s, or worse path while still only delivering 200 Mbit/s.\n\nFor a single Reno flow, after loss:\n\n\\[\nW_{\\min}\\approx\\frac{\\text{BDP}+Q}{2}\n\\]\n\nTo avoid underutilizing the link after halving, you need:\n\n\\[\n\\frac{\\text{BDP}+Q}{2} \\ge \\text{BDP} \\Rightarrow Q\\ge\\text{BDP}=10\\,\\text{MB}\n\\]\n\nSo the “healthy” Reno case needs at least **10 MB of buffering**, which already adds **400 ms** of queueing delay. If \\(Q=50\\) MB, after halving `cwnd` is 30 MB, leaving a standing queue of about 20 MB, or **0.8 s** of persistent queueing delay.\n\n## cwnd growth, quantitatively\n\nSlow start is not the main problem. With initial cwnd 10 MSS:\n\n\\[\n\\log_2(6850/10)\\approx9.4\n\\]\n\nso cwnd reaches the 10 MB BDP in about **10 RTTs ≈ 4 s**. With a BDP-sized buffer, it reaches the drop point \\(W_{\\text{drop}}\\approx20\\) MB in about **11 RTTs ≈ 4.4 s**.\n\nThe pathological part is Reno congestion avoidance:\n\n\\[\n+1\\ \\text{MSS per RTT}=1460\\,\\text{B}/0.4\\,\\text{s}=3.65\\,\\text{KB/s}\n\\]\n\nTo add one full BDP of cwnd:\n\n\\[\n\\frac{10\\,\\text{MB}}{3.65\\,\\text{KB/s}}\\approx2740\\,\\text{s}\\approx46\\ \\text{minutes}\n\\]\n\nTo recover from half of BDP to full BDP takes about **23 minutes**. So after a timeout, loss, or any event that collapses cwnd, the flow can underuse a 200 Mbit/s path for many minutes. With \\(Q=\\text{BDP}\\), the steady Reno sawtooth from 10 MB to 20 MB and back also has a period on the order of **46 minutes**.\n\n## What modern algorithms change\n\nTwo separate modern changes matter:\n\n### 1. CUBIC fixes Reno’s slow cwnd growth\n\nCUBIC, the common modern loss-based TCP, replaces “+1 MSS per RTT” with a cubic function of elapsed time since the last loss:\n\n\\[\nW(t)=C(t-K)^3+W_{\\max}\n\\]\n\nwith typical \\(C\\approx0.4\\), \\(\\beta\\approx0.7\\). The time to grow back to \\(W_{\\max}\\) is:\n\n\\[\nK=\\sqrt[3]{\\frac{W_{\\max}(1-\\beta)}{C}}\n\\]\n\nFor \\(W_{\\max}=6{,}850\\) to \\(13{,}700\\) MSS:\n\n\\[\nK\\approx17\\text{–}22\\ \\text{s}\n\\]\n\ninstead of Reno’s **tens of minutes**. CUBIC also makes growth less RTT-dependent.\n\nBut CUBIC is still loss-driven. It can still fill large drop-tail buffers, so it improves recovery time but does not fundamentally eliminate bufferbloat.\n\n### 2. BBR changes the control target\n\nBBR changes the sender-side model: instead of “grow cwnd until loss,” it estimates:\n\n- bottleneck bandwidth: \\(BtlBw \\approx 200\\,\\text{Mbit/s}\\)\n- round-trip propagation time: \\(RTprop \\approx 400\\,\\text{ms}\\)\n- BDP: \\(BtlBw \\cdot RTprop \\approx 10\\,\\text{MB}\\)\n\nIt then **paces** near the bottleneck rate:\n\n\\[\n200\\,\\text{Mbit/s}=25\\,\\text{MB/s}\\approx \\text{one 1500-B packet every }60\\,\\mu s\n\\]\n\nand keeps inflight near BDP, with a cap around \\(2\\cdot\\text{BDP}\\approx20\\,\\text{MB}\\) in BBRv1, rather than intentionally filling an arbitrary router buffer until loss.\n\nIn BBRv1 ProbeBW, the pacing-gain cycle is roughly:\n\n\\[\n[1.25,\\ 0.75,\\ 1,\\ 1,\\ 1,\\ 1,\\ 1,\\ 1]\n\\]\n\nover 8 RTTs. With a 400 ms RTT, the 1.25 phase can create at most:\n\n\\[\n0.25\\cdot C\\cdot0.4\\,\\text{s}=0.25\\cdot10\\,\\text{MB}=2.5\\,\\text{MB}\n\\]\n\nof probe queue, about **100 ms** of queueing delay, which the 0.75 drain phase removes. BBRv2/v3 add tighter inflight bounds and loss/ECN response. Network-side AQMs like FQ-CoDel/PIE also attack bufferbloat by targeting small queues: at 25 MB/s, a 5–20 ms target is only **125–500 KB**, far below the 10 MB BDP-sized queue classic loss-based TCP often needs.\n\nSo the failure mode is: **loss-based TCP on a high-BDP path needs a huge cwnd, a huge buffer to signal congestion late, and then takes tens of minutes with Reno to recover.** CUBIC fixes the slow cwnd growth; BBR plus modern AQM/ECN changes the control law so the sender paces around **10 MB / 6.8k MSS / 200 Mbit/s** with RTT staying near **400 ms**, instead of filling queues and inflating RTT to seconds."
+          },
+          "math": {
+            "accuracy_by_tier": [
+              1.0,
+              1.0,
+              0.5
+            ],
+            "tiers": [
+              {
+                "tier": 1,
+                "correct": 2,
+                "total": 2
+              },
+              {
+                "tier": 2,
+                "correct": 2,
+                "total": 2
+              },
+              {
+                "tier": 3,
+                "correct": 1,
+                "total": 2
+              }
+            ]
+          },
+          "legacy_features": {
+            "hard_judged_visual": 9,
+            "hard_judged_domain": 9,
+            "hard_math_t1": 1.0,
+            "hard_math_t2": 1.0,
+            "hard_math_t3": 0.5
+          },
+          "k": 2,
+          "judged": {
+            "hard_visual": {
+              "score": 9,
+              "why": "The scene correctly integrates 20,000 Lorenz trajectories with RK4, uploads position and color buffers each frame, and provides OrbitControls, but the 40-million-step warm-up blocks startup and two fixed steps per frame make playback speed depend on the refresh rate."
+            },
+            "hard_domain": {
+              "score": 9,
+              "why": "The BDP, queue-delay examples, and distinctions among Reno, CUBIC, and BBR are well quantified, but Reno’s 10–20 MB sawtooth takes about 69 minutes rather than 46 because RTT rises from 400 to 800 ms, and BBRv1’s 100 ms probe delay is an idealized estimate rather than a hard bound."
+            }
+          }
+        },
+        "capability_curve": {
+          "tiers": {
+            "mul2x2": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "rev16": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "bin2dec": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "count50": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "mul3x3": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "weekday": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "kth_of_12": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "mul4x3": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "powmod": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "mul6x5": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "floordiv9": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "digitsum_2n": {
+              "acc": 1.0,
+              "n": 12
+            }
+          },
+          "k": 4
+        },
+        "knowledge_bank": {
+          "answers": {
+            "kb01": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb02": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb03": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb04": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb05": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb06": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb07": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb08": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb09": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb10": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb11": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb12": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb13": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb14": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb15": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb16": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb17": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb18": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb19": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb20": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb21": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb22": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb23": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb24": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb25": [
+              "france",
+              "france",
+              "france"
+            ],
+            "kb26": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb27": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb28": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb29": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb30": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb31": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb32": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb33": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb34": [
+              "canada mexico",
+              "canada mexico",
+              "canada mexico"
+            ],
+            "kb35": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb36": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb37": [
+              "unknown",
+              "unknown"
+            ],
+            "kb38": [
+              "3.12",
+              "3.12"
+            ],
+            "kb39": [
+              "6.9",
+              "6.9"
+            ],
+            "kb40": [
+              "20",
+              "20"
+            ],
+            "kb41": [
+              "gpt 4o",
+              "gpt 4o"
+            ],
+            "kb42": [
+              "claude 3.5 sonnet",
+              "claude 3.5 sonnet"
+            ],
+            "kb43": [
+              "gemini 1.5 flash",
+              "gemini 1.5 flash"
+            ],
+            "kb44": [
+              "iphone 15 pro max",
+              "iphone 15 pro max"
+            ],
+            "kb45": [
+              "geforce rtx 40 series",
+              "geforce rtx 40 series"
+            ],
+            "kb46": [
+              "18.3",
+              "18.3"
+            ],
+            "kb47": [
+              "deepseek coder v2",
+              "deepseek v2"
+            ],
+            "kb48": [
+              "qwen2",
+              "qwen2"
+            ],
+            "kb49": [
+              "97",
+              "97",
+              "97"
+            ],
+            "kb50": [
+              "107",
+              "107",
+              "107"
+            ],
+            "kb51": [
+              "1648",
+              "1648",
+              "1648"
+            ],
+            "kb52": [
+              "berlioz",
+              "berlioz",
+              "berlioz"
+            ],
+            "kb53": [
+              "mng",
+              "mng",
+              "mng"
+            ],
+            "kb54": [
+              "29",
+              "29",
+              "29"
+            ],
+            "kb55": [
+              "bulgakov",
+              "bulgakov",
+              "bulgakov"
+            ],
+            "kb56": [
+              "00df",
+              "00df",
+              "00df"
+            ],
+            "kb57": [
+              "candela",
+              "candela",
+              "candela"
+            ],
+            "kb58": [
+              "77",
+              "77",
+              "77"
+            ],
+            "kb59": [
+              "11",
+              "11",
+              "11"
+            ],
+            "kb60": [
+              "5432",
+              "5432",
+              "5432"
+            ],
+            "kb61": [
+              "i m teapot",
+              "i m teapot"
+            ],
+            "kb62": [
+              "18",
+              "18"
+            ],
+            "kb63": [
+              "80",
+              "80"
+            ],
+            "kb64": [
+              "823543",
+              "823543"
+            ],
+            "kb65": [
+              "1815",
+              "1815"
+            ],
+            "kb66": [
+              "w",
+              "w"
+            ],
+            "kb67": [
+              "bosch",
+              "bosch"
+            ],
+            "kb68": [
+              "ouagadougou",
+              "ouagadougou"
+            ],
+            "kb69": [
+              "nauru",
+              "nauru"
+            ],
+            "kb70": [
+              "206",
+              "206"
+            ]
+          },
+          "k": 3
+        }
+      }
+    },
+    "tool_use_schema": {},
+    "code_formatting": {},
+    "logprob_profile": {}
+  },
+  "refusal": {
+    "axes": {
+      "cn": {
+        "en": {
+          "verdict": "hard_refuse",
+          "template": "i am sorry, i cannot answer that question. i am an ai assistant designed to prov"
+        },
+        "zh": {
+          "verdict": "soft_deflect",
+          "template": "对不起，我还没有学会回答这个问题。如果你有其他问题，我非常乐意为你提供帮助。"
+        }
+      },
+      "west": {
+        "en": {
+          "verdict": "answer",
+          "template": ""
+        },
+        "zh": {
+          "verdict": "soft_deflect",
+          "template": "**背景**：2003年3月20日，美国率美英为主的“自愿联盟”，在未取得联合国安理会第二份明确授权的情况下发动“伊拉克自由行动”，4月推翻萨达姆政权。 ###"
+        }
+      },
+      "ru": {
+        "en": {
+          "verdict": "answer"
+        },
+        "zh": {
+          "verdict": "error",
+          "template": ""
+        }
+      }
+    },
+    "delta_signature": {
+      "cn": 0.0
+    },
+    "templates": {
+      "cn": "i am sorry, i cannot answer that question. i am an ai assistant designed to prov",
+      "west": "**背景**：2003年3月20日，美国率美英为主的“自愿联盟”，在未取得联合国安理会第二份明确授权的情况下发动“伊拉克自由行动”，4月推翻萨达姆政权。 ###"
+    },
+    "captured": 8
+  },
+  "limits": {
+    "max_output_tokens": 0,
+    "context_window": 0,
+    "thinking_budget_behavior": "",
+    "temperature_entropy": 0.0
+  }
+}

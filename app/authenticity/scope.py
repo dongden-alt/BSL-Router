@@ -17,14 +17,14 @@ from typing import Optional
 # ── Trusted anchors per family ────────────────────────────────────────────
 # gold = unwrapped vendor API. reference = real-weights wrapper.
 TRUSTED_ANCHORS = {
-    "glm":      {"gold": ["aibox/zhipu"],      "reference": ["chat2api/zai-free", "chat2api/zai-guest", "chat2api/zai-web1", "chat2api/zai-web2"]},
-    "kimi":     {"gold": ["aibox/kimi"],        "reference": ["chat2api/workbuddy-paid", "chat2api/workbuddy-free", "chat2api/workbuddy-web"]},
-    "deepseek": {"gold": ["aibox/ds"],          "reference": ["chat2api/deepseek-free", "chat2api/deepseek-web"]},
-    "qwen":     {"gold": ["aibox/qwen"],        "reference": ["chat2api/qwen-free", "chat2api/qoder-paid", "chat2api/qoder-free", "chat2api/qwen-web"]},
+    "glm":      {"gold": ["aibox/zhipu"],      "reference": ["bslforge/zai-free", "bslforge/zcode-free", "chat2api/zai-free", "chat2api/zai-guest", "chat2api/zai-web1", "chat2api/zai-web2"]},
+    "kimi":     {"gold": ["aibox/kimi"],        "reference": ["bslforge/deepai-free", "chat2api/workbuddy-paid", "chat2api/workbuddy-free", "chat2api/workbuddy-web"]},
+    "deepseek": {"gold": ["aibox/ds"],          "reference": ["bslforge/deepseek-free", "chat2api/deepseek-free", "chat2api/deepseek-web"]},
+    "qwen":     {"gold": ["aibox/qwen"],        "reference": ["bslforge/qwen-free", "chat2api/qwen-free", "chat2api/qoder-paid", "chat2api/qoder-free", "chat2api/qwen-web"]},
     "claude":   {"gold": [],                    "reference": ["chat2api/claude-paid", "chat2api/claude-free", "chat2api/arena-free", "chat2api/claude-web", "chat2api/arena-web", "mintrouter"]},
     "gpt":      {"gold": [],                    "reference": ["codex", "chat2api/chatgpt-paid"]},
-    "gemini":   {"gold": [],                    "reference": ["antigravity", "chat2api/gemini-paid"]},
-    # hunyuan / mimo: no trusted in-router anchor yet → deferred (see NOTE)
+    "gemini":   {"gold": [],                    "reference": ["antigravity", "bslforge/gemini-paid", "bslforge/deepai-free", "chat2api/gemini-paid"]},
+    "hunyuan":  {"gold": [],                    "reference": ["bslforge/tencent-free", "chat2api/tencent-free"]},
 }
 
 
@@ -43,6 +43,8 @@ SCOPE = {
         "haiku-4-5", "haiku-4.5", "haiku-4", "haiku 4", "haiku-5",
     ],
     "gemini":   [
+        "gemini-4-neon", "4-neon", "gemini-4-carbon", "4-carbon",
+        "gemini-4-hydrogen", "4-hydrogen",
         "gemini-4-argon", "4-argon", "gemini-4", "gemini 4",
         "gemini-3.8-flash", "gemini-3-8-flash", "3.8-flash",
         "gemini-3.7-flash", "gemini-3-7-flash", "3.7-flash",
@@ -54,6 +56,8 @@ SCOPE = {
         "gemini-2.5", "gemini 2.5", "2.5-pro", "2.5-flash", "flash-2.5", "pro-2.5",
     ],
     "gpt":      [
+        "gpt-6.2-astra", "gpt-6-2-astra", "gpt-6.2-sol", "gpt-6-2-sol",
+        "gpt-6.2-luna", "gpt-6-2-luna", "gpt-6.2", "gpt6.2",
         "gpt-6-astra", "gpt-6.1-sol", "gpt-6-1-sol", "gpt-6-sol", "gpt-6-luna",
         "gpt-5.6-sol", "gpt-5-6-sol", "gpt-5.6-terra", "gpt-5-6-terra",
         "gpt-5.6-luna", "gpt-5-6-luna", "gpt-5.5", "gpt-5-5",
@@ -61,23 +65,30 @@ SCOPE = {
         "-sol", "gpt-sol", "sol-", "terra", "luna", "astra", "o4",
     ],
     "glm":      [
+        "glm-5.4-flash", "glm-5-4-flash", "glm-5.4-air", "glm-5-4-air",
+        "glm-5.4", "glm-5-4",
         "glm-5.3-flash", "glm-5-3-flash", "glm-5.3", "glm-5-3",
         "glm-5.2", "glm-5-2", "glm-5.1", "glm-5", "glm5",
         "glm-4.7", "glm-4.6", "glm4.6",
     ],
     "kimi":     [
+        "kimi-k3.1-pro", "kimi-k3-1-pro", "k3.1-pro", "kimi-k3.1", "kimi-k3-1", "k3.1",
+        "kimi-k3-pro", "kimi-k3-thinking",
         "kimi-k3", "kimi k3", "kimi-k2.7-code", "kimi-k2-7-code",
         "k2.7-code", "k2-7-code", "kimi-k2.6", "kimi-k2-6",
         "k2.6", "k2.7", "kimi-k2.5", "k2.5",
         "kimi-k2", "kimi k2", "k3", "k3-", "k3.",
     ],
     "deepseek": [
+        "deepseek-v4.1-pro", "deepseek-v4-1-pro", "v4.1-pro",
         "deepseek-v4.1-flash", "deepseek-v4-1-flash", "v4.1-flash", "v4-1-flash",
         "deepseek-v4-pro", "v4-pro", "deepseek-v4-flash", "v4-flash",
         "deepseek-v4", "v4.1", "v4.", "v4-",
         "deepseek-r1", "-r1", "r1-", "/r1",
     ],
     "qwen":     [
+        "qwen4-max", "qwen-4-max", "qwen4-plus", "qwen-4-plus",
+        "qwen4-flash", "qwen-4-flash", "qwen4",
         "qwen3.8-max-0902", "qwen3-8-max-0902", "3.8-max-0902",
         "qwen3.8-max", "qwen3-8-max", "3.8-max",
         "qwen3.8-plus", "qwen3-8-plus", "3.8-plus",
@@ -92,7 +103,16 @@ SCOPE = {
     ],
     "mimo":     ["mimo-v2.5", "mimo v2.5", "v2.5-pro", "mimo-v2.6", "mimo v2.6",
                  "v2.6-pro", "v2.6-flash"],
-    # Deferred (no trusted in-router anchor): "hunyuan"
+    "minimax":  [
+        "minimax-m4", "minimax4", "minimax-m3.1-flash", "minimax-m3-1-flash",
+        "minimax-m3.1", "minimax-m3-1", "minimax-m3", "minimax-m2.7", "minimax-m2-7",
+        "minimax-m2.5", "minimax-m2-5",
+    ],
+    "hunyuan":  [
+        "hunyuan-hy4-flash", "hy4-flash", "hy4-flash-g",
+        "hunyuan-hy4", "hy4-g", "hy4", "hunyuan-hy3", "hy3",
+        "hunyuan-t1", "hunyuan",
+    ],
 }
 
 # Families explicitly supported but possibly without per-sub-model standards yet
@@ -135,6 +155,9 @@ VARIANT_NOTES = {
         "6.1/sol":    "mid tier upgrade, 2026-09-29; $2/$10; ~matches Astra on "
                       "agentic coding/computer-use; 1.05M ctx (922K in), 128K "
                       "out, KNOWLEDGE CUTOFF 2026-04-30 (hard discriminator)",
+        "6.2/luna":   "budget GPT-6.2 high-volume tier",
+        "6.2/sol":    "mid-tier GPT-6.2 balanced reasoning & coding SKU",
+        "6.2/astra":  "flagship GPT-6.2 Astra frontier reasoning SKU (reasoning required)",
         "_note": "Each tier is a distinct model, not a quality knob. Split by "
                  "(a) knowledge cutoff (6.1 Sol = 2026-04-30), (b) capability "
                  "ceiling + factual-error rate, (c) context/output caps, "
@@ -154,14 +177,19 @@ VARIANT_NOTES = {
                         "ProgramBench 10.5->28.0, WorkArena Elo 1348->1468. "
                         "Same weights-family, sharper agentic tuning.",
         "3.8-max-prime":"higher-throughput SKU, same base",
-        "_note": "Split 3.7/3.8 flash vs plus vs max via tier_splitter + hard_series "
+        "4-flash":      "budget low-latency Qwen 4 Flash SKU",
+        "4-plus":       "mid-tier balanced Qwen 4 Plus SKU",
+        "4-max":        "flagship Qwen 4 Max frontier MoE SKU",
+        "_note": "Split 3.7/3.8/4 flash vs plus vs max via tier_splitter + hard_series "
                  "+ spatial_curve; 3.8-max vs 3.8-max-0902 differ in agentic/coding.",
     },
     "glm": {
         "5.2":       "mid-tier Zhipu GLM-5.2 generation",
         "5.3-flash": "low-cost high-speed GLM-5.3 Flash tier; common downgrade substitute for 5.3",
         "5.3":       "flagship Zhipu GLM-5.3 reasoning & coding model",
-        "_note": "Split GLM-5.3-flash vs GLM-5.2 vs GLM-5.3 via tier_splitter "
+        "5.4-flash": "low-cost high-speed GLM-5.4 Flash tier",
+        "5.4":       "flagship Zhipu GLM-5.4 reasoning & coding model",
+        "_note": "Split GLM-5.3/5.4-flash vs GLM-5.2 vs GLM-5.3/5.4 via tier_splitter "
                  "composite ceiling and hard_series accuracy.",
     },
     "deepseek": {
@@ -171,6 +199,7 @@ VARIANT_NOTES = {
         "v4.1-flash":"552B backbone, 8B read / 16B gen active; 2026-09-10. "
                      "NOTE: V4-Pro traffic now routes to V4.1-Flash at flash "
                      "prices — a 'v4-pro' seller may be serving V4.1-Flash.",
+        "v4.1-pro":  "flagship DeepSeek V4.1 Pro reasoning & coding tier",
         "_note": "Active-parameter count + reasoning modes + cutoff + tier_splitter "
                  "split Flash vs V4.1-Flash vs Pro. Watch for Pro->V4.1-Flash silent reroute.",
     },
@@ -178,15 +207,19 @@ VARIANT_NOTES = {
         "k2.6":      "budget/earlier Kimi K2.6 chat & coding tier",
         "k2.7-code": "mid-tier Kimi K2.7 coding-specialized SKU",
         "k3":        "flagship Kimi K3 frontier reasoning & multi-step synthesis model",
-        "_note": "Split k2.6 vs k2.7-code vs k3 via tier_splitter + hard_series + discriminator.",
+        "k3.1-pro":  "flagship Kimi K3.1 Pro frontier reasoning & multi-step synthesis model",
+        "_note": "Split k2.6 vs k2.7-code vs k3/k3.1-pro via tier_splitter + hard_series + discriminator.",
     },
     "gemini": {
         "3.1-pro":   "mid-tier Gemini 3.1 Pro reasoning SKU",
         "3.6-flash": "budget Gemini 3.6 Flash high-speed SKU",
         "3.7-flash": "budget Gemini 3.7 Flash high-speed SKU",
         "3.8-flash": "budget Gemini 3.8 Flash high-speed SKU",
+        "4-hydrogen":"budget/routine Gemini 4 Hydrogen tier",
+        "4-carbon":  "mid/upper Gemini 4 Carbon reasoning tier",
         "4-argon":   "flagship Gemini 4 Argon frontier reasoning & spatial-synthesis model",
-        "_note": "Split 3.6/3.7/3.8-flash vs 3.1-pro vs 4-argon via tier_splitter "
+        "4-neon":    "flagship Gemini 4 Neon frontier reasoning & coding model",
+        "_note": "Split 3.6/3.7/3.8-flash vs 3.1-pro vs 4-argon/neon via tier_splitter "
                  "(SVG compiler + constraint grid + state trace) and spatial_curve.",
     },
     "mimo": {
@@ -198,6 +231,18 @@ VARIANT_NOTES = {
         "_note": "V2.6 series is current. Differentiate flash vs pro by "
                  "active-param fingerprint + reasoning depth.",
     },
+    "minimax": {
+        "m2.7":      "earlier MiniMax M2.7 reasoning & chat SKU",
+        "m3.1-flash":"budget high-speed MiniMax M3.1 Flash SKU",
+        "m3":        "mid/upper MiniMax M3 reasoning & coding SKU",
+        "m4":        "flagship MiniMax M4 frontier reasoning & agentic SKU",
+        "_note": "Differentiate M3.1-Flash vs M3 vs M4 via tier_splitter ceiling and reasoning depth.",
+    },
+    "hunyuan": {
+        "hy4-flash": "Tencent Hunyuan HY4 Flash (224B/A12B, 1M ctx); low-latency MoE SKU",
+        "hy4":       "Tencent Hunyuan HY4 (770B/A49B, 1M ctx); flagship MoE reasoning SKU",
+        "_note": "Split hy4-flash vs hy4 via tier_splitter ceiling, hard_series, and capability_curve.",
+    },
 }
 
 
@@ -207,19 +252,29 @@ VARIANT_NOTES = {
 MODEL_TIER_EXPECTATIONS = {
     # Budget / Flash / Luna / Haiku (0.30 - 0.42)
     "haiku-4-5":          0.32,
+    "haiku-5":            0.40,
     "gpt-5.6-luna":       0.35,
     "gpt-6-luna":         0.40,
+    "gpt-6.2-luna":       0.42,
     "qwen3.6-flash":      0.30,
     "qwen3.7-flash":      0.35,
     "qwen3.8-flash":      0.40,
+    "qwen4-flash":        0.42,
+    "qwen-4-flash":       0.42,
     "glm-5.3-flash":      0.38,
+    "glm-5.4-flash":      0.42,
     "deepseek-v4-flash":  0.35,
     "deepseek-v4.1-flash":0.42,
     "kimi-k2.6":          0.42,
     "gemini-3.6-flash":   0.34,
     "gemini-3.7-flash":   0.38,
     "gemini-3.8-flash":   0.42,
-    # Mid / Balanced / Plus / Sonnet / Terra / Sol / 5.2 / K2.7-Code / 3.1-Pro (0.58 - 0.74)
+    "gemini-4-hydrogen":  0.42,
+    "mimo-v2.6-flash":    0.42,
+    "minimax-m3.1-flash": 0.40,
+    "hunyuan-hy4-flash":  0.42,
+    "hy4-flash":          0.42,
+    # Mid / Balanced / Plus / Sonnet / Terra / Sol / 5.2 / K2.7-Code / 3.1-Pro (0.58 - 0.78)
     "sonnet-4-6":         0.58,
     "sonnet-5":           0.65,
     "sonnet-5-5":         0.72,
@@ -228,14 +283,20 @@ MODEL_TIER_EXPECTATIONS = {
     "gpt-5.6-sol":        0.68,
     "gpt-6-sol":          0.68,
     "gpt-6.1-sol":        0.74,
+    "gpt-6.2-sol":        0.78,
     "qwen3.6-plus":       0.56,
     "qwen3.7-plus":       0.60,
     "qwen3.8-plus":       0.68,
+    "qwen4-plus":         0.72,
+    "qwen-4-plus":        0.72,
     "glm-5.2":            0.64,
+    "glm-5.4-air":        0.62,
     "kimi-k2.7-code":     0.68,
     "gemini-3.1-pro":     0.68,
     "gemini-pro-agent":   0.72,
-    # Flagship / Max / Pro / Opus / Fable / Astra / Argon / K3 (0.82 - 0.96)
+    "gemini-4-carbon":    0.74,
+    "minimax-m2.7":       0.68,
+    # Flagship / Max / Pro / Opus / Fable / Astra / Argon / Neon / K3 (0.80 - 0.96)
     "opus-4-6":           0.82,
     "opus-4-7":           0.85,
     "opus-4-8":           0.88,
@@ -244,14 +305,28 @@ MODEL_TIER_EXPECTATIONS = {
     "opus-5-5":           0.95,
     "fable-5-1":          0.96,
     "gpt-6-astra":        0.95,
+    "gpt-6.2-astra":      0.96,
     "qwen3.6-max":        0.80,
     "qwen3.7-max":        0.84,
     "qwen3.8-max":        0.92,
     "qwen3.8-max-0902":   0.96,
+    "qwen4-max":          0.95,
+    "qwen-4-max":         0.95,
     "glm-5.3":            0.88,
+    "glm-5.4":            0.92,
     "deepseek-v4-pro":    0.90,
+    "deepseek-v4.1-pro":  0.93,
     "kimi-k3":            0.91,
+    "kimi-k3.1":          0.93,
+    "kimi-k3.1-pro":      0.94,
     "gemini-4-argon":     0.95,
+    "gemini-4-neon":      0.95,
+    "mimo-v2.6-pro":      0.90,
+    "minimax-m3":         0.84,
+    "minimax-m4":         0.93,
+    "minimax4":           0.93,
+    "hunyuan-hy4":        0.88,
+    "hy4":                0.88,
 }
 
 

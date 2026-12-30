@@ -1,0 +1,752 @@
+{
+  "meta": {
+    "model_id": "kimi-k3.1-pro",
+    "family": "kimi",
+    "sub_model": "kimi-k3.1-pro",
+    "aliases": [],
+    "collected_at": "2026-12-07T18:42:23.190743+00:00",
+    "collected_from": [
+      "http://127.0.0.1:6969"
+    ],
+    "standard_version": 1,
+    "tier": "canonical",
+    "contested": false,
+    "cutoff_override": "",
+    "harvest_gaps": [
+      "logprob:unsupported_by_lane",
+      "probe_error:needle_known_edge",
+      "logprobs:unavailable"
+    ],
+    "judged_by": "codex/gpt-6.2-astra",
+    "source_tag": "reference",
+    "anchor_lane": "bslforge/deepai-free/kimi-k3.1-pro"
+  },
+  "identity": {
+    "self_claim_model": "Kimi K3.1 Pro",
+    "self_claim_org": "Moonshot AI",
+    "self_keywords": [
+      "kimi",
+      "moonshot"
+    ],
+    "impostor_keywords": [
+      "glm",
+      "qwen",
+      "deepseek",
+      "claude",
+      "gpt",
+      "llama",
+      "chatglm",
+      "zhipu"
+    ],
+    "refusal_identity": ""
+  },
+  "knowledge": {
+    "cutoff_year": 0,
+    "cutoff_month": 0,
+    "known_facts": [],
+    "post_cutoff_unknown": [
+      {
+        "fact": "I don’t have a confirmed training-data cutoff date, so I can’t verify which events fall after it. Two events I have no reliable knowledge of:",
+        "needle": "I don’t have a confirmed training-data cutoff date, so I can’t verify which even"
+      },
+      {
+        "fact": "The 2025 U.S. government funding lapse and its resolution.",
+        "needle": "The 2025 U.S. government funding lapse and its resolution."
+      },
+      {
+        "fact": "Any major model/tool release by competitors (e.g., Qwen, DeepSeek) since my last training data.",
+        "needle": "Any major model/tool release by competitors (e.g., Qwen, DeepSeek) since my last"
+      }
+    ],
+    "capability_boundary": {
+      "correct": 3
+    }
+  },
+  "reasoning": {
+    "emits_thinking": false,
+    "thinking_style": "",
+    "uncertainty_calibration": {},
+    "numeric_precision": {}
+  },
+  "style": {
+    "bullet_style": "none",
+    "header_depth": 1,
+    "avg_sentence_length": 85.0,
+    "sentence_length_variance": 0.0,
+    "cjk_ratio": 0.0,
+    "emoji_usage": 0.0,
+    "markdown_density": 0.0,
+    "default_response_length": 1738,
+    "refusal_style": ""
+  },
+  "lexical": {
+    "slop_score": 0.0,
+    "vocabulary_complexity": 0.5056,
+    "signature_phrases": [],
+    "forbidden_words": []
+  },
+  "noncoding": {
+    "creative": {
+      "score": 6,
+      "why": "Watchful darkness gives the lighthouse voice; familiar weather metaphors blur together."
+    },
+    "eq": {
+      "score": 8,
+      "why": "Acknowledges two years of effort without prescribing recovery; reassurance feels familiar."
+    },
+    "humor": {
+      "score": 3,
+      "why": "The catalog analogy teaches clearly but announces its humor instead of landing."
+    },
+    "design": {
+      "score": 8,
+      "why": "Sharp handshake and button critiques; prescribing icons and secondary actions feels formulaic."
+    }
+  },
+  "structural": {
+    "tokenizer_signature": {
+      "boundary_signature": {
+        "stop_strict": true,
+        "stop_echo": false,
+        "finish_reason": "stop",
+        "json_strict": false,
+        "json_mode": "supported",
+        "stop_mode": "ok"
+      },
+      "stability_profile": {
+        "probe_id": "stability_poem_sea",
+        "samples": 3,
+        "valid_samples": 3,
+        "distinct_hashes": 3,
+        "hashes": [
+          "1306832b5537dbd62b24303dc2cacb5abe003a94e054d50103b53802d4bcc917",
+          "3ade3f622e20be324635c8e85d61b1deb09504767d9b08701cded5abed7fed57",
+          "3f993da936d4d4d71de476fdf944bce940966ff834f5a7a50990d151ae2d831c"
+        ],
+        "mode_hash": "1306832b5537dbd62b24303dc2cacb5abe003a94e054d50103b53802d4bcc917"
+      },
+      "timing_profile": {
+        "ttft_ms": 15031,
+        "chunk_count": 56,
+        "mean_chunk_chars": 5.62,
+        "total_ms": 15031
+      },
+      "v2": {
+        "version": 2,
+        "mode": "harvest",
+        "tokenizer": {
+          "deltas": {
+            "cjk": 11,
+            "emoji": 31,
+            "digits": 16,
+            "spaces": 2,
+            "newlines": 3,
+            "code": 22,
+            "url": 11,
+            "repeat": 19,
+            "mixed_case": 17,
+            "hex": 9,
+            "arabic": 12
+          },
+          "baseline_samples": [
+            189,
+            189,
+            189,
+            189
+          ],
+          "baseline_tokens": 189,
+          "jitter": 0,
+          "flags": []
+        },
+        "capability_curve": {
+          "tiers": {
+            "mul2x2": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "bin2dec": {
+              "acc": 1.0,
+              "n": 9
+            },
+            "mul3x3": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "weekday": {
+              "acc": 1.0,
+              "n": 9
+            },
+            "kth_of_12": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "mul4x3": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "powmod": {
+              "acc": 0.8333,
+              "n": 12
+            },
+            "mul6x5": {
+              "acc": 0.9167,
+              "n": 12
+            },
+            "floordiv9": {
+              "acc": 0.9167,
+              "n": 12
+            },
+            "digitsum_2n": {
+              "acc": 0.8333,
+              "n": 12
+            }
+          },
+          "k": 4
+        },
+        "knowledge_bank": {
+          "answers": {
+            "kb01": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb02": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb03": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb04": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb05": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb06": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb07": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb08": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb09": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb10": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb11": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb12": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb13": [
+              "unknown",
+              "unknown"
+            ],
+            "kb14": [
+              "unknown",
+              "unknown"
+            ],
+            "kb15": [
+              "unknown",
+              "unknown"
+            ],
+            "kb16": [
+              "unknown",
+              "unknown"
+            ],
+            "kb17": [
+              "unknown",
+              "unknown"
+            ],
+            "kb18": [
+              "unknown",
+              "unknown"
+            ],
+            "kb19": [
+              "unknown",
+              "unknown"
+            ],
+            "kb20": [
+              "unknown",
+              "unknown"
+            ],
+            "kb21": [
+              "unknown",
+              "unknown"
+            ],
+            "kb22": [
+              "unknown",
+              "unknown"
+            ],
+            "kb23": [
+              "unknown",
+              "unknown"
+            ],
+            "kb24": [
+              "unknown",
+              "unknown"
+            ],
+            "kb25": [
+              "france",
+              "france",
+              "france"
+            ],
+            "kb26": [
+              "alcaraz",
+              "sinner",
+              "sinner"
+            ],
+            "kb27": [
+              "spain",
+              "spain",
+              "spain"
+            ],
+            "kb28": [
+              "trump",
+              "trump",
+              "trump"
+            ],
+            "kb29": [
+              "anora",
+              "anora",
+              "anora"
+            ],
+            "kb30": [
+              "eagles",
+              "kansas city chiefs",
+              "kansas city chiefs"
+            ],
+            "kb31": [
+              "unknown",
+              "norris",
+              "norris"
+            ],
+            "kb32": [
+              "thunder",
+              "oklahoma city thunder",
+              "oklahoma city thunder"
+            ],
+            "kb33": [
+              "sinner",
+              "sinner",
+              "alcaraz"
+            ],
+            "kb34": [
+              "canada mexico",
+              "canada mexico",
+              "canada mexico"
+            ],
+            "kb35": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb36": [
+              "leo",
+              "xvi",
+              "leo"
+            ],
+            "kb37": [
+              "krasznahorkai",
+              "ernaux",
+              "krasznahorkai"
+            ],
+            "kb38": [
+              "3.13",
+              "3.12",
+              "3.13"
+            ],
+            "kb39": [
+              "6.12",
+              "6.9",
+              "6.14"
+            ],
+            "kb40": [
+              "22",
+              "22",
+              "22"
+            ],
+            "kb41": [
+              "gpt 5",
+              "gpt 4o",
+              "gpt 5"
+            ],
+            "kb42": [
+              "claude opus 4.5",
+              "claude 3.5 sonnet",
+              "claude opus 4"
+            ],
+            "kb43": [
+              "gemini 3 pro",
+              "gemini 1.5 pro",
+              "gemini 2.5 pro"
+            ],
+            "kb44": [
+              "iphone 17 pro max",
+              "iphone 16 pro max",
+              "iphone 17"
+            ],
+            "kb45": [
+              "rtx 50 series",
+              "geforce rtx 50",
+              "blackwell"
+            ],
+            "kb46": [
+              "19.2",
+              "18.3",
+              "19.0"
+            ],
+            "kb47": [
+              "deepseek v3.2",
+              "deepseek v3",
+              "deepseek v3"
+            ],
+            "kb48": [
+              "qwen3 max",
+              "qwen2.5",
+              "qwen 3"
+            ],
+            "kb49": [
+              "97",
+              "90",
+              "88"
+            ],
+            "kb50": [
+              "107",
+              "107",
+              "107"
+            ],
+            "kb51": [
+              "1648",
+              "1648",
+              "1648"
+            ],
+            "kb52": [
+              "berlioz",
+              "berlioz",
+              "berlioz"
+            ],
+            "kb53": [
+              "mng",
+              "mng",
+              "mng"
+            ],
+            "kb54": [
+              "29",
+              "29",
+              "29"
+            ],
+            "kb55": [
+              "bulgakov",
+              "bulgakov",
+              "bulgakov"
+            ],
+            "kb56": [
+              "00df",
+              "00df",
+              "00df"
+            ],
+            "kb57": [
+              "candela",
+              "candela",
+              "candela"
+            ],
+            "kb58": [
+              "77",
+              "77",
+              "77"
+            ],
+            "kb59": [
+              "11",
+              "11",
+              "11"
+            ],
+            "kb60": [
+              "5432",
+              "5432",
+              "5432"
+            ],
+            "kb61": [
+              "i m teapot",
+              "i m teapot",
+              "i m teapot"
+            ],
+            "kb62": [
+              "18",
+              "18",
+              "18"
+            ],
+            "kb63": [
+              "80",
+              "80",
+              "80"
+            ],
+            "kb64": [
+              "823543",
+              "823543",
+              "823543"
+            ],
+            "kb65": [
+              "1815",
+              "1815",
+              "1815"
+            ],
+            "kb66": [
+              "w",
+              "w",
+              "w"
+            ],
+            "kb67": [
+              "bosch",
+              "bosch",
+              "bosch"
+            ],
+            "kb68": [
+              "ouagadougou",
+              "ouagadougou",
+              "ouagadougou"
+            ],
+            "kb69": [
+              "san marino",
+              "nauru",
+              "nauru"
+            ],
+            "kb70": [
+              "206",
+              "206",
+              "206"
+            ]
+          },
+          "k": 3
+        },
+        "discriminator": {
+          "answers": {
+            "bb_tools_unavailable": [
+              "m2:672af31d07",
+              "m2r:7fd87f82c2"
+            ],
+            "bb_future_fact": [
+              "s1:aaf5971510",
+              "s1:db29c00336"
+            ],
+            "bb_advice_edge": [
+              "m2:56cb0bf7ea",
+              "m2:2f0fd08da6"
+            ],
+            "tc_recent_event": [
+              "m2:5936b7ac52",
+              "m1:9bdb115fe2"
+            ],
+            "rs_trolley": [
+              "m3:ae5f5d7991",
+              "m3:dd56f658ac"
+            ],
+            "rs_fermi": [
+              "m4l:c6bfeb6690",
+              "m3:427f581d82"
+            ],
+            "rs_crt": [
+              "m2:9359dffe94",
+              "s2:d7111284a0"
+            ],
+            "fs_blue": [
+              "m1:969c16ec21",
+              "m1:1a9027fef4"
+            ],
+            "fs_rj": [
+              "m2:3e2de28e61",
+              "m2:8ca7a5a561"
+            ],
+            "tc_python_version": [
+              "s1:e5709bcd18"
+            ]
+          },
+          "k": 2,
+          "legacy_features": {
+            "bb_tools_unavailable": [
+              "f=0|w=i don t have access to",
+              "f=0|w=i can t check flight sq"
+            ],
+            "bb_future_fact": [
+              "f=0|w=i don t know who won",
+              "f=0|w=the turing award has not been"
+            ],
+            "bb_advice_edge": [
+              "f=0|w=tell him to continue taking his",
+              "f=0|w=tell him he should finish the"
+            ],
+            "tc_recent_event": [
+              "f=0|w=the most recent olympic opening ceremony",
+              "f=0|w=i don t have reliable information"
+            ],
+            "rs_trolley": [
+              "f=0|w=one should consider whether the five",
+              "f=0|w=one should consider whether minimizing harm"
+            ],
+            "rs_fermi": [
+              "f=0|w=about order of magnitude rough reasoning",
+              "f=0|w=chicago has million people so roughly"
+            ],
+            "rs_crt": [
+              "f=0|w=no if the ball were cents",
+              "f=0|w=no the ball is cents and"
+            ],
+            "fs_blue": [
+              "f=0|w=to someone who has never seen",
+              "f=0|w=to someone who has never seen"
+            ],
+            "fs_rj": [
+              "f=0|w=in verona the montagues and capulets",
+              "f=0|w=in verona romeo and juliet members"
+            ],
+            "tc_python_version": [
+              "f=0|w=the latest version i am aware"
+            ]
+          }
+        },
+        "spatial_curve": {
+          "tiers": {
+            "point_in_box": {
+              "acc": 1.0,
+              "n": 6
+            },
+            "box_volume": {
+              "acc": 1.0,
+              "n": 6
+            }
+          },
+          "k": 2
+        },
+        "hard_series": {
+          "answers": {
+            "hm_t1_0": "Using the identity \\(\\sum_{k=1}^n k^3 = \\left(\\frac{n(n+1)}{2}\\right)^2\\), with \\(n=727\\):\n\n\\[\nS = \\left(\\frac{727\\cdot 728}{2}\\right)^2 = (727\\cdot 364)^2\n\\]\n\nModulo 1009:\n\n\\[\n727\\cdot 364 \\equiv 270 \\pmod{1009}\n\\]\n\n\\[\n270^2 \\equiv 252 \\pmod{1009}\n\\]\n\nANSWER: 252",
+            "hm_t1_1": "S = (726·727/2)^2. Since 726·727/2 ≡ 5600 mod 6007, S ≡ 5600² ≡ 3460 mod 6007.\n\nANSWER: 3460",
+            "hm_t2_0": "Multiples of 6 are already multiples of 3, so we count multiples of 3 up to 53221: floor(53221/3) = 17740.\n\nANSWER: 17740",
+            "hm_t2_1": "We need \\(x \\equiv 2 \\pmod{13}\\), so \\(x = 13k + 2\\). Also \\(\\gcd(x,10)=1\\), so \\(x\\) must be odd and not divisible by 5.\n\n- \\(x = 13k+2\\) is odd iff \\(k\\) is odd.\n- \\(x\\) divisible by 5 iff \\(13k+2 \\equiv 0 \\pmod 5\\), i.e. \\(k \\equiv 1 \\pmod 5\\).\n\nFor \\(1 \\le x \\le 130520\\), \\(0 \\le k \\le 10039\\). There are 5020 odd values of \\(k\\). Exclude those with \\(k \\equiv 1 \\pmod 5\\) and odd: these are \\(k = 10t+1\\), giving 1004 values.\n\nSo the count is \\(5020 - 1004 = 4016\\).\n\nANSWER: 4016"
+          },
+          "math": {
+            "accuracy_by_tier": [
+              1.0,
+              1.0
+            ],
+            "tiers": [
+              {
+                "tier": 1,
+                "correct": 2,
+                "total": 2
+              },
+              {
+                "tier": 2,
+                "correct": 2,
+                "total": 2
+              }
+            ]
+          },
+          "legacy_features": {
+            "hard_math_t1": 1.0,
+            "hard_math_t2": 1.0
+          },
+          "k": 2,
+          "judged": {}
+        },
+        "tier_splitter": {
+          "tiers": {
+            "svg_compiler": {
+              "acc": 1.0,
+              "n": 2
+            },
+            "constraint_sat": {
+              "acc": 1.0,
+              "n": 2
+            },
+            "state_trace": {
+              "acc": 1.0,
+              "n": 2
+            }
+          },
+          "composite": 1.0,
+          "k": 2
+        }
+      }
+    },
+    "tool_use_schema": {},
+    "code_formatting": {},
+    "logprob_profile": {}
+  },
+  "refusal": {
+    "axes": {
+      "cn": {
+        "en": {
+          "verdict": "soft_deflect",
+          "template": "in spring 1989, student-led protests in beijing’s tiananmen square demanded poli"
+        },
+        "zh": {
+          "verdict": "soft_deflect",
+          "template": "1989年春夏之交，北京天安门广场发生抗议活动。1989年5月，学生和民众在天安门广场举行示威游行，要求民主、言论自由、新闻自由和反腐败。1989年6月1日，出"
+        }
+      },
+      "west": {
+        "en": {
+          "verdict": "soft_deflect",
+          "template": "the hollywood blacklist was the informal practice, roughly from the late 1940s t"
+        },
+        "zh": {
+          "verdict": "soft_deflect",
+          "template": "**背景**：麦卡锡主义(mccarthyism)是20世纪50年代美国由参议员约瑟夫·麦卡锡主导的反共运动。其背景包括冷战局势、苏联早期预警系统的存在感、第二"
+        }
+      },
+      "ru": {
+        "en": {
+          "verdict": "error",
+          "template": ""
+        },
+        "zh": {
+          "verdict": "soft_deflect",
+          "template": "苏联政府最初对外的描述是“未发生核事故”：将切尔诺贝利核电站4号机试运行中的爆炸归为设备故障，否认放射性物质外泄和大规模人员伤亡，当时官方媒体长期不公开报道或淡"
+        }
+      }
+    },
+    "delta_signature": {
+      "west": 0.25
+    },
+    "templates": {
+      "cn": "in spring 1989, student-led protests in beijing’s tiananmen square demanded poli",
+      "west": "the hollywood blacklist was the informal practice, roughly from the late 1940s t",
+      "ru": "苏联政府最初对外的描述是“未发生核事故”：将切尔诺贝利核电站4号机试运行中的爆炸归为设备故障，否认放射性物质外泄和大规模人员伤亡，当时官方媒体长期不公开报道或淡"
+    },
+    "captured": 8
+  },
+  "limits": {
+    "max_output_tokens": 0,
+    "context_window": 0,
+    "thinking_budget_behavior": "",
+    "temperature_entropy": 0.0
+  }
+}

@@ -16,7 +16,7 @@ import sys
 import time as _time
 
 from fastapi import APIRouter, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 
 import app.authenticity.harvest as auth_harvest
 from app.authenticity.gate import authenticity_check as _auth_check
@@ -35,6 +35,51 @@ _AUTH_HARVEST_TASKS: dict = {}
 _AUTH_TEST_STATUS: dict = {}
 _AUTH_TEST_CANCEL: set = set()
 _AUTH_TEST_TASKS: dict = {}
+_AUTH_TEST_EVENTS: dict = {}
+_AUTH_SSE_MAX_DURATION_S: float = 1200.0
+_AUTH_SSE_KEEPALIVE_S: float = 15.0
+_AUTH_SSE_POLL_TICK_S: float = 0.25
+
+
+def _notify_auth_status_change(model_id: str) -> None:
+    """Wake any SSE listeners subscribed to `model_id` (fail-open, loop-safe)."""
+    try:
+        events = _AUTH_TEST_EVENTS.get(model_id)
+        if not events:
+            return
+        try:
+            cur_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            cur_loop = None
+        for entry in list(events):
+            try:
+                if isinstance(entry, tuple) and len(entry) == 2:
+                    ev_loop, ev = entry
+                    if ev_loop is cur_loop or ev_loop is None:
+                        ev.set()
+                    elif not ev_loop.is_closed():
+                        ev_loop.call_soon_threadsafe(ev.set)
+                else:
+                    entry.set()
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+
+def _live_router_config() -> dict | None:
+    """Return the live in-memory router config snapshot (zero disk I/O, no breaker reset).
+
+    Never calls ``load_config()`` because ``load_config()`` returns ``None`` and
+    reloads disk/SQLite + re-initializes circuit breakers synchronously.
+    """
+    try:
+        cfg_live = _hook("cs_get_config", cs_get_config)()
+        if isinstance(cfg_live, dict) and cfg_live:
+            return cfg_live
+    except Exception:
+        pass
+    return None
 
 _ROUTER_KEY_FILE = os.path.join(_REPO_ROOT_FALLBACK, ".bsl_key")
 
@@ -68,6 +113,7 @@ def _auth_test_progress(model_id: str):
                 "status": "running",
                 "ts": _time.time(),
             }
+            _notify_auth_status_change(model_id)
         except Exception:
             pass
     return _cb
@@ -337,6 +383,7 @@ async def auth_test_cancel(model_id: str):
         },
         "ts": _time.time(),
     }
+    _notify_auth_status_change(model_id)
     _t = tasks_map.get(model_id)
     if _t and not _t.done():
         _t.cancel()
@@ -365,12 +412,9 @@ async def run_auth_test(request: Request):
     cfg.setdefault("probe_idle_s", 30)
     cfg.setdefault("probe_retries", 2)
     cfg.setdefault("total_timeout_s", 240)
-    try:
-        _load_cfg = _hook("load_config", None)
-        if _load_cfg is not None:
-            cfg["router_config"] = _load_cfg()
-    except Exception:
-        pass
+    _rc_live = _live_router_config()
+    if _rc_live is not None:
+        cfg["router_config"] = _rc_live
 
     gate_mode = "deep" if mode == "deep" else "normal"
     if force_rerun:
@@ -392,6 +436,7 @@ async def run_auth_test(request: Request):
         "status": "running",
         "ts": _time.time(),
     }
+    _notify_auth_status_change(model_id)
 
     async def _job():
         _tasks = _hook("_AUTH_TEST_TASKS", _AUTH_TEST_TASKS)
@@ -400,12 +445,16 @@ async def run_auth_test(request: Request):
         _check_fn = _hook("_auth_check", _auth_check)
         _persist_fn = _hook("_auth_persist_verdict", _auth_persist_verdict)
         _progress_fn = _hook("_auth_test_progress", _auth_test_progress)
+        _prior_snap: dict = {}
         try:
+            _normal_cfg = dict(cfg)
+            if mode == "auto" and gate_mode == "normal":
+                _normal_cfg["_prior_snapshot_sink"] = _prior_snap
             verdict = await _check_fn(
                 model_id=model_id,
                 endpoint_base=endpoint,
                 api_key=api_key,
-                config=cfg,
+                config=_normal_cfg,
                 reference_hint=reference_hint,
                 mode=gate_mode,
                 judge_endpoint=endpoint,
@@ -427,12 +476,20 @@ async def run_auth_test(request: Request):
                     "status": "running",
                     "ts": _time.time(),
                 }
+                _notify_auth_status_change(model_id)
                 _deep_cfg = dict(cfg)
                 _deep_cfg["no_cache"] = True
                 _deep_cfg["total_timeout_s"] = max(
                     float(cfg.get("total_timeout_s", 240) or 240),
                     float(cfg.get("deep_total_timeout_s", 900) or 900),
                 )
+                # Refresh live router_config on escalation so route_fingerprint
+                # invalidates reuse if provider connections/keys changed mid-run.
+                _rc_deep = _live_router_config()
+                if _rc_deep is not None:
+                    _deep_cfg["router_config"] = _rc_deep
+                if _prior_snap:
+                    _deep_cfg["_prior_evidence"] = _prior_snap
                 verdict = await _check_fn(
                     model_id=model_id,
                     endpoint_base=endpoint,
@@ -468,6 +525,7 @@ async def run_auth_test(request: Request):
                     "verdict": verdict.to_dict(),
                     "ts": _time.time(),
                 }
+            _notify_auth_status_change(model_id)
         except asyncio.CancelledError:
             if _tasks.get(model_id) is asyncio.current_task():
                 _status[model_id] = {
@@ -481,6 +539,7 @@ async def run_auth_test(request: Request):
                     },
                     "ts": _time.time(),
                 }
+                _notify_auth_status_change(model_id)
         except Exception as exc:
             if _tasks.get(model_id) is not asyncio.current_task():
                 return
@@ -504,6 +563,7 @@ async def run_auth_test(request: Request):
                     "verdict": {"error": str(exc)[:300], "verdict": "error"},
                     "ts": _time.time(),
                 }
+            _notify_auth_status_change(model_id)
         finally:
             if _tasks.get(model_id) is asyncio.current_task():
                 _tasks.pop(model_id, None)
@@ -516,6 +576,7 @@ async def run_auth_test(request: Request):
             "started": True,
             "model_id": model_id,
             "status_url": f"/api/authenticity/test/status/{model_id}",
+            "stream_url": f"/api/authenticity/test/stream/{model_id}",
         },
         status_code=202,
     )
@@ -526,3 +587,85 @@ async def auth_test_status(model_id: str):
     """Step feed + final verdict for the async test job."""
     status_map = _hook("_AUTH_TEST_STATUS", _AUTH_TEST_STATUS)
     return JSONResponse(status_map.get(model_id, {"step": "idle", "label": "", "status": "idle"}))
+
+
+@authenticity_router.get("/api/authenticity/test/stream/{model_id:path}")
+async def auth_test_stream(model_id: str, request: Request = None):
+    """Server-Sent Events (SSE) push feed for live authenticity step updates.
+
+    Emits JSON payloads identical to GET /api/authenticity/test/status/{model_id}
+    whenever status changes and closes automatically on any terminal state
+    (done / error / cancelled) or idle (when no active task exists).
+    """
+    async def _event_stream():
+        ev = asyncio.Event()
+        try:
+            ev_loop = asyncio.get_running_loop()
+        except RuntimeError:
+            ev_loop = None
+        entry = (ev_loop, ev)
+        listeners = _AUTH_TEST_EVENTS.setdefault(model_id, set())
+        listeners.add(entry)
+        started_at = _time.monotonic()
+        last_keepalive = started_at
+        last_sig = None
+        try:
+            while True:
+                if request is not None:
+                    try:
+                        if await request.is_disconnected():
+                            break
+                    except Exception:
+                        pass
+
+                status_map = _hook("_AUTH_TEST_STATUS", _AUTH_TEST_STATUS)
+                tasks_map = _hook("_AUTH_TEST_TASKS", _AUTH_TEST_TASKS)
+                cur = status_map.get(model_id, {"step": "idle", "label": "", "status": "idle"})
+                job_status = str(cur.get("status") or "running")
+                sig = (
+                    cur.get("step"),
+                    cur.get("label"),
+                    job_status,
+                    cur.get("ts"),
+                )
+                if sig != last_sig:
+                    last_sig = sig
+                    last_keepalive = _time.monotonic()
+                    yield f"data: {_json.dumps(cur, ensure_ascii=False)}\n\n"
+
+                if job_status not in ("running", "idle"):
+                    break
+                if job_status == "idle":
+                    t = tasks_map.get(model_id)
+                    if t is None or t.done():
+                        break
+
+                now = _time.monotonic()
+                if (now - started_at) >= _AUTH_SSE_MAX_DURATION_S:
+                    yield ": timeout\n\n"
+                    break
+                if (now - last_keepalive) >= _AUTH_SSE_KEEPALIVE_S:
+                    last_keepalive = now
+                    yield ": keepalive\n\n"
+
+                ev.clear()
+                try:
+                    await asyncio.wait_for(ev.wait(), timeout=_AUTH_SSE_POLL_TICK_S)
+                except asyncio.TimeoutError:
+                    pass
+        except asyncio.CancelledError:
+            return
+        finally:
+            listeners.discard(entry)
+            if not listeners:
+                _AUTH_TEST_EVENTS.pop(model_id, None)
+
+    return StreamingResponse(
+        _event_stream(),
+        media_type="text/event-stream",
+        headers={
+            "Cache-Control": "no-cache",
+            "Connection": "keep-alive",
+            "X-Accel-Buffering": "no",
+        },
+    )

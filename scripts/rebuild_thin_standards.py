@@ -47,6 +47,8 @@ MODELS = {
     "gpt-6-astra":          ("codex/gpt-6-astra",               "mintrouter/claude-opus-5-5"),
     "gpt-6-luna":           ("codex/gpt-6-luna",                "mintrouter/claude-opus-5-5"),
     "gpt-6.1-sol":          ("codex/gpt-6.1-sol",               "mintrouter/claude-opus-5-5"),
+    "gpt-6.2-sol":          ("codex/gpt-6.2-sol",               "mintrouter/claude-opus-5-5"),
+    "gpt-6.2-astra":        ("codex/gpt-6.2-astra",             "mintrouter/claude-opus-5-5"),
     # STANDARD LANES (user directive 2026-10-08) -- enforced by app/authenticity/lanes.py:
     #   glm -> aibox/ZHIPU/   kimi -> aibox/kimi/   deepseek -> aibox/ds/
     # mintrouter/glm-5.3 is actually glm-5.3-FLASH; aibox/glm-5.x and aibox/kimi-k3

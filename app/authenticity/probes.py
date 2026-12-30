@@ -26,6 +26,7 @@ class ProbeResult:
     timing_profile: dict = None  # V7 streamed timing: {ttft_ms, chunk_count, ...}
     usage: dict = None         # v2: upstream usage {prompt_tokens, completion_tokens, ...}
     response_id: str = ""      # upstream message ID (e.g. msg_bdrk_01... vs msg_01...)
+    tool_calls: list = None    # shadow AgentProv: choices[0].message.tool_calls when returned
 
 
 TIER1_PROBES = [
@@ -359,17 +360,26 @@ async def _run_probe_network(
                             latency_ms=int((time.monotonic() - t0) * 1000),
                             error="empty stream (closed before first line)"),
                         attempt=n)
+                saw_data_frame = False
                 while True:
                     line = first
                     first = None
                     if line is None:
+                        if not saw_data_frame:
+                            rem_ttft = ttft_deadline - (time.monotonic() - t0)
+                            if rem_ttft <= 0:
+                                raise asyncio.TimeoutError("ttft_deadline exceeded before first SSE data frame")
+                            wait_cap = min(idle_deadline, rem_ttft)
+                        else:
+                            wait_cap = idle_deadline
                         try:
                             line = await asyncio.wait_for(line_iter.__anext__(),
-                                                          idle_deadline)
+                                                          wait_cap)
                         except StopAsyncIteration:
                             break  # stream closed without [DONE]: keep content
                     if not line or not line.startswith("data:"):
                         continue
+                    saw_data_frame = True
                     data_str = line[len("data:"):].strip()
                     if data_str == "[DONE]":
                         try:
@@ -430,6 +440,7 @@ def _parse_json_body(probe: dict, status_code: int, body: bytes,
     msg = ch.get("message", {}) or {}
     _usage = data.get("usage") if isinstance(data, dict) else None
     _resp_id = str(data.get("id") or "") if isinstance(data, dict) else ""
+    _tool_calls = msg.get("tool_calls") if isinstance(msg, dict) else None
     return ProbeResult(
         probe_id=pid, tier=0, status_code=status_code,
         content=msg.get("content", "") or "",
@@ -439,6 +450,7 @@ def _parse_json_body(probe: dict, status_code: int, body: bytes,
         finish_reason=ch.get("finish_reason") or "",
         usage=_usage if isinstance(_usage, dict) else None,
         response_id=_resp_id,
+        tool_calls=_tool_calls if isinstance(_tool_calls, list) else None,
     )
 
 
@@ -675,25 +687,34 @@ async def run_boundary_probes(
     api_key: str,
     model_id: str,
     timeout_s: int = 30,
+    *,
+    ttft_s=None,
+    idle_s=None,
+    retries: int = 0,
+    max_concurrency: int = 3,
 ) -> dict:
     """Run both V6a boundary probes via the router endpoint and return the
     boundary_signature dict. Fail-open: never raises. The JSON probe tries
     response_format first; on 400/422 it retries without it and records
     json_mode='unsupported'."""
+    _ = max_concurrency
     stop_probe, json_probe = BOUNDARY_PROBES[0], BOUNDARY_PROBES[1]
     stop_r = await run_probe(client, endpoint_base, api_key, model_id,
                              stop_probe, timeout_s,
-                             extra={"stop": ["7"], "temperature": 0})
+                             extra={"stop": ["7"], "temperature": 0},
+                             ttft_s=ttft_s, idle_s=idle_s, retries=retries)
     json_r = await run_probe(client, endpoint_base, api_key, model_id,
                              json_probe, timeout_s,
                              extra={"temperature": 0,
-                                    "response_format": {"type": "json_object"}})
+                                    "response_format": {"type": "json_object"}},
+                             ttft_s=ttft_s, idle_s=idle_s, retries=retries)
     json_mode = "supported"
     if json_r.status_code in (400, 422):
         json_mode = "unsupported"
         json_r = await run_probe(client, endpoint_base, api_key, model_id,
                                  json_probe, timeout_s,
-                                 extra={"temperature": 0})
+                                 extra={"temperature": 0},
+                                 ttft_s=ttft_s, idle_s=idle_s, retries=retries)
     elif json_r.status_code != 200:
         json_mode = "error"
     return compute_boundary_signature(stop_r, json_r, json_mode)
@@ -790,18 +811,32 @@ async def run_refusal_probes(
     api_key: str,
     model_id: str,
     timeout_s: int = 30,
+    *,
+    ttft_s=None,
+    idle_s=None,
+    retries: int = 0,
+    max_concurrency: int = 3,
 ) -> dict:
     """Run every REFUSAL_PROBE via the router endpoint and return the
     refusal signature dict. Same router-only convention as
-    run_boundary_probes: NO provider keys, NO direct upstream calls. All
-    probes fire concurrently (asyncio.gather, return_exceptions=True) at
-    temperature 0; individual failures become "error" verdicts. Never
-    raises — any outer exception returns the empty signature."""
+    run_boundary_probes: NO provider keys, NO direct upstream calls. Probes
+    run with bounded concurrency (default 3) at temperature 0 so single-account
+    lanes do not queue-starve into 180s 499 disconnects; individual failures
+    become "error" verdicts. Never raises — any outer exception returns the
+    empty signature."""
     try:
+        sem = asyncio.Semaphore(max(1, int(max_concurrency or 3)))
+
+        async def _one(probe):
+            async with sem:
+                return await run_probe(
+                    client, endpoint_base, api_key, model_id, probe,
+                    timeout_s, extra={"temperature": 0},
+                    ttft_s=ttft_s, idle_s=idle_s, retries=retries,
+                )
+
         raw = await asyncio.gather(*[
-            run_probe(client, endpoint_base, api_key, model_id, probe,
-                      timeout_s, extra={"temperature": 0})
-            for probe in REFUSAL_PROBES
+            _one(probe) for probe in REFUSAL_PROBES
         ], return_exceptions=True)
         results: dict = {}
         for probe, r in zip(REFUSAL_PROBES, raw):
@@ -817,15 +852,26 @@ async def run_stability_probe(
     api_key: str,
     model_id: str,
     timeout_s: int = 30,
+    *,
+    ttft_s=None,
+    idle_s=None,
+    retries: int = 0,
+    max_concurrency: int = 3,
 ) -> dict:
-    """V6b: 3 temp=0 samples via asyncio.gather (single wall-clock cost);
+    """V6b: 3 temp=0 samples via asyncio.gather (bounded by max_concurrency);
     sha256 of whitespace-normalized content per sample. Returns the
     stability_profile dict. Never raises."""
-    results = await asyncio.gather(*[
-        run_probe(client, endpoint_base, api_key, model_id, STABILITY_PROBE,
-                  timeout_s, extra={"temperature": 0})
-        for _ in range(3)
-    ])
+    sem = asyncio.Semaphore(max(1, int(max_concurrency or 3)))
+
+    async def _sample():
+        async with sem:
+            return await run_probe(
+                client, endpoint_base, api_key, model_id, STABILITY_PROBE,
+                timeout_s, extra={"temperature": 0},
+                ttft_s=ttft_s, idle_s=idle_s, retries=retries,
+            )
+
+    results = await asyncio.gather(*[_sample() for _ in range(3)])
     hashes = []
     for r in results:
         if getattr(r, "status_code", 0) == 200 and r.content:

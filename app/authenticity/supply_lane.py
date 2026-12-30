@@ -130,12 +130,17 @@ def inspect_provider_supply_hints(model_id: str, router_config: dict | None = No
     if not isinstance(router_config, dict):
         return hints
 
-    p_cfg = (router_config.get("providers") or {}).get(hints["provider_name"]) or {}
+    _providers = router_config.get("providers")
+    if not isinstance(_providers, dict):
+        return hints
+    p_cfg = _providers.get(hints["provider_name"]) or {}
     if not isinstance(p_cfg, dict):
         return hints
 
     base_url = str(p_cfg.get("base_url") or "")
     conns = p_cfg.get("connections") or []
+    if not isinstance(conns, list):
+        conns = []
     if not base_url and conns and isinstance(conns[0], dict):
         base_url = str(conns[0].get("base_url") or "")
     hints["base_url"] = base_url
@@ -150,7 +155,8 @@ def inspect_provider_supply_hints(model_id: str, router_config: dict | None = No
         hints["is_claude_max"] = True
 
     t_model = hints["target_model"]
-    for m in p_cfg.get("models") or []:
+    _models = p_cfg.get("models") or []
+    for m in (_models if isinstance(_models, list) else []):
         if isinstance(m, dict) and m.get("id") == t_model:
             owned = str(m.get("upstream_owned_by") or m.get("owned_by") or m.get("backend") or "").strip().lower()
             if owned:

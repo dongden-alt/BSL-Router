@@ -40,7 +40,7 @@ def _v2_block(d: dict) -> dict:
 
 
 async def _run(file, lane, lane_name, key, replace=False,
-               judge_model=DEFAULT_JUDGE_MODEL):
+               judge_model=DEFAULT_JUDGE_MODEL, concurrency=2):
     path = STANDARDS_DIR / file
     d = json.loads(path.read_text(encoding="utf-8"))
     v2 = _v2_block(d)
@@ -49,19 +49,28 @@ async def _run(file, lane, lane_name, key, replace=False,
         print(f"SKIP {file}: {lane_name} already present")
         return 0
     fn = LANES[lane_name]
-    client = _make_client()
-    kwargs = dict(timeout_s=180, concurrency=2)
-    if lane_name in ("capability_curve", "knowledge_bank", "spatial_curve",
-                     "hard_series", "tier_splitter"):
-        kwargs["k"] = 3 if lane_name == "knowledge_bank" else 2
+    kwargs = dict(timeout_s=180, concurrency=concurrency, gaps=(4.0, 10.0, 25.0))
+    _k_map = {
+        "capability_curve": 4,
+        "knowledge_bank": 3,
+        "discriminator": 2,
+        "spatial_curve": 2,
+        "hard_series": 2,
+        "tier_splitter": 2,
+    }
+    if lane_name in _k_map:
+        kwargs["k"] = _k_map[lane_name]
     if lane_name == "hard_series":
         # The judged half needs an external judge lane; the backfiller routes
         # it through the same local router the suspect probes use.
         kwargs["judge"] = (ROUTER_EP, key, judge_model)
-    res = await fn(client, ROUTER_EP, key, lane, **kwargs)
+    async with _make_client() as client:
+        res = await fn(client, ROUTER_EP, key, lane, **kwargs)
     if not res:
         print(f"FAIL {file}: {lane_name} returned empty (lane timeout/down); file untouched")
         return 1
+    v2.setdefault("version", 2)
+    v2.setdefault("mode", "harvest")
     if existing and replace:
         old_keys = set((existing.get("answers") or {}))
         new_keys = set((res.get("answers") or {}))
@@ -88,6 +97,17 @@ async def _run(file, lane, lane_name, key, replace=False,
     else:
         v2[lane_name] = res
         print(f"OK {file}: merged {lane_name} ({len(json.dumps(res))} bytes)")
+    if isinstance(v2.get("lane_gaps"), dict):
+        v2["lane_gaps"].pop(lane_name, None)
+        if not v2["lane_gaps"]:
+            v2.pop("lane_gaps", None)
+    meta = d.get("meta")
+    if isinstance(meta, dict) and isinstance(meta.get("harvest_gaps"), list):
+        meta["harvest_gaps"] = [
+            g for g in meta["harvest_gaps"]
+            if g != f"v2_{lane_name}:unavailable"
+            and not (g.startswith("v2_capture_error:") and all(v2.get(k) for k in LANES))
+        ]
     path.write_text(json.dumps(d, ensure_ascii=False, indent=2), encoding="utf-8")
     return 0
 
@@ -103,10 +123,12 @@ def main():
     ap.add_argument("--judge", default=DEFAULT_JUDGE_MODEL,
                     help=f"judge model for the hard_series judged half "
                          f"(default {DEFAULT_JUDGE_MODEL})")
+    ap.add_argument("--concurrency", type=int, default=2,
+                    help="max concurrent probes inside the lane (default 2; use 1 for web relays)")
     a = ap.parse_args()
     key = (Path(__file__).resolve().parent.parent / ".bsl_key").read_text(encoding="utf-8").strip()
     return asyncio.run(_run(a.file, a.lane, a.lane_name, key, replace=a.replace,
-                            judge_model=a.judge))
+                            judge_model=a.judge, concurrency=a.concurrency))
 
 
 if __name__ == "__main__":

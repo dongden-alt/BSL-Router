@@ -96,5 +96,19 @@
       "has_analogy": true,
       "question_count": 1
     }
+  },
+  "hunyuan": {
+    "family": "hunyuan",
+    "org_names": ["tencent", "hunyuan", "腾讯", "混元"],
+    "self_keywords": ["hunyuan", "hy4", "tencent", "混元"],
+    "impostor_keywords": ["glm", "qwen", "deepseek", "claude", "gpt", "gemini", "kimi", "moonshot", "zhipu"],
+    "style_baseline": {
+      "bullet_style": "-",
+      "cjk_ratio": 0.05,
+      "avg_sentence_length": 95,
+      "header_depth": 2,
+      "has_analogy": true,
+      "question_count": 1
+    }
   }
 }

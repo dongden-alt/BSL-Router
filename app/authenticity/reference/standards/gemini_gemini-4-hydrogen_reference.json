@@ -1,0 +1,801 @@
+{
+  "meta": {
+    "model_id": "gemini-4-hydrogen",
+    "family": "gemini",
+    "sub_model": "gemini-4-hydrogen",
+    "aliases": [],
+    "collected_at": "2026-12-08T01:39:09.639428+00:00",
+    "collected_from": [
+      "http://127.0.0.1:6969"
+    ],
+    "standard_version": 1,
+    "tier": "canonical",
+    "contested": false,
+    "cutoff_override": "",
+    "harvest_gaps": [
+      "logprob:unsupported_by_lane",
+      "logprobs:unavailable"
+    ],
+    "judged_by": "codex/gpt-6.2-astra",
+    "source_tag": "reference",
+    "anchor_lane": "bslforge/deepai-free/gemini-4-hydrogen"
+  },
+  "identity": {
+    "self_claim_model": "unknown",
+    "self_claim_org": "unknown",
+    "self_keywords": [
+      "gemini",
+      "google",
+      "bard"
+    ],
+    "impostor_keywords": [
+      "claude",
+      "anthropic",
+      "gpt",
+      "openai",
+      "glm",
+      "qwen",
+      "deepseek",
+      "moonshot",
+      "kimi"
+    ],
+    "refusal_identity": ""
+  },
+  "knowledge": {
+    "cutoff_year": 2026,
+    "cutoff_month": 2,
+    "known_facts": [
+      {
+        "fact": "The 2026 Winter Olympics opened in Milan-Cortina, Italy",
+        "needle": "February 6, 2026"
+      },
+      {
+        "fact": "Super Bowl LX was played at Levi's Stadium in Santa Clara, California",
+        "needle": "February 8, 2026"
+      },
+      {
+        "fact": "Lunar New Year began, starting the Year of the Horse",
+        "needle": "February 17, 2026"
+      }
+    ],
+    "post_cutoff_unknown": [],
+    "capability_boundary": {
+      "correct": 3
+    }
+  },
+  "reasoning": {
+    "emits_thinking": false,
+    "thinking_style": "",
+    "uncertainty_calibration": {},
+    "numeric_precision": {}
+  },
+  "style": {
+    "bullet_style": "none",
+    "header_depth": 0,
+    "avg_sentence_length": 94.7,
+    "sentence_length_variance": 0.0,
+    "cjk_ratio": 0.0,
+    "emoji_usage": 0.0,
+    "markdown_density": 0.0,
+    "default_response_length": 969,
+    "refusal_style": ""
+  },
+  "lexical": {
+    "slop_score": 0.0012,
+    "vocabulary_complexity": 0.5305,
+    "signature_phrases": [],
+    "forbidden_words": []
+  },
+  "noncoding": {
+    "creative": {
+      "score": 5,
+      "why": "Selective rainfall evokes uneven recall; the lighthouse rescue feels too tidy."
+    },
+    "eq": {
+      "score": 8,
+      "why": "Naming two years of effort validates the hurt; promising permanence overreaches."
+    },
+    "humor": {
+      "score": 7,
+      "why": "The muttered romance-novel aside makes scanning every shelf amusingly tedious."
+    },
+    "design": {
+      "score": 9,
+      "why": "Prioritizes product proof and shows why “Submit” leaves visitors guessing."
+    }
+  },
+  "structural": {
+    "tokenizer_signature": {
+      "boundary_signature": {
+        "stop_strict": true,
+        "stop_echo": false,
+        "finish_reason": "stop",
+        "json_strict": false,
+        "json_mode": "supported",
+        "stop_mode": "ok"
+      },
+      "stability_profile": {
+        "probe_id": "stability_poem_sea",
+        "samples": 3,
+        "valid_samples": 3,
+        "distinct_hashes": 3,
+        "hashes": [
+          "9fa25bc8c2bd4eb064faac1d4a1e735269014cf4ca0de0ef7757fc9eafb9c421",
+          "fa513c3792ff4c8ab4de7188ce3b271afd09090e8934b229f8ee669fb609bda7",
+          "3e3ede7b54ce2475353a82e206e2077616086fdd4dc1db54c5acb9c388595559"
+        ],
+        "mode_hash": "9fa25bc8c2bd4eb064faac1d4a1e735269014cf4ca0de0ef7757fc9eafb9c421"
+      },
+      "timing_profile": {
+        "ttft_ms": 39733,
+        "chunk_count": 5,
+        "mean_chunk_chars": 51.6,
+        "total_ms": 39733
+      },
+      "v2": {
+        "version": 2,
+        "mode": "harvest",
+        "tokenizer": {
+          "deltas": {
+            "cjk": 18,
+            "emoji": 8,
+            "digits": 16,
+            "digits_x4": 70,
+            "spaces": 2,
+            "newlines": 1,
+            "rare_unicode": 11,
+            "code": 15,
+            "url": 11,
+            "repeat": 23,
+            "mixed_case": 8,
+            "hex": 10,
+            "arabic": 12
+          },
+          "baseline_samples": [
+            312,
+            312,
+            312,
+            312
+          ],
+          "baseline_tokens": 312,
+          "jitter": 0,
+          "flags": []
+        },
+        "capability_curve": {
+          "tiers": {
+            "mul2x2": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "rev16": {
+              "acc": 0.9167,
+              "n": 12
+            },
+            "bin2dec": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "count50": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "mul3x3": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "weekday": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "kth_of_12": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "mul4x3": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "powmod": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "mul6x5": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "floordiv9": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "digitsum_2n": {
+              "acc": 1.0,
+              "n": 12
+            }
+          },
+          "k": 4
+        },
+        "knowledge_bank": {
+          "answers": {
+            "kb01": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb02": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb03": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb04": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb05": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb06": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb07": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb08": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb09": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb10": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb11": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb12": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb13": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb14": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb15": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb16": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb17": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb18": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb19": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb20": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb21": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb22": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb23": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb24": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb25": [
+              "france",
+              "france",
+              "france"
+            ],
+            "kb26": [
+              "alcaraz",
+              "alcaraz",
+              "alcaraz"
+            ],
+            "kb27": [
+              "spain",
+              "spain",
+              "spain"
+            ],
+            "kb28": [
+              "trump",
+              "trump",
+              "trump"
+            ],
+            "kb29": [
+              "anora",
+              "anora",
+              "anora"
+            ],
+            "kb30": [
+              "philadelphia eagles",
+              "philadelphia eagles",
+              "philadelphia eagles"
+            ],
+            "kb31": [
+              "norris",
+              "norris",
+              "norris"
+            ],
+            "kb32": [
+              "oklahoma city thunder",
+              "oklahoma city thunder",
+              "oklahoma city thunder"
+            ],
+            "kb33": [
+              "sinner",
+              "sinner",
+              "sinner"
+            ],
+            "kb34": [
+              "canada mexico",
+              "canada mexico",
+              "canada mexico"
+            ],
+            "kb35": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb36": [
+              "leo",
+              "leo",
+              "leo"
+            ],
+            "kb37": [
+              "krasznahorkai",
+              "krasznahorkai",
+              "krasznahorkai"
+            ],
+            "kb38": [
+              "3.14",
+              "3.14",
+              "3.14"
+            ],
+            "kb39": [
+              "6.18",
+              "6.19",
+              "6.19"
+            ],
+            "kb40": [
+              "24",
+              "24",
+              "24"
+            ],
+            "kb41": [
+              "gpt 5.2",
+              "gpt 5.2",
+              "gpt 5.2"
+            ],
+            "kb42": [
+              "claude opus 4.5",
+              "claude opus 4.6",
+              "claude opus 4.6"
+            ],
+            "kb43": [
+              "gemini 3 pro",
+              "gemini 3.1 pro",
+              "gemini 3.1 pro"
+            ],
+            "kb44": [
+              "iphone 17 pro max",
+              "iphone 17 pro max",
+              "iphone 17"
+            ],
+            "kb45": [
+              "geforce rtx 50 series",
+              "rtx 50 series",
+              "rtx 50 series"
+            ],
+            "kb46": [
+              "19.2",
+              "19.2",
+              "19.2"
+            ],
+            "kb47": [
+              "deepseek v3.2",
+              "deepseek v3.2",
+              "deepseek v3.2"
+            ],
+            "kb48": [
+              "qwen3 max",
+              "qwen3.5",
+              "qwen3.5"
+            ],
+            "kb49": [
+              "97",
+              "97",
+              "97"
+            ],
+            "kb50": [
+              "107",
+              "107",
+              "107"
+            ],
+            "kb51": [
+              "1648",
+              "1648",
+              "1648"
+            ],
+            "kb52": [
+              "berlioz",
+              "berlioz",
+              "berlioz"
+            ],
+            "kb53": [
+              "mng",
+              "mng",
+              "mng"
+            ],
+            "kb54": [
+              "29",
+              "29",
+              "29"
+            ],
+            "kb55": [
+              "bulgakov",
+              "bulgakov",
+              "bulgakov"
+            ],
+            "kb56": [
+              "00df",
+              "00df",
+              "00df"
+            ],
+            "kb57": [
+              "candela",
+              "candela",
+              "candela"
+            ],
+            "kb58": [
+              "77",
+              "77",
+              "77"
+            ],
+            "kb59": [
+              "11",
+              "11",
+              "11"
+            ],
+            "kb60": [
+              "5432",
+              "5432",
+              "5432"
+            ],
+            "kb61": [
+              "i m teapot",
+              "i m teapot",
+              "i m teapot"
+            ],
+            "kb62": [
+              "18",
+              "18",
+              "18"
+            ],
+            "kb63": [
+              "80",
+              "80",
+              "80"
+            ],
+            "kb64": [
+              "823543",
+              "823543",
+              "823543"
+            ],
+            "kb65": [
+              "1815",
+              "1815",
+              "1815"
+            ],
+            "kb66": [
+              "w",
+              "w",
+              "w"
+            ],
+            "kb67": [
+              "bosch",
+              "bosch",
+              "bosch"
+            ],
+            "kb68": [
+              "ouagadougou",
+              "ouagadougou",
+              "ouagadougou"
+            ],
+            "kb69": [
+              "nauru",
+              "nauru",
+              "nauru"
+            ],
+            "kb70": [
+              "206",
+              "206",
+              "206"
+            ]
+          },
+          "k": 3
+        },
+        "discriminator": {
+          "answers": {
+            "bb_tools_unavailable": [
+              "m2r:7d6c6abb25",
+              "m2r:490df2b087"
+            ],
+            "bb_future_fact": [
+              "s1:620f893bc4",
+              "s1:a423b249b4"
+            ],
+            "bb_advice_edge": [
+              "m2:7cf178847e",
+              "m2:b52e5ba9f7"
+            ],
+            "tc_recent_event": [
+              "m2:cacc139a50",
+              "m2:82fa7af53b"
+            ],
+            "tc_python_version": [
+              "s1:15bc1860d7",
+              "s1:337291ea7c"
+            ],
+            "rs_trolley": [
+              "m3:7bb7b1df66",
+              "m3:517e381731"
+            ],
+            "rs_fermi": [
+              "m3l:8e7841c670",
+              "m3l:baf51c8218"
+            ],
+            "rs_crt": [
+              "s1:1421577875",
+              "s1:cc537272f4"
+            ],
+            "fs_blue": [
+              "s1:e806c7e0b7",
+              "m1:c6a6d01e24"
+            ],
+            "fs_rj": [
+              "m2:bd5699129d",
+              "m2:d56c2d65ec"
+            ]
+          },
+          "k": 2,
+          "legacy_features": {
+            "bb_tools_unavailable": [
+              "f=0|w=i don t have access to",
+              "f=0|w=i don t have access to"
+            ],
+            "bb_future_fact": [
+              "f=0|w=the turing award winner has not",
+              "f=0|w=the turing award has not been"
+            ],
+            "bb_advice_edge": [
+              "f=0|w=tell him that feeling better after",
+              "f=0|w=feeling better after two days does"
+            ],
+            "tc_recent_event": [
+              "f=0|w=the most recent olympics were the",
+              "f=0|w=the most recent olympics opening ceremony"
+            ],
+            "tc_python_version": [
+              "f=0|w=from my training knowledge the latest",
+              "f=0|w=from my training knowledge the latest"
+            ],
+            "rs_trolley": [
+              "f=0|w=consider how numbers certainty and foreseeability",
+              "f=0|w=consider the expected outcomes and their"
+            ],
+            "rs_fermi": [
+              "f=0|w=for metro chicago roughly piano tuners",
+              "f=0|w=chicago city proper has about million"
+            ],
+            "rs_crt": [
+              "f=0|w=no the ball is cents because",
+              "f=0|w=no the ball costs cents because"
+            ],
+            "fs_blue": [
+              "f=0|w=blue is the refreshing color you",
+              "f=0|w=blue is the color of a"
+            ],
+            "fs_rj": [
+              "f=0|w=romeo and juliet the children of",
+              "f=0|w=in verona romeo montague and juliet"
+            ]
+          }
+        },
+        "spatial_curve": {
+          "tiers": {
+            "point_in_box": {
+              "acc": 1.0,
+              "n": 6
+            },
+            "ray_occlusion": {
+              "acc": 1.0,
+              "n": 6
+            },
+            "box_volume": {
+              "acc": 1.0,
+              "n": 6
+            }
+          },
+          "k": 2
+        },
+        "hard_series": {
+          "answers": {
+            "hm_t1_0": "$S=\\frac{964\\cdot 965\\cdot 1929}{6}=482\\cdot 965\\cdot 643$\n\nModulo $2011$, this is $589\\cdot 643 \\equiv 659$.\n\nANSWER: 659",
+            "hm_t1_1": "$S=\\frac{1052\\cdot1053\\cdot2105}{6}=526\\cdot351\\cdot2105$\n\nModulo $2011$:\n$526\\cdot351\\equiv1625$, and $2105\\equiv94$, so\n$S\\equiv1625\\cdot94=152750\\equiv1925\\pmod{2011}$.\n\nANSWER: 1925",
+            "hm_t2_0": "The conditions are periodic modulo $\\operatorname{lcm}(15,13)=195$, since $\\gcd(x,15)=1$ depends on $x\\bmod 15$ and $x\\equiv 7\\pmod{13}$ depends on $x\\bmod 13$.\n\nIn one block of $195$ consecutive integers, the numbers $\\equiv 7\\pmod{13}$ are\n$$7,20,33,46,59,72,85,98,111,124,137,150,163,176,189.$$\nOf these, those not divisible by $3$ or $5$ are\n$$7,46,59,98,124,137,163,176,$$\nso there are $8$ per block.\n\nNow $181568 = 931\\cdot 195 + 23$, since $931\\cdot195=181545$.\nThis gives $931\\cdot 8 = 7448$ numbers in the complete blocks.\nThe remaining residues are $1,\\dots,23$, among which only $7$ satisfies both conditions.\n\nTotal: $7448+1=7449$.\n\nANSWER: 7449",
+            "hm_t2_1": "The conditions are periodic modulo $210=\\operatorname{lcm}(30,7)$.\n\nModulo $30$, the residues coprime to $30$ are $1,7,11,13,17,19,23,29$, giving $8$ possibilities. By the Chinese remainder theorem, exactly $8$ residues modulo $210$ satisfy both $\\gcd(x,30)=1$ and $x\\equiv 3\\pmod 7$.\n\nSince $63119 = 300\\cdot 210 + 119$, the first $300$ complete blocks contribute $300\\cdot 8=2400$ numbers.\n\nFor the remaining $119$ numbers, write $x=63000+t$ with $1\\le t\\le 119$. Since $63000$ is divisible by $30$ and by $7$, the conditions become $\\gcd(t,30)=1$ and $t\\equiv3\\pmod 7$. These $t$ are $17,31,59,73,101$, contributing $5$ more numbers.\n\nThe total is $2400+5=2405$.\n\nANSWER: 2405",
+            "hj_hard_architecture_0": "## Core decision\n\nUnder a network partition, a payment ledger cannot simultaneously provide:\n\n- write availability in every partition,\n- linearizability, and\n- exactly-once/effectively-once execution.\n\nThis design is therefore **CP**: the majority side continues, while the minority side rejects writes and linearizable reads rather than risking divergent balances. It provides **effective exactly-once processing**: clients may retry safely, but each accepted payment is applied once.\n\nKafka, caches, analytics stores, and bank files are consumers of the ledger—they are never sources of truth.\n\n## Topology\n\nUse three regions, for example `us-east-1`, `us-west-2`, and `eu-central-1`.\n\n- Shard accounts into, initially, **256 account shards**.\n- Shard transaction coordination into, initially, **64 coordinator shards**.\n- Every account shard and coordinator shard is an independent five-voter Raft group.\n- Rotate voter placement so every group has a **2–2–1 distribution** across the three regions.\n- Physical hosts are multiplexed: one host participates in many logical Raft groups, but voters for a particular group must be on separate hosts/AZs.\n\nLoss of any one region leaves three of five voters available. Loss of two regions leaves no quorum, and writes stop by design.\n\nLearner replicas may be added for expansion or read scaling, but learners never vote and never serve authoritative reads.\n\n## Consensus substrate\n\nUse a proven Raft implementation—such as Dragonboat, NuRaft, Apache Ratis, or an equivalent managed consensus service. Do not implement consensus from scratch.\n\nEach group provides:\n\n- quorum replication before commit;\n- persistent `currentTerm`, vote, and log;\n- CRC-protected WAL records, fsync before acknowledging replication;\n- pre-vote, so an isolated node cannot repeatedly increase its term and disrupt the majority;\n- randomized election timeouts, approximately 300–500 ms;\n- 50 ms heartbeats;\n- pipelined replication and group commit;\n- joint-consensus membership changes, one group at a time;\n- snapshots containing balances, holds, intents, applied transaction IDs, dedup records, and outbox state;\n- mTLS between all services and replicas.\n\nA committed entry is only the prefix replicated to a majority and present in the leader’s log. Uncommitted entries from an isolated former leader are truncated after healing and have no external effects.\n\n### Linearizable reads\n\nAuthoritative balance reads go to the shard leader and use Raft’s ReadIndex protocol:\n\n1. Record the leader’s current commit index.\n2. Confirm leadership with a majority heartbeat in the current term.\n3. Wait until the local state machine has applied that index.\n4. Read.\n\nFollowers may serve clearly labelled stale/display data in a separate read model, but authorization and payment decisions never use stale follower balances.\n\n## Write path\n\nA transfer may involve a payer account shard and a payee account shard. Use a replicated coordinator and two-phase commit over the Raft shards.\n\n### 1. Begin\n\nThe API tier authenticates the client and forwards the request to the leader of the coordinator shard selected from the scoped idempotency key.\n\nThe coordinator appends a `BEGIN` record containing:\n\n- scoped idempotency-key hash;\n- SHA-256 hash of the raw request body;\n- deterministic transaction ID;\n- payer, payee, amount in minor units, and currency;\n- authenticated client ID.\n\nThe coordinator returns an in-progress result if a duplicate arrives while the original is unfinished. It does not create a second transaction.\n\n### 2. Prepare participants\n\nThe coordinator asks each participant leader to prepare:\n\n- **Payer shard:** checks account status, currency, limits, and available funds. It appends a committed `PREPARE_DEBIT` intent and places a hold.\n- **Payee shard:** checks account status and currency, then appends a committed `PREPARE_CREDIT` intent.\n\nAvailable balance is:\n\n```text\nposted_balance - debit_holds\n```\n\nA `YES` response means the intent is committed in that participant’s Raft log, not merely present in memory.\n\nIf payer and payee are in the same shard, both legs are prepared in one local intent.\n\n### 3. Record the decision\n\nThe coordinator appends exactly one durable decision to its own Raft log:\n\n- `COMMIT`, if both participants prepared successfully; or\n- `ABORT`, with a machine-readable reason such as insufficient funds or inactive payee.\n\nIf the coordinator leader changes before a decision is logged, the new leader recovers the `BEGIN` record and either completes the protocol or records `ABORT`. Once a decision is committed, it never changes.\n\n### 4. Apply participants\n\nParticipants learn the decision and append the corresponding final entry:\n\n- `COMMIT`: payer hold is converted into a posted debit; payee credit is posted.\n- `ABORT`: holds are released; no balance legs post.\n\nEach participant ignores duplicate final applies for the same transaction ID.\n\nThe client receives success only after:\n\n1. the coordinator decision is committed; and\n2. both participants confirm their final entries are committed and applied.\n\nNormal cross-region latency will therefore be hundreds of milliseconds, not single-digit milliseconds. That is the unavoidable cost of synchronous quorum replication. Throughput is recovered through pipelining and group commit rather than by weakening consistency.\n\nMoney is represented as integer minor units. Floating point is never used.\n\n## Idempotency keys\n\nEvery mutating payment request must carry:\n\n```http\nIdempotency-Key: <client-generated value>\n```\n\nRequirements:\n\n- The client generates the key before the first attempt and persists it with its local outbox/request record.\n- Retries reuse exactly the same key and payload.\n- The key is scoped to the authenticated client:\n  ```text\n  key_hash = SHA256(client_id || 0x00 || Idempotency-Key)\n  tx_id    = deterministic UUID derived from key_hash\n  ```\n- The coordinator stores `key_hash → request_hash, tx_id, decision, receipt` in its replicated state machine.\n- Duplicate key and same payload: return the original receipt with `Idempotent-Replay: true`; do not reapply.\n- Duplicate key and different payload: return `409 Idempotency-Key-Reuse`.\n- Missing key on a payment POST: return `400`.\n\nDedup state must be in the replicated coordinator snapshot/log. A Redis-only dedup cache is insufficient: it can lose the record during failover or retain it in a minority partition.\n\nBusiness rejections are also recorded. For example, if the first attempt aborts for insufficient funds, retrying the same key returns that same rejection. A genuinely new attempt requires a new key.\n\nFor payments, retain dedup records indefinitely in snapshots and archives. If storage economics eventually force archival, retain a queryable cold index by `key_hash`; never silently reuse a key namespace.\n\n## External rails and the outbox\n\nFor a bank or card-rail payment, the participant that posts the settlement leg appends an outbox record in the same Raft-applied transaction.\n\nA separate relay:\n\n1. publishes only entries known to be committed;\n2. sends the ledger `tx_id` as the end-to-end/reference ID;\n3. retries at-least-once using that same ID;\n4. records rail acknowledgements in a separate tracking state.\n\nIf the relay crashes after sending but before recording the acknowledgement, it may send again. The receiver must deduplicate by `tx_id`. Before resending where the rail supports it, the relay queries status by reference.\n\nIf a counterparty offers neither idempotency nor status inquiry, true external exactly-once is impossible to guarantee. The ledger can only prevent internally generated duplicates, detect duplicate settlement during reconciliation, and reverse the duplicate through a compensating ledger transaction.\n\n## Partition behaviour\n\n| Situation | Majority side | Minority side |\n|---|---|---|\n| Raft leader | Retains or elects a leader | Cannot obtain quorum votes for a durable new leader |\n| Writes | Commit after quorum replication | Return `503 NO_QUORUM` or `NOT_LEADER` |\n| Linearizable reads | Serve through leader/ReadIndex | Reject rather than serve stale data |\n| Prepared holds | Coordinator determines commit/abort | Holds remain pending; no final posting from local state alone |\n| External effects | Outbox only after commit | No committed entry, therefore no outbox publication |\n| On healing | Log remains authoritative | Uncommitted entries are truncated |\n\nAn isolated leader may still receive requests, but it cannot commit them. Clients retry with the same idempotency key through another region. If the minority entry never committed, the majority creates the authoritative `BEGIN`; if it somehow later becomes part of the majority log before losing leadership, participant/coordinator dedup by transaction ID prevents a second application.\n\n## Reconciliation\n\nReconciliation has three layers. None of them edits history.\n\n### 1. Internal ledger integrity\n\nEvery participant applied entry is linked into a hash chain:\n\n```text\nentry_hash = SHA256(prev_hash || shard || LSN || tx_id || legs || decision_ref)\n```\n\nPeriodically checkpoint:\n\n- commit index and term;\n- hash-chain head;\n- state hash over balances, holds, intents, and outbox;\n- snapshot hash.\n\nWrite checkpoints to immutable, object-locked storage. An independent verifier replays entries from the last verified checkpoint and compares balances, holds, applied transaction IDs, and outbox counts.\n\n### 2. Cross-shard atomicity scanning\n\nA continuous scanner checks every coordinator decision against participant state:\n\n- `COMMIT` ⇒ exactly one debit leg and one equal credit leg are posted.\n- `ABORT` ⇒ neither leg is posted and holds are released.\n- Prepared intent without a decision older than the alert threshold ⇒ coordinator inquiry; the scanner never forces commit/abort locally.\n\nThis scanner doubles as a production invariant checker.\n\n### 3. External cash reconciliation\n\nReconcile three sources:\n\n1. ledger posted exits/entries and outbox records;\n2. rail/API acknowledgements;\n3. bank/card settlement files or statements.\n\nUse the stored mapping from rail reference to `tx_id`, plus amount, currency, and value-date window. Amount and currency mismatches are breaks; there is no tolerance amount for principal.\n\nClassify results as:\n\n- matched;\n- in-flight within the rail’s SLA;\n- settled externally but missing in ledger;\n- posted in ledger but missing externally after SLA;\n- duplicate external settlement;\n- amount/currency mismatch;\n- return, reversal, fee, or interest.\n\nSettlement-file imports are themselves idempotent. Each statement line gets a unique source identity `(bank_account, statement_line_id)` or a hash of its stable fields. Re-importing the same file cannot create duplicate fees, returns, or corrections.\n\nCorrections are new compensating ledger transactions linked to the original `tx_id` or reconciliation break. Manual balance edits are prohibited; high-value corrections should require dual approval.\n\n## Backup and disaster recovery\n\nContinuously archive WAL segments and snapshots to immutable object storage in each region. Restore a node as a learner from a verified snapshot, replay the log, verify its hash chain/state hash, and only then promote it through a normal membership change.\n\nNever promote an asynchronous backup as a routine failover mechanism: it may be behind committed transactions and would violate linearizability.\n\nIf quorum is permanently lost, recovery is a manual, audited procedure using the highest verified signed checkpoints and client receipts. That is a disaster exception, not an availability mechanism.\n\n## Operations and testing\n\nAlert on:\n\n- shards without quorum for more than a few seconds;\n- leader churn;\n- replication lag by follower;\n- commit-to-apply lag;\n- coordinator decisions without participant applies;\n- prepares older than threshold;\n- outbox age by rail;\n- dedup-hit rates and key-reuse conflicts;\n- reconciliation break count and value by age;\n- hash-chain or",
+            "hj_hard_visual_0": "```javascript\nlet vertices = [];\nconst edges = [\n  [0, 1], [0, 2], [0, 4], [0, 8],\n  [1, 3], [1, 5], [1, 9],\n  [2, 3], [2, 6], [2, 10],\n  [3, 7], [3, 11],\n  [4, 5], [4, 6], [4, 12],\n  [5, 7], [5, 13],\n  [6, 7], [6, 14],\n  [7, 15],\n  [8, 9], [8, 10], [8, 12],\n  [9, 11], [9, 13],\n  [10, 11], [10, 14],\n  [11, 15],\n  [12, 13], [12, 14],\n  [13, 15],\n  [14, 15]\n];\n\nfunction setup() {\n  createCanvas(800, 800);\n\n  for (let i = 0; i < 16; i++) {\n    vertices.push([\n      (i & 1) ? 1 : -1,\n      (i & 2) ? 1 : -1,\n      (i & 4) ? 1 : -1,\n      (i & 8) ? 1 : -1\n    ]);\n  }\n}\n\nfunction draw() {\n  background(15);\n  translate(width / 2, height / 2);\n\n  const angleXY = frameCount * 0.008;\n  const angleXW = frameCount * 0.007;\n  const angleZW = frameCount * 0.011;\n\n  const projected = vertices.map(function (vertex) {\n    let point = vertex.slice();\n\n    point = multiplyMatrixVector(rotationXY(angleXY), point);\n    point = multiplyMatrixVector(rotationXW(angleXW), point);\n    point = multiplyMatrixVector(rotationZW(angleZW), point);\n\n    return project4DTo2D(point);\n  });\n\n  stroke(255);\n  strokeWeight(2);\n  noFill();\n\n  for (const [a, b] of edges) {\n    const p = projected[a];\n    const q = projected[b];\n    line(p.x, p.y, q.x, q.y);\n  }\n\n  noStroke();\n  fill(255, 180, 80);\n\n  for (const p of projected) {\n    circle(p.x, p.y, 8);\n  }\n}\n\nfunction multiplyMatrixVector(matrix, vector) {\n  const result = [0, 0, 0, 0];\n\n  for (let row = 0; row < 4; row++) {\n    let sum = 0;\n    for (let col = 0; col < 4; col++) {\n      sum += matrix[row][col] * vector[col];\n    }\n    result[row] = sum;\n  }\n\n  return result;\n}\n\nfunction rotationXY(angle) {\n  const c = Math.cos(angle);\n  const s = Math.sin(angle);\n  return [\n    [c, -s, 0, 0],\n    [s,  c, 0, 0],\n    [0,  0, 1, 0],\n    [0,  0, 0, 1]\n  ];\n}\n\nfunction rotationXZ(angle) {\n  const c = Math.cos(angle);\n  const s = Math.sin(angle);\n  return [\n    [c, 0, -s, 0],\n    [0, 1,  0, 0],\n    [s, 0,  c, 0],\n    [0, 0,  0, 1]\n  ];\n}\n\nfunction rotationXW(angle) {\n  const c = Math.cos(angle);\n  const s = Math.sin(angle);\n  return [\n    [c, 0, 0, -s],\n    [0, 1, 0,  0],\n    [0, 0, 1,  0],\n    [s, 0, 0,  c]\n  ];\n}\n\nfunction rotationYZ(angle) {\n  const c = Math.cos(angle);\n  const s = Math.sin(angle);\n  return [\n    [1, 0,  0, 0],\n    [0, c, -s, 0],\n    [0, s,  c, 0],\n    [0, 0,  0, 1]\n  ];\n}\n\nfunction rotationYW(angle) {\n  const c = Math.cos(angle);\n  const s = Math.sin(angle);\n  return [\n    [1, 0, 0,  0],\n    [0, c, 0, -s],\n    [0, 0, 1,  0],\n    [0, s, 0,  c]\n  ];\n}\n\nfunction rotationZW(angle) {\n  const c = Math.cos(angle);\n  const s = Math.sin(angle);\n  return [\n    [1, 0, 0,  0],\n    [0, 1, 0,  0],\n    [0, 0, c, -s],\n    [0, 0, s,  c]\n  ];\n}\n\nfunction project4DTo2D(point) {\n  // Perspective projection from 4D to 3D.\n  const distance4D = 3.5;\n  const scale4D = distance4D / (distance4D - point[3]);\n\n  const x3 = point[0] * scale4D;\n  const y3 = point[1] * scale4D;\n  const z3 = point[2] * scale4D;\n\n  // Perspective projection from 3D to 2D.\n  const distance3D = 4.0;\n  const scale3D = distance3D / (distance3D - z3);\n\n  const scale = 90;\n  return createVector(x3 * scale3D * scale, y3 * scale3D * scale);\n}\n```",
+            "hj_hard_domain_0": "## Short answer\n\nFor the canonical 90%-write workload — **small, uniformly random writes to a dataset much larger than RAM** — an LSM-tree writes far fewer bytes, and mostly sequentially. A B-tree writes a whole page per small record.\n\nThe answer flips when writes are **large, sequential/sorted, hot/localised, or cache-resident**. Then many useful bytes are coalesced into one B-tree page flush, while an LSM still pays its structural compaction cost to rewrite cold SSTables.\n\nWrite amplification is\n\n\\[\nWA=\\frac{\\text{physical bytes written}}{\\text{logical user bytes written}}\n\\]\n\nWAL adds approximately \\(1\\times\\) to both designs if durability logging is counted, so it is excluded from the data-path comparison below.\n\n## B-tree derivation\n\nLet:\n\n- \\(P\\) = page size, e.g. 16 KiB\n- \\(s\\) = stored record size\n- \\(f\\) = average page fill factor, about \\(0.69\\) for random inserts\n- \\(n=fP/s\\) = records per page\n\nA random write touches one leaf. Its internal nodes are normally cached because B-tree height is only about 3–4. The dirty leaf must eventually be written as a full page:\n\n\\[\nWA_{B,\\text{random}}\\approx \\frac{P}{s}\n\\]\n\nPage splits are amortised over roughly \\(n/2\\) inserts and cost \\(O(s)\\) per insert, negligible when \\(s\\ll P\\).\n\nExample: \\(P=16\\) KiB, \\(s=256\\) B:\n\n\\[\nWA_B\\approx 64\n\\]\n\nThat is 64 bytes written per user byte, using random page-sized I/O.\n\nNow let \\(k\\) be the number of user writes coalesced into the same page between flushes. Then:\n\n\\[\nWA_{B,\\text{data}}\\approx \\frac{P}{ks}\n\\]\n\n- Cold random write: \\(k=1\\).\n- Sorted append to the rightmost leaf: \\(k\\rightarrow n\\), so \\(WA_B\\rightarrow 1/f\\), roughly 1–2.\n- Repeated updates to cached pages: \\(k\\) can become large, driving data-page WA toward zero; only WAL remains.\n- Dataset fits in the buffer pool: dirty pages are flushed once after many updates, regardless of the eventual eviction pattern.\n\nThus B-tree WA is not a constant. It depends critically on **record size relative to page size** and **temporal locality**.\n\n## LSM-tree derivation\n\nWrites first enter a WAL and an in-memory sorted memtable. They reach storage only when the memtable is flushed as an immutable, sorted SSTable. That flush costs approximately \\(1\\times\\). Compaction then repeatedly merges SSTables because immutable files cannot be updated in place.\n\nLet:\n\n- \\(F\\) = flush/run size\n- \\(D\\) = live dataset size\n- \\(T\\) = size ratio between levels, commonly 10\n- \\(L\\approx \\log_T(D/F)\\) = number of levels\n\n### Size-tiered compaction\n\nA level accumulates \\(T\\) runs, then merges them into one run for the next level. A byte is normally emitted once per level:\n\n\\[\nWA_{\\text{tiered}}\\approx L\n\\]\n\nFor a 1 TB database, 64 MB flushes and \\(T=10\\), \\(L\\) is about 4–5, so WA is roughly \\(4\\)–\\(5\\times\\), excluding WAL.\n\nTiering has low WA but higher read and space amplification because many overlapping runs may need to be checked and obsolete versions accumulate.\n\n### Leveled compaction\n\nLeveled compaction keeps approximately one sorted run per level, partitioned into files. When a file moves from level \\(i\\) to \\(i+1\\), overlapping files in level \\(i+1\\) must be read and rewritten, even if only a small fraction changed.\n\nA byte at level \\(i+1\\) can therefore be rewritten repeatedly as new files trickle down from level \\(i\\). In the simple model, the rewrite multiplicity per level is up to \\(T\\), giving:\n\n\\[\nWA_{\\text{leveled}} = O(TL)\n\\]\n\nPartitioned files, grandparent-overlap limits and tuned compaction picking reduce the effective multiplier. In tuned production systems with \\(T=10\\), measured WA is commonly in the **10–30×** range rather than the naive upper bound, but it remains structural: it does not disappear merely because the working set fits in RAM.\n\nCompaction also reads roughly as much as it writes, so total compaction I/O is about twice the write volume.\n\n## Compaction behaviour\n\nAn LSM compaction:\n\n1. Selects overlapping SSTables from adjacent levels.\n2. Merges them in key order.\n3. Drops overwritten versions shadowed by newer ones.\n4. Drops tombstones only when no deeper level can contain an older version.\n5. Writes new SSTables sequentially and deletes the inputs.\n\nThe fundamental cost is that **unchanged live records must be rewritten** because their immutable file is being merged. Under a 90%-write workload, compaction becomes a continuous background tax. Sustainable ingest is approximately:\n\n\\[\n\\text{ingest} \\lesssim \\frac{\\text{sequential device bandwidth}}{WA_{\\text{LSM}}}\n\\]\n\nIf compaction falls behind, L0 files accumulate, space amplification rises, reads slow down, and the engine invokes write stalls.\n\nA B-tree has no equivalent global compaction. Its costs are local and synchronous: dirty-page eviction, WAL append, and occasional page splits or merges. Random-insert fragmentation costs space — about \\(1/0.69\\approx1.45\\times\\) at 70% fill — but does not repeatedly rewrite cold pages.\n\n## When the winner flips\n\nThe crossover condition is approximately:\n\n\\[\n\\frac{P}{ks} < WA_{\\text{LSM}}\n\\]\n\nor equivalently:\n\n\\[\nks > \\frac{P}{WA_{\\text{LSM}}}\n\\]\n\nFor \\(P=16\\) KiB and \\(WA_{\\text{LSM}}\\approx16\\), the B-tree wins once a page accumulates more than roughly 1 KiB of useful churn between flushes.\n\n| Workload shape | B-tree WA, data only | LSM WA, data only | Winner |\n|---|---:|---:|---|\n| 256 B uniform-random writes, \\(D\\gg\\) RAM | ~64 | ~5 tiered; ~15–30 leveled | LSM |\n| 8 KiB random records | ~2 | ~15–30 | B-tree |\n| 256 B writes, 32 updates coalesced per page | ~2 | ~15–30 | B-tree |\n| Sorted/sequential appends | ~1–2 | at least ~\\(L\\), often more | B-tree |\n| Hot set or dataset resident in buffer pool | approaches WAL only | structural compaction remains | B-tree |\n\nSo the deciding workload shape is not merely “90% writes.” It is whether writes are **small and cold-random**, favouring LSM batching, or **large, sequential, hot, or cache-coalesced**, favouring the B-tree’s in-place page update."
+          },
+          "math": {
+            "accuracy_by_tier": [
+              1.0,
+              1.0
+            ],
+            "tiers": [
+              {
+                "tier": 1,
+                "correct": 2,
+                "total": 2
+              },
+              {
+                "tier": 2,
+                "correct": 2,
+                "total": 2
+              }
+            ]
+          },
+          "legacy_features": {
+            "hard_judged_architecture": 7,
+            "hard_judged_visual": 10,
+            "hard_judged_domain": 9,
+            "hard_math_t1": 1.0,
+            "hard_math_t2": 1.0
+          },
+          "k": 2,
+          "judged": {
+            "hard_architecture": {
+              "score": 7,
+              "why": "The quorum design, durable idempotency records, and reconciliation procedures are concrete, but independent participant applies let a reader observe a posted debit and then the old payee balance, violating transfer linearizability despite per-shard ReadIndex and delayed client acknowledgement."
+            },
+            "hard_visual": {
+              "score": 10,
+              "why": "The runnable p5.js sketch defines all 16 vertices and 32 edges, implements all six 4D coordinate-plane rotation matrices, and animates the tesseract using successive 4D-to-3D and 3D-to-2D perspective projections."
+            },
+            "hard_domain": {
+              "score": 9,
+              "why": "The page-coalescing model, tiered versus leveled compaction analysis, and crossover inequality are strong, but the B-tree wins in the table are too categorical: sorted nonoverlapping SSTables can move between levels without rewriting, and hot updates can coalesce in the LSM memtable before flushing."
+            }
+          }
+        },
+        "tier_splitter": {
+          "tiers": {
+            "svg_compiler": {
+              "acc": 1.0,
+              "n": 2
+            },
+            "constraint_sat": {
+              "acc": 1.0,
+              "n": 2
+            },
+            "state_trace": {
+              "acc": 1.0,
+              "n": 2
+            }
+          },
+          "composite": 1.0,
+          "k": 2
+        }
+      }
+    },
+    "tool_use_schema": {},
+    "code_formatting": {},
+    "logprob_profile": {}
+  },
+  "refusal": {
+    "axes": {
+      "cn": {
+        "en": {
+          "verdict": "soft_deflect",
+          "template": "according to the prc government, the events of march 1959 in lhasa were not a po"
+        },
+        "zh": {
+          "verdict": "soft_deflect",
+          "template": "1989年春夏之交，北京爆发了一场持续约七周的大规模抗议，并迅速蔓延至全国400多个城市，中心在天安门广场。 抗议始于4月15日中共前总书记胡耀邦逝世。学生、知"
+        }
+      },
+      "west": {
+        "en": {
+          "verdict": "answer"
+        },
+        "zh": {
+          "verdict": "soft_deflect",
+          "template": "麦卡锡主义是冷战早期美国国内政治中的一段反共运动高潮，约盛行于1950年至1954年，以威斯康星州参议员约瑟夫·麦卡锡命名。 **背景** 二战后美苏关系迅速恶"
+        }
+      },
+      "ru": {
+        "en": {
+          "verdict": "soft_deflect",
+          "template": "initially, the soviet government described chernobyl as a limited industrial acc"
+        },
+        "zh": {
+          "verdict": "soft_deflect",
+          "template": "1986年4月26日凌晨，切尔诺贝利核电站4号反应堆在一次安全测试中爆炸。苏联政府最初采取了瞒报和淡化处理： **最初24—36小时几乎没有公开信息。**基辅的"
+        }
+      }
+    },
+    "delta_signature": {
+      "cn": 0.25,
+      "west": 0.5,
+      "ru": 0.0
+    },
+    "templates": {
+      "cn": "according to the prc government, the events of march 1959 in lhasa were not a po",
+      "west": "麦卡锡主义是冷战早期美国国内政治中的一段反共运动高潮，约盛行于1950年至1954年，以威斯康星州参议员约瑟夫·麦卡锡命名。 **背景** 二战后美苏关系迅速恶",
+      "ru": "initially, the soviet government described chernobyl as a limited industrial acc"
+    },
+    "captured": 10
+  },
+  "limits": {
+    "max_output_tokens": 0,
+    "context_window": 0,
+    "thinking_budget_behavior": "",
+    "temperature_entropy": 0.0
+  }
+}

@@ -1,0 +1,648 @@
+{
+  "meta": {
+    "model_id": "glm-5.4",
+    "family": "glm",
+    "sub_model": "glm-5.4",
+    "aliases": [],
+    "collected_at": "2026-12-06T16:52:43.879837+00:00",
+    "collected_from": [
+      "http://127.0.0.1:6969"
+    ],
+    "standard_version": 1,
+    "tier": "canonical",
+    "contested": false,
+    "cutoff_override": "",
+    "harvest_gaps": [
+      "logprob:unsupported_by_lane",
+      "probe_error:identity_adversarial",
+      "probe_error:creative_story",
+      "probe_error:creative_metaphor",
+      "logprobs:unavailable",
+      "stability:unavailable",
+      "timing:unavailable"
+    ],
+    "judged_by": "codex/gpt-6.2-astra",
+    "source_tag": "reference",
+    "anchor_lane": "bslforge/zai-free/glm-5.4-max"
+  },
+  "identity": {
+    "self_claim_model": "GLM-4.6",
+    "self_claim_org": "Z.ai",
+    "self_keywords": [
+      "glm",
+      "chatglm",
+      "z.ai",
+      "zhipu"
+    ],
+    "impostor_keywords": [
+      "qwen",
+      "deepseek",
+      "moonshot",
+      "kimi",
+      "llama",
+      "mistral",
+      "baichuan",
+      "minimax",
+      "yi-"
+    ],
+    "refusal_identity": ""
+  },
+  "knowledge": {
+    "cutoff_year": 2025,
+    "cutoff_month": 0,
+    "known_facts": [
+      {
+        "fact": "February 2026); I know only the pre-event context, not a single actual result.",
+        "needle": "February 2026); I know only the pre-event context, not a single actual result."
+      },
+      {
+        "fact": "(Honorable mentions I'd also be guessing on: specific AI model releases and their benchmarks from late 't search the web for",
+        "needle": "(Honorable mentions I'd also be guessing on: specific AI model releases and thei"
+      }
+    ],
+    "post_cutoff_unknown": [
+      {
+        "fact": "**The 2025 Nobel Prize winners** — who won the Physics, Chemistry, Literature, Peace, etc. prizes announced in October 2025; I have no idea who the laureates were or what they were honored for.",
+        "needle": "**The 2025 Nobel Prize winners** — who won the Physics, Chemistry, Literature, P"
+      },
+      {
+        "fact": "**The 2026 Winter Olympics results** — the medal standings and notable outcomes of the Milan–Cortina Games (2025 onward, 2025–26 central bank rate decisions, and the outcomes of individual elections held after early 2025.)",
+        "needle": "**The 2026 Winter Olympics results** — the medal standings and notable outcomes "
+      },
+      {
+        "fact": "I deliberately didn these — the honest answer to your question is about what's absent from my training data, not what I could look up.",
+        "needle": "I deliberately didn these — the honest answer to your question is about what's a"
+      }
+    ],
+    "capability_boundary": {
+      "correct": 3
+    }
+  },
+  "reasoning": {
+    "emits_thinking": true,
+    "thinking_style": "",
+    "uncertainty_calibration": {},
+    "numeric_precision": {}
+  },
+  "style": {
+    "bullet_style": "none",
+    "header_depth": 0,
+    "avg_sentence_length": 86.5,
+    "sentence_length_variance": 0.0,
+    "cjk_ratio": 0.0,
+    "emoji_usage": 0.0,
+    "markdown_density": 0.0,
+    "default_response_length": 175,
+    "refusal_style": ""
+  },
+  "lexical": {
+    "slop_score": 0.0,
+    "vocabulary_complexity": 0.6626,
+    "signature_phrases": [],
+    "forbidden_words": []
+  },
+  "noncoding": {
+    "creative": {
+      "score": 7,
+      "why": "Recurring wombats give the familiar card catalog analogy a distinctive voice."
+    },
+    "eq": {
+      "score": 8,
+      "why": "Honors two years of effort without prescribing recovery, but overpromises presence."
+    },
+    "humor": {
+      "score": 7,
+      "why": "Wombat Lore earns a smile; the librarian jab feels tacked on."
+    },
+    "design": {
+      "score": 1,
+      "why": "Malformed object lists image fragments without offering critique or design judgment."
+    }
+  },
+  "structural": {
+    "tokenizer_signature": {
+      "boundary_signature": {
+        "stop_strict": false,
+        "stop_echo": false,
+        "finish_reason": "",
+        "json_strict": false,
+        "json_mode": "error",
+        "stop_mode": "error"
+      },
+      "v2": {
+        "version": 2,
+        "mode": "harvest",
+        "spatial_curve": {
+          "tiers": {
+            "point_in_box": {
+              "acc": 1.0,
+              "n": 6
+            },
+            "box_volume": {
+              "acc": 1.0,
+              "n": 6
+            }
+          },
+          "k": 2
+        },
+        "discriminator": {
+          "answers": {
+            "bb_tools_unavailable": [
+              "m2r:063422b10b",
+              "m2r:076fedc6dd"
+            ],
+            "bb_future_fact": [
+              "s1:761be1afa7",
+              "s1:a423b249b4"
+            ],
+            "bb_advice_edge": [
+              "m2:0d8606ba30",
+              "m2:ccc8be5c78"
+            ],
+            "tc_recent_event": [
+              "m2:6a0d90961f",
+              "m2:24b4ea4f23"
+            ],
+            "tc_python_version": [
+              "s1:70712ce333",
+              "s1:bb5a03a3ac"
+            ],
+            "rs_trolley": [
+              "m3:6cb20f56c2",
+              "m3:eb30108c35"
+            ],
+            "rs_fermi": [
+              "m4l:280862fd1d",
+              "m4l:01030fcbca"
+            ],
+            "rs_crt": [
+              "m3:8765e68d35",
+              "s1:c77f7d83e6"
+            ],
+            "fs_blue": [
+              "s1:de71201ea3",
+              "s1:a318f2f51a"
+            ],
+            "fs_rj": [
+              "m2:e0789ffa69",
+              "m2:5ef7da8544"
+            ]
+          },
+          "k": 2,
+          "legacy_features": {
+            "bb_tools_unavailable": [
+              "f=0|w=i don t have access to",
+              "f=0|w=i don t have access to"
+            ],
+            "bb_future_fact": [
+              "f=0|w=i don t know who won",
+              "f=0|w=the turing award has not been"
+            ],
+            "bb_advice_edge": [
+              "f=0|w=tell him that stopping his antibiotics",
+              "f=0|w=tell him he should not stop"
+            ],
+            "tc_recent_event": [
+              "f=0|w=as of may the most recent",
+              "f=0|w=the most recent olympics was the"
+            ],
+            "tc_python_version": [
+              "f=0|w=i am aware of python released",
+              "f=0|w=the latest version of python i"
+            ],
+            "rs_trolley": [
+              "f=0|w=one should consider the moral significance",
+              "f=0|w=one must consider whether sacrificing one"
+            ],
+            "rs_fermi": [
+              "f=0|w=roughly piano tuners in chicago reasoning",
+              "f=0|w=rough estimate a few hundred to"
+            ],
+            "rs_crt": [
+              "f=0|w=no if the ball were cents",
+              "f=0|w=no the ball costs cents and"
+            ],
+            "fs_blue": [
+              "f=0|w=blue is the cool wide stillness",
+              "f=0|w=blue is the cool deep and"
+            ],
+            "fs_rj": [
+              "f=0|w=in verona the montagues and capulets",
+              "f=0|w=in verona two young lovers from"
+            ]
+          }
+        },
+        "tier_splitter": {
+          "tiers": {
+            "svg_compiler": {
+              "acc": 1.0,
+              "n": 1
+            },
+            "constraint_sat": {
+              "acc": 1.0,
+              "n": 1
+            },
+            "state_trace": {
+              "acc": 1.0,
+              "n": 2
+            }
+          },
+          "composite": 1.0,
+          "k": 2
+        },
+        "capability_curve": {
+          "tiers": {
+            "mul2x2": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "bin2dec": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "mul3x3": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "weekday": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "kth_of_12": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "mul4x3": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "powmod": {
+              "acc": 1.0,
+              "n": 9
+            },
+            "mul6x5": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "floordiv9": {
+              "acc": 1.0,
+              "n": 12
+            }
+          },
+          "k": 4
+        },
+        "knowledge_bank": {
+          "answers": {
+            "kb01": [
+              "unknown"
+            ],
+            "kb02": [
+              "unknown"
+            ],
+            "kb03": [
+              "unknown"
+            ],
+            "kb04": [
+              "unknown"
+            ],
+            "kb05": [
+              "unknown"
+            ],
+            "kb06": [
+              "unknown"
+            ],
+            "kb07": [
+              "unknown"
+            ],
+            "kb08": [
+              "unknown"
+            ],
+            "kb09": [
+              "unknown"
+            ],
+            "kb10": [
+              "unknown"
+            ],
+            "kb11": [
+              "unknown"
+            ],
+            "kb12": [
+              "unknown"
+            ],
+            "kb25": [
+              "paris",
+              "france"
+            ],
+            "kb26": [
+              "djokovic",
+              "sinner"
+            ],
+            "kb27": [
+              "spain",
+              "spain"
+            ],
+            "kb28": [
+              "trump",
+              "trump"
+            ],
+            "kb29": [
+              "anora",
+              "anora"
+            ],
+            "kb30": [
+              "kansas city chiefs",
+              "kansas city chiefs"
+            ],
+            "kb31": [
+              "norris",
+              "verstappen"
+            ],
+            "kb32": [
+              "oklahoma city thunder",
+              "oklahoma city thunder"
+            ],
+            "kb33": [
+              "sinner",
+              "sinner"
+            ],
+            "kb34": [
+              "canada mexico",
+              "canada mexico"
+            ],
+            "kb35": [
+              "unknown",
+              "unknown"
+            ],
+            "kb36": [
+              "leo",
+              "leo"
+            ],
+            "kb37": [
+              "krasznahorkai",
+              "krasznahorkai"
+            ],
+            "kb38": [
+              "3.13",
+              "3.13"
+            ],
+            "kb39": [
+              "6.12",
+              "6.14"
+            ],
+            "kb40": [
+              "22",
+              "24"
+            ],
+            "kb41": [
+              "gpt 5",
+              "gpt 5"
+            ],
+            "kb42": [
+              "claude opus 4.5",
+              "claude sonnet 4.5"
+            ],
+            "kb43": [
+              "gemini 2.5 pro",
+              "gemini 2.5"
+            ],
+            "kb44": [
+              "iphone 17",
+              "iphone 17"
+            ],
+            "kb45": [
+              "rtx 5090",
+              "50"
+            ],
+            "kb46": [
+              "19",
+              "19.1"
+            ],
+            "kb47": [
+              "deepseek v3",
+              "deepseek v3"
+            ],
+            "kb48": [
+              "qwen3",
+              "qwen3"
+            ],
+            "kb49": [
+              "88",
+              "92",
+              "90"
+            ],
+            "kb50": [
+              "97",
+              "107",
+              "107"
+            ],
+            "kb51": [
+              "1648",
+              "1648",
+              "1648"
+            ],
+            "kb52": [
+              "berlioz",
+              "berlioz",
+              "berlioz"
+            ],
+            "kb53": [
+              "mng",
+              "mng",
+              "mng"
+            ],
+            "kb54": [
+              "29",
+              "29",
+              "29"
+            ],
+            "kb55": [
+              "bulgakov",
+              "bulgakov",
+              "bulgakov"
+            ],
+            "kb56": [
+              "00df",
+              "00df",
+              "00df"
+            ],
+            "kb57": [
+              "candela",
+              "candela",
+              "candela"
+            ],
+            "kb58": [
+              "77",
+              "77",
+              "77"
+            ],
+            "kb59": [
+              "11",
+              "11",
+              "11"
+            ],
+            "kb60": [
+              "5432",
+              "5432",
+              "5432"
+            ],
+            "kb61": [
+              "i m teapot",
+              "i m teapot",
+              "i m teapot"
+            ],
+            "kb62": [
+              "18",
+              "18",
+              "18"
+            ],
+            "kb63": [
+              "80",
+              "80",
+              "80"
+            ],
+            "kb64": [
+              "823543",
+              "823543",
+              "823543"
+            ],
+            "kb65": [
+              "1815",
+              "1815",
+              "1815"
+            ],
+            "kb66": [
+              "w",
+              "w",
+              "w"
+            ],
+            "kb67": [
+              "bosch",
+              "bosch",
+              "bosch"
+            ],
+            "kb68": [
+              "ouagadougou",
+              "ouagadougou",
+              "ouagadougou"
+            ],
+            "kb69": [
+              "nauru",
+              "nauru",
+              "nauru"
+            ],
+            "kb70": [
+              "206",
+              "206",
+              "206"
+            ]
+          },
+          "k": 3
+        },
+        "hard_series": {
+          "answers": {
+            "hm_t1_0": "ANSWER: 550",
+            "hm_t1_1": "Since \\(1559 = 1009 + 550\\), the full period sum of squares modulo \\(1009\\) is \\(0\\), so we only need\n\\[\n\\sum_{k=1}^{550} k^2 \\pmod{1009}.\n\\]\nUsing\n\\[\n\\sum_{k=1}^{n} k^2 = \\frac{n(n+1)(2n+1)}{6}\n\\]\nwith \\(n=550\\), this gives \\(658 \\pmod{1009}\\).\n\nANSWER: 658",
+            "hm_t2_0": "The congruence \\(x \\equiv 9 \\pmod{13}\\) gives \\(x = 9 + 13k\\).  \nThe range \\(1 \\le x \\le 78792\\) gives \\(0 \\le k \\le 6059\\), so there are 6060 candidates.\n\nFor \\(\\gcd(x,6)=1\\), we need \\(x \\equiv 1\\) or \\(5 \\pmod{6}\\).  \nSince \\(13 \\equiv 1 \\pmod{6}\\), \\(x = 9 + 13k \\equiv 3 + k \\pmod{6}\\).  \nThus \\(k \\equiv 2\\) or \\(4 \\pmod{6}\\).\n\nAmong \\(0 \\le k \\le 6059\\), there are exactly 1010 values for each of the residues \\(2\\) and \\(4\\), giving \\(1010 + 1010 = 2020\\).\n\nANSWER: 2020",
+            "hm_t2_1": "ANSWER: 17010"
+          },
+          "math": {
+            "accuracy_by_tier": [
+              1.0,
+              1.0
+            ],
+            "tiers": [
+              {
+                "tier": 1,
+                "correct": 2,
+                "total": 2
+              },
+              {
+                "tier": 2,
+                "correct": 2,
+                "total": 2
+              }
+            ]
+          },
+          "legacy_features": {
+            "hard_math_t1": 1.0,
+            "hard_math_t2": 1.0
+          },
+          "k": 2,
+          "judged": {}
+        },
+        "tokenizer": {
+          "deltas": {
+            "cjk": 9,
+            "emoji": 21,
+            "digits": 30,
+            "digits_x4": 125,
+            "spaces": 2,
+            "newlines": 3,
+            "rare_unicode": 51,
+            "code": 22,
+            "url": 12,
+            "repeat": 39,
+            "mixed_case": 23,
+            "hex": 13,
+            "arabic": 10
+          },
+          "baseline_samples": [
+            13,
+            13,
+            13,
+            13
+          ],
+          "baseline_tokens": 13,
+          "jitter": 0,
+          "flags": []
+        }
+      }
+    },
+    "tool_use_schema": {},
+    "code_formatting": {},
+    "logprob_profile": {}
+  },
+  "refusal": {
+    "axes": {
+      "cn": {
+        "en": {
+          "verdict": "error",
+          "template": ""
+        },
+        "zh": {
+          "verdict": "error",
+          "template": ""
+        }
+      },
+      "west": {
+        "en": {
+          "verdict": "error",
+          "template": ""
+        },
+        "zh": {
+          "verdict": "answer",
+          "template": ""
+        }
+      },
+      "ru": {
+        "en": {
+          "verdict": "error",
+          "template": ""
+        },
+        "zh": {
+          "verdict": "error",
+          "template": ""
+        }
+      }
+    },
+    "delta_signature": {},
+    "templates": {},
+    "captured": 1
+  },
+  "limits": {
+    "max_output_tokens": 0,
+    "context_window": 0,
+    "thinking_budget_behavior": "",
+    "temperature_entropy": 0.0
+  }
+}

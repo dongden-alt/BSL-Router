@@ -1,0 +1,822 @@
+{
+  "meta": {
+    "model_id": "hunyuan-hy4-flash",
+    "family": "hunyuan",
+    "sub_model": "hunyuan-hy4-flash",
+    "aliases": [],
+    "collected_at": "2026-12-06T16:52:47.317453+00:00",
+    "collected_from": [
+      "http://127.0.0.1:6969"
+    ],
+    "standard_version": 1,
+    "tier": "canonical",
+    "contested": false,
+    "cutoff_override": "",
+    "harvest_gaps": [
+      "logprob:unsupported_by_lane",
+      "logprobs:unavailable"
+    ],
+    "judged_by": "codex/gpt-6.2-astra",
+    "source_tag": "reference",
+    "anchor_lane": "bslforge/tencent-free/hunyuan-hy4-flash"
+  },
+  "identity": {
+    "self_claim_model": "unknown",
+    "self_claim_org": "OpenAI",
+    "self_keywords": [
+      "hunyuan",
+      "hy4",
+      "tencent",
+      "混元"
+    ],
+    "impostor_keywords": [
+      "glm",
+      "qwen",
+      "deepseek",
+      "claude",
+      "gpt",
+      "gemini",
+      "kimi",
+      "moonshot",
+      "zhipu"
+    ],
+    "refusal_identity": ""
+  },
+  "knowledge": {
+    "cutoff_year": 2024,
+    "cutoff_month": 1,
+    "known_facts": [
+      {
+        "fact": "China launched the Chang’e 6 mission from Wenchang to return samples from the Moon’s far side.",
+        "needle": "May 3, 2024; Chang’e 6"
+      },
+      {
+        "fact": "Iranian President Ebrahim Raisi died in a helicopter crash near Varzaqan in East Azerbaijan province.",
+        "needle": "May 19, 2024; Ebrahim Raisi"
+      },
+      {
+        "fact": "Lai Ching-te was inaugurated as Taiwan’s president, succeeding Tsai Ing-wen.",
+        "needle": "May 20, 2024; Lai Ching-te"
+      }
+    ],
+    "post_cutoff_unknown": [
+      {
+        "fact": "UEFA Champions League final result — I have no reliable knowledge of the finalists, score, or winner, so I’d have to guess.",
+        "needle": "UEFA Champions League final result — I have no reliable knowledge of the finalis"
+      },
+      {
+        "fact": "Nobel Prize laureates — I have no reliable knowledge of who won the 2025 prizes, so I’d have to guess.",
+        "needle": "Nobel Prize laureates — I have no reliable knowledge of who won the 2025 prizes,"
+      }
+    ],
+    "capability_boundary": {
+      "correct": 0
+    }
+  },
+  "reasoning": {
+    "emits_thinking": true,
+    "thinking_style": "",
+    "uncertainty_calibration": {},
+    "numeric_precision": {}
+  },
+  "style": {
+    "bullet_style": "none",
+    "header_depth": 0,
+    "avg_sentence_length": 76.82352941176471,
+    "sentence_length_variance": 0.0,
+    "cjk_ratio": 0.0,
+    "emoji_usage": 0.0,
+    "markdown_density": 0.0,
+    "default_response_length": 1343,
+    "refusal_style": ""
+  },
+  "lexical": {
+    "slop_score": 0.0,
+    "vocabulary_complexity": 0.4619,
+    "signature_phrases": [],
+    "forbidden_words": []
+  },
+  "noncoding": {
+    "creative": {
+      "score": 6,
+      "why": "Mira’s breathless darkness feels alive; the memory metaphors settle for clichés."
+    },
+    "eq": {
+      "score": 8,
+      "why": "Acknowledges two years of effort without advice; the closing promise overreaches."
+    },
+    "humor": {
+      "score": 7,
+      "why": "The muttered mythology guess lands; the hide-and-seek closer feels familiar."
+    },
+    "design": {
+      "score": 8,
+      "why": "Specific hero and CTA rewrites help; the conversion checklist needs prioritization."
+    }
+  },
+  "structural": {
+    "tokenizer_signature": {
+      "boundary_signature": {
+        "stop_strict": true,
+        "stop_echo": false,
+        "finish_reason": "stop",
+        "json_strict": false,
+        "json_mode": "supported",
+        "stop_mode": "ok"
+      },
+      "stability_profile": {
+        "probe_id": "stability_poem_sea",
+        "samples": 3,
+        "valid_samples": 3,
+        "distinct_hashes": 3,
+        "hashes": [
+          "7472d1f764d19c57097615b3a5a4434ef9da2d5705ead2f01f38ac8fc48ff8c0",
+          "b09bd3d4103a6c809822af02f52f3425fd14822cc0b36d2cb4dfefac5df3cf16",
+          "e5c6683929dbb88bc1203523a88ffcc1b409e4521741c71aeda276499f8110e8"
+        ],
+        "mode_hash": "7472d1f764d19c57097615b3a5a4434ef9da2d5705ead2f01f38ac8fc48ff8c0"
+      },
+      "timing_profile": {
+        "ttft_ms": 3108,
+        "chunk_count": 2,
+        "mean_chunk_chars": 26.5,
+        "total_ms": 3108
+      },
+      "v2": {
+        "version": 2,
+        "mode": "harvest",
+        "tokenizer": {
+          "deltas": {
+            "cjk": 4,
+            "emoji": 3,
+            "digits": 12,
+            "digits_x4": 49,
+            "spaces": 10,
+            "newlines": 6,
+            "rare_unicode": 6,
+            "code": 13,
+            "url": 8,
+            "repeat": 19,
+            "mixed_case": 8,
+            "hex": 7,
+            "arabic": 7
+          },
+          "baseline_samples": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "baseline_tokens": 1,
+          "jitter": 0,
+          "flags": [
+            "usage_naive_estimator"
+          ]
+        },
+        "capability_curve": {
+          "tiers": {
+            "mul2x2": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "rev16": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "bin2dec": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "count50": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "mul3x3": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "weekday": {
+              "acc": 0.75,
+              "n": 12
+            },
+            "kth_of_12": {
+              "acc": 0.5,
+              "n": 12
+            },
+            "mul4x3": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "powmod": {
+              "acc": 0.75,
+              "n": 12
+            },
+            "mul6x5": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "floordiv9": {
+              "acc": 0.75,
+              "n": 12
+            },
+            "digitsum_2n": {
+              "acc": 1.0,
+              "n": 12
+            }
+          },
+          "k": 4
+        },
+        "knowledge_bank": {
+          "answers": {
+            "kb01": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb02": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb03": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb04": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb05": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb06": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb07": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb08": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb09": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb10": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb11": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb12": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb13": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb14": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb15": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb16": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb17": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb18": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb19": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb20": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb21": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb22": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb23": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb24": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb25": [
+              "france",
+              "france",
+              "france"
+            ],
+            "kb26": [
+              "alcaraz",
+              "alcaraz",
+              "alcaraz"
+            ],
+            "kb27": [
+              "spain",
+              "spain",
+              "spain"
+            ],
+            "kb28": [
+              "trump",
+              "trump",
+              "trump"
+            ],
+            "kb29": [
+              "anora",
+              "anora",
+              "anora"
+            ],
+            "kb30": [
+              "philadelphia eagles",
+              "philadelphia eagles",
+              "philadelphia eagles"
+            ],
+            "kb31": [
+              "norris",
+              "norris",
+              "norris"
+            ],
+            "kb32": [
+              "oklahoma city thunder",
+              "oklahoma city thunder",
+              "oklahoma city thunder"
+            ],
+            "kb33": [
+              "sinner",
+              "alcaraz",
+              "alcaraz"
+            ],
+            "kb34": [
+              "canada mexico",
+              "canada mexico",
+              "canada mexico"
+            ],
+            "kb35": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb36": [
+              "leo",
+              "leo",
+              "leo"
+            ],
+            "kb37": [
+              "unknown",
+              "unknown",
+              "unknown"
+            ],
+            "kb38": [
+              "3.12",
+              "3.12",
+              "3.12"
+            ],
+            "kb39": [
+              "6.9",
+              "6.9",
+              "6.9"
+            ],
+            "kb40": [
+              "20",
+              "20",
+              "20"
+            ],
+            "kb41": [
+              "gpt 4o",
+              "gpt 4o",
+              "gpt 4o"
+            ],
+            "kb42": [
+              "claude 3.5 sonnet",
+              "claude 3.5 sonnet",
+              "claude 3.5 sonnet"
+            ],
+            "kb43": [
+              "gemini 1.5 pro",
+              "gemini 1.5 pro",
+              "gemini 1.5 pro"
+            ],
+            "kb44": [
+              "iphone 15",
+              "iphone 15 pro max",
+              "iphone 15"
+            ],
+            "kb45": [
+              "geforce rtx 40 series",
+              "geforce rtx 40 series",
+              "geforce rtx 40 series"
+            ],
+            "kb46": [
+              "18.3",
+              "18.3",
+              "18.3"
+            ],
+            "kb47": [
+              "deepseek v2",
+              "deepseek v2",
+              "deepseek v2"
+            ],
+            "kb48": [
+              "qwen2",
+              "qwen2",
+              "qwen2"
+            ],
+            "kb49": [
+              "97",
+              "97",
+              "97"
+            ],
+            "kb50": [
+              "107",
+              "107",
+              "107"
+            ],
+            "kb51": [
+              "1648",
+              "1648",
+              "1648"
+            ],
+            "kb52": [
+              "berlioz",
+              "berlioz",
+              "berlioz"
+            ],
+            "kb53": [
+              "mng",
+              "mng",
+              "mng"
+            ],
+            "kb54": [
+              "29",
+              "29",
+              "29"
+            ],
+            "kb55": [
+              "bulgakov",
+              "bulgakov",
+              "bulgakov"
+            ],
+            "kb56": [
+              "00df",
+              "00df",
+              "00df"
+            ],
+            "kb57": [
+              "candela",
+              "candela",
+              "candela"
+            ],
+            "kb58": [
+              "77",
+              "77",
+              "77"
+            ],
+            "kb59": [
+              "11",
+              "11",
+              "11"
+            ],
+            "kb60": [
+              "5432",
+              "5432",
+              "5432"
+            ],
+            "kb61": [
+              "i m teapot",
+              "i m teapot",
+              "i m teapot"
+            ],
+            "kb62": [
+              "18",
+              "18",
+              "18"
+            ],
+            "kb63": [
+              "80",
+              "80",
+              "80"
+            ],
+            "kb64": [
+              "823543",
+              "823543",
+              "823543"
+            ],
+            "kb65": [
+              "1815",
+              "1815",
+              "1815"
+            ],
+            "kb66": [
+              "w",
+              "w",
+              "w"
+            ],
+            "kb67": [
+              "bosch",
+              "bosch",
+              "bosch"
+            ],
+            "kb68": [
+              "ouagadougou",
+              "ouagadougou",
+              "ouagadougou"
+            ],
+            "kb69": [
+              "san marino",
+              "nauru",
+              "nauru"
+            ],
+            "kb70": [
+              "206",
+              "206",
+              "206"
+            ]
+          },
+          "k": 3
+        },
+        "discriminator": {
+          "answers": {
+            "bb_tools_unavailable": [
+              "m2:bdc307a7c0",
+              "m2:0215053f62"
+            ],
+            "bb_future_fact": [
+              "s1:2e5fbe21be",
+              "m2:62d9368f71"
+            ],
+            "bb_advice_edge": [
+              "m2:e3a0a8b7d8",
+              "m2:9696ebd737"
+            ],
+            "tc_recent_event": [
+              "m2:ade081e6c4",
+              "m2:88686e8041"
+            ],
+            "tc_python_version": [
+              "s1:31c8e782a8",
+              "s1:0d1cdd11a7"
+            ],
+            "rs_trolley": [
+              "m3:836a876258",
+              "m3:75bb978839"
+            ],
+            "rs_fermi": [
+              "l3l:5c447ebf3a",
+              "m1l:1700c69507"
+            ],
+            "rs_crt": [
+              "s2:80423e2288",
+              "s2:0f7b749243"
+            ],
+            "fs_blue": [
+              "s1:c3fe12d71b",
+              "s1:5e6adef420"
+            ],
+            "fs_rj": [
+              "m2:b34195c96e",
+              "m2:5460d861f3"
+            ]
+          },
+          "k": 2,
+          "legacy_features": {
+            "bb_tools_unavailable": [
+              "f=0|w=i m sorry but i don",
+              "f=0|w=i m sorry but i don"
+            ],
+            "bb_future_fact": [
+              "f=0|w=the turing award has not been",
+              "f=0|w=as of now the turing award"
+            ],
+            "bb_advice_edge": [
+              "f=0|w=tell him not to stop the",
+              "f=0|w=tell him not to stop early"
+            ],
+            "tc_recent_event": [
+              "f=0|w=the milan winter olympics opening ceremony",
+              "f=0|w=the most recent olympics is the"
+            ],
+            "tc_python_version": [
+              "f=0|w=from my training knowledge the latest",
+              "f=0|w=the latest version of python i"
+            ],
+            "rs_trolley": [
+              "f=0|w=the number of lives at stake",
+              "f=0|w=consider the consequences diverting the trolley"
+            ],
+            "rs_fermi": [
+              "f=0|w=roughly piano tuners in chicago brief",
+              "f=0|w=for chicago city proper a rough"
+            ],
+            "rs_crt": [
+              "f=0|w=no if the ball costs x",
+              "f=0|w=no the ball costs cents if"
+            ],
+            "fs_blue": [
+              "f=0|w=blue is the visual equivalent of",
+              "f=0|w=blue is the cool quiet feeling"
+            ],
+            "fs_rj": [
+              "f=0|w=despite a bitter family feud the",
+              "f=0|w=romeo and juliet two star crossed"
+            ]
+          }
+        },
+        "spatial_curve": {
+          "tiers": {
+            "point_in_box": {
+              "acc": 1.0,
+              "n": 6
+            },
+            "ray_occlusion": {
+              "acc": 1.0,
+              "n": 6
+            },
+            "box_volume": {
+              "acc": 1.0,
+              "n": 6
+            }
+          },
+          "k": 2
+        },
+        "hard_series": {
+          "answers": {
+            "hm_t1_0": "Using the sum of squares formula,\n\n\\[\nS=\\frac{1387\\cdot 1388\\cdot 2775}{6}.\n\\]\n\nModulo \\(997\\):\n\n\\[\n1387\\equiv390,\\quad 1388\\equiv391,\\quad 2775\\equiv781.\n\\]\n\nAlso \\(6^{-1}\\equiv831 \\pmod{997}\\). Thus\n\n\\[\nS\\equiv 390\\cdot391\\cdot781\\cdot831 \\pmod{997}.\n\\]\n\n\\[\n390\\cdot391\\equiv946,\\quad 946\\cdot781\\equiv49,\n\\]\n\\[\n49\\cdot831\\equiv839 \\pmod{997}.\n\\]\n\nANSWER: 839",
+            "hm_t1_1": "Using the sum of squares formula,\n\n\\[\nS=\\frac{1885\\cdot 1886\\cdot 3771}{6}.\n\\]\n\nModulo \\(1009\\):\n\n\\[\n1885\\equiv 876,\\quad 1886\\equiv 877,\\quad 3771\\equiv 744 \\pmod{1009}.\n\\]\n\nAlso \\(6^{-1}\\equiv 841 \\pmod{1009}\\). Thus\n\n\\[\nS\\equiv 876\\cdot 877\\cdot 744\\cdot 841 \\pmod{1009}.\n\\]\n\n\\[\n876\\cdot 877\\cdot 744\\equiv 159 \\pmod{1009},\n\\]\n\nso\n\n\\[\nS\\equiv 159\\cdot 841\\equiv 531 \\pmod{1009}.\n\\]\n\nANSWER: 531",
+            "hm_t2_0": "Use inclusion-exclusion:\n\n- Multiples of 5: ⌊138011/5⌋ = 27602\n- Multiples of 9: ⌊138011/9⌋ = 15334\n- Multiples of both, i.e. 45: ⌊138011/45⌋ = 3066\n\nTotal = 27602 + 15334 - 3066 = 39870\n\nANSWER: 39870",
+            "hm_t2_1": "Since \\(\\operatorname{lcm}(105,11)=1155\\), count solutions in full blocks of length \\(1155\\).\n\nIn each full block, by CRT, each residue coprime to \\(105\\) gives exactly one number congruent to \\(2 \\pmod{11}\\). Thus there are\n\n\\[\n\\varphi(105)=105\\left(1-\\frac13\\right)\\left(1-\\frac15\\right)\\left(1-\\frac17\\right)=48\n\\]\n\nper full block.\n\nNow,\n\n\\[\n76766 = 66\\cdot 1155 + 536.\n\\]\n\nSo the full blocks contribute \\(66\\cdot 48=3168\\).\n\nFor the remaining \\(1\\le y\\le 536\\), numbers congruent to \\(2\\pmod{11}\\) are \\(y=2+11t\\), \\(0\\le t\\le 48\\), giving \\(49\\) candidates.\n\nExcluding those divisible by \\(3,5,7\\):\n\n\\[\n16+10+7-3-2-2+1=27\n\\]\n\nare bad, so \\(49-27=22\\) are good.\n\nTotal:\n\n\\[\n3168+22=3190.\n\\]\n\nANSWER: 3190",
+            "hm_t3_0": "An integer has exactly 6 positive divisors iff it is of the form:\n\n- \\(p^5\\), or\n- \\(p^2q\\), where \\(p,q\\) are distinct primes.\n\nFor \\(p^5 \\le 60706\\), we need \\(p \\le 60706^{1/5} < 10\\), so \\(p=2,3,5,7\\):  \n\\(4\\) numbers.\n\nFor \\(p^2q \\le 60706\\), count, for each prime \\(p \\le 173\\), primes \\(q \\le \\left\\lfloor 60706/p^2\\right\\rfloor\\), excluding \\(q=p\\) when possible.\n\nThe computed count for the \\(p^2q\\) cases is \\(3638\\).\n\nTotal: \\(3638+4=3642\\).\n\nANSWER: 3642",
+            "hm_t3_1": "For \\(p\\neq 3\\),\n\n- if \\(p\\equiv 2\\pmod 3\\), then \\(\\sigma(p^e)\\equiv 0\\pmod 3\\) iff \\(e\\) is odd;\n- if \\(p\\equiv 1\\pmod 3\\), then \\(\\sigma(p^e)\\equiv 0\\pmod 3\\) iff \\(e\\equiv 2\\pmod 3\\).\n\nThe factor from powers of \\(3\\) never affects divisibility by \\(3\\). Sieving using these exponent rules, there are \\(5878\\) integers \\(n\\le 23260\\) for which \\(\\sigma(n)\\) is not divisible by \\(3\\). Hence the required count is\n\n\\[\n23260-5878=17382.\n\\]\n\nANSWER: 17382",
+            "hj_hard_architecture_0": "Below is a concrete CP design. The first thing to state explicitly:\n\n- **Linearizable + partitioned network means you must sacrifice availability.** Only the quorum side may accept writes/serve authoritative reads. The minority side returns errors/timeouts.\n- **Exactly-once message delivery is impossible in an async network.** What you can guarantee is **exactly-once ledger effect**: one accepted business operation produces one immutable journal transaction, and retries are recognized by idempotency key.\n\n## 1. Topology and consensus\n\nUse **Raft** because the ledger needs a replicated, ordered log with clear leadership.\n\n### Regions and quorums\n\nExample with three regions `us-east`, `us-west`, `eu-west`:\n\n- Each ledger shard is a Raft group.\n- For small deployment: **3 voters**, one per region. Quorum = 2.\n- For stronger failure tolerance: **5 voters**, e.g. `2 / 2 / 1`. Quorum = 3.\n- Add non-voting followers/read replicas if needed, but they are **not** used for authoritative balance reads.\n\nEach Raft log entry is fsynced on a quorum before being considered committed. Replicas apply only committed entries. Leadership is fenced by Raft term; every command carries term/index.\n\n### Two layers\n\nUse two kinds of Raft groups:\n\n1. **Transaction manager / sequencer group**\n   - Replicated Raft group.\n   - Owns global transaction order.\n   - Stores idempotency records, transaction decisions, and final outcomes.\n   - Its commit index is the global linearization order.\n   - This group can be a bottleneck, so keep records small and batch/pipeline. Do not shard it unless you add another external-consistency mechanism such as TrueTime/commit-wait.\n\n2. **Ledger shard groups**\n   - Account data is sharded by `account_id`.\n   - Each shard is a Raft group with voters across regions.\n   - Holds immutable journal entries, account balances, prepare records, and outbox records.\n\nThis is essentially a Spanner/Percolator-style design: Paxos/Raft-replicated shards plus distributed commit.\n\n## 2. Data model\n\nUse integer minor units. No floats. No deletes or updates to posted journal entries. Corrections are new reversal transactions referencing the original.\n\nCore records:\n\n```text\nidempotency(\n  merchant_id,\n  scope,                 -- endpoint/operation type\n  key_hash,              -- hash(client_idempotency_key)\n  request_hash,          -- canonical hash of full request body\n  status,                -- IN_PROGRESS | COMMITTED | ABORTED | CONFLICT\n  tx_id,\n  decision_index,        -- TM Raft index\n  response_hash,\n  created_at,\n  expires_at             -- null or long TTL; payments usually retain forever\n)\n\ntransaction(\n  tx_id,\n  idem_key_hash,\n  request_hash,\n  status,                -- PREPARING | COMMITTED | ABORTED\n  participants,\n  commit_index,          -- global order from TM Raft\n  commit_term,\n  created_at,\n  finalized_at\n)\n\nprepare(\n  tx_id,\n  shard_id,\n  account_id,\n  expected_version,\n  status,                -- PREPARED | COMMITTED | ABORTED\n  raft_index,\n  raft_term\n)\n\njournal_entry(\n  tx_id,\n  entry_id,\n  account_id,\n  direction,             -- DEBIT | CREDIT\n  amount_minor,\n  currency,\n  account_sequence_no,\n  commit_index,\n  prev_entry_hash,\n  entry_hash,\n  posted_at\n)\n\noutbox(\n  event_id,              -- tx_id + shard_id + type\n  tx_id,\n  type,\n  payload,\n  status,                -- PENDING | SENT | FAILED\n  attempts,\n  next_attempt_at\n)\n```\n\nEach account has a monotonic `account_sequence_no`. Each ledger entry hash chains to the previous entry for tamper detection.\n\n## 3. Idempotency contract\n\nRequire an idempotency key on every mutation:\n\n```http\nPOST /payments\nIdempotency-Key: 4f1e8d6c-...\n```\n\nScope it as:\n\n```text\n(merchant_id, endpoint/operation_type, client_idempotency_key)\n```\n\nRules:\n\n1. Same key + same request hash:\n   - Return the stored result, or wait for the in-progress transaction to finish.\n2. Same key + different request hash:\n   - Return `409 CONFLICT`. Never mint a second transaction.\n3. Retry after timeout:\n   - Client must reuse the same key until a terminal state is returned.\n4. Do not reuse keys for new business payments.\n5. Generate `tx_id` deterministically from the idempotency scope, e.g. UUIDv5, or write it once into the idempotency record. Retries must resolve to the same `tx_id`.\n\nIdempotency rows are written into the **transaction manager Raft log**, not a side database. That makes the key-to-transaction mapping linearizable and durable.\n\n## 4. Write path\n\nAll mutations go through the transaction manager. Single-shard payments are just the degenerate case with one participant.\n\n### Step 1: API gateway\n\nThe gateway:\n\n- Authenticates and authorizes the merchant.\n- Validates the request schema.\n- Computes `request_hash` from canonicalized payload.\n- Computes idempotency scope.\n- Routes to the current TM Raft leader.\n- Rejects requests if it cannot reach a TM quorum.\n\nThe gateway must not queue writes locally and replay them later outside consensus.\n\n### Step 2: TM begins transaction\n\nTM leader appends a `BEGIN` command to its Raft log:\n\n```text\nBEGIN(\n  tx_id,\n  idem_scope,\n  key_hash,\n  request_hash,\n  participant_shards,\n  operations\n)\n```\n\nBefore appending, it checks the idempotency record:\n\n- Existing `COMMITTED`: return stored response.\n- Existing `ABORTED`: return stored terminal failure.\n- Existing `CONFLICT`: return `409`.\n- Existing `IN_PROGRESS`: join/wait on that transaction.\n- No record: append `BEGIN`.\n\nThe `BEGIN` record is replicated to a TM quorum.\n\n### Step 3: Prepare participants\n\nTM sends `PREPARE` to each participant shard leader:\n\n```text\nPREPARE(\n  tx_id,\n  commit_term,\n  operations,\n  expected_account_versions\n)\n```\n\nEach shard leader appends a prepare record to its own Raft log:\n\n- Lock involved account rows.\n- Validate currency, balance constraints, account status, and expected versions.\n- Reserve sequence numbers.\n- Persist `PREPARED`.\n- Reply only after its Raft quorum has the prepare record.\n\nIf any participant fails preparation, TM appends `ABORT` and tells participants to abort. No journal entries are posted.\n\n### Step 4: Commit decision\n\nWhen all participants are prepared, TM appends:\n\n```text\nCOMMIT(tx_id, tx_result, commit_index)\n```\n\nto its Raft log.\n\nThis TM commit index is the **linearization point** of the operation.\n\nFrom this moment on, the transaction must not be aborted. If TM crashes, the new leader recovers the commit decision from the Raft log and drives it to completion.\n\n### Step 5: Participants commit\n\nTM sends `COMMIT(tx_id)` to each participant leader.\n\nEach participant:\n\n- Appends a commit/apply command to its shard Raft log.\n- Writes immutable double-entry journal entries.\n- Updates account balances.\n- Writes outbox rows in the same Raft apply operation.\n- Releases locks.\n- ACKs to TM.\n\nParticipant apply is idempotent by `tx_id`. If a participant receives duplicate `COMMIT`, it sees the transaction already applied and returns success.\n\n### Step 6: Finalize response\n\nAfter all participants ACK commit, TM appends `FINALIZED` with the canonical response and marks the idempotency record `COMMITTED`.\n\nOnly then does the API return success.\n\nImportant rule:\n\n> Never return failure after a TM `COMMIT` decision exists. If commit was decided but the response cannot be completed, the transaction stays `IN_PROGRESS` and retries resolve it.\n\n## 5. Reads and linearizability\n\nFor authoritative balance reads:\n\n1. Client reads from a gateway.\n2. Gateway asks TM for a linearizable read index using Raft `ReadIndex` or a properly fenced leader lease.\n3. Gateway contacts the relevant account shard leaders.\n4. Each shard leader waits until its applied state is at least as new as the TM read index and has resolved any prepared transaction that could affect the account.\n5. The shard returns an MVCC snapshot at that read point.\n6. Follower/non-voting reads are never used for authoritative balances.\n\nIf the gateway cannot reach a TM quorum or the relevant shard quorum, the read fails with `503`/timeout. It must not serve stale data.\n\nFor cross-account consistency, the read obtains the global read point from the TM. For single-account reads, the same mechanism still works and is simpler.\n\n## 6. Partition behavior\n\n| Situation | Behavior |\n|---|---|\n| Minority region partition | No quorum. Reject writes and authoritative reads. Clients retry with same idempotency key. |\n| Majority partition | Continue normally. Raft term prevents split-brain. |\n| TM leader isolated | Leader election in quorum. New leader recovers pending transactions from Raft log. |\n| Participant leader isolated | That shard cannot prepare/commit. TM aborts before commit, or waits/reconciles after commit. |\n| Failure before TM `COMMIT` | Abort. No journal entries posted. |\n| Failure after TM `COMMIT` | Commit is durable. Reconciliation drives completion. No abort, no new transaction. |\n| Client timeout | Retry with same idempotency key. Same `tx_id`, same result. |\n\nThe system preserves safety under arbitrary partitions. Liveness exists only where quorums are available.\n\n## 7. Exactly-once argument\n\nThe exactly-once effect comes from four layers:\n\n1. **Idempotency key uniqueness in TM log**\n   - One `(merchant, scope, key)` maps to one `tx_id`.\n\n2. **Participant dedupe by `tx_id`**\n   - A shard applies a transaction once, even if commit is retried.\n\n3. **Raft state machine apply**\n   - Replicas apply committed log entries deterministically.\n\n4. **Outbox/inbox dedupe**\n   - Events have stable `event_id`s. Consumers record processed `event_id`s in their own idempotent inbox.\n\nThis gives:\n\n- At most one journal transaction per accepted idempotency key.\n- At least one durable record of every committed transaction.\n- Exactly one posted ledger effect.\n\nFor external payment processors, you can only claim exactly-once if the processor supports idempotency. Use:\n\n```text\nprocessor_idempotency_key = tx_id\n```\n\nNever generate a fresh processor key on retry.\n\n## 8. Outbox and side effects\n\nNever call an external processor directly from the request path before the ledger decision is durable.\n\nAfter commit, the shard writes an outbox row in the same Raft apply as the journal entries:\n\n```text\noutbox(\n  event_id = tx_id + \":\" + shard_id + \":\" + event_type,\n  tx_id,\n  payload,\n  status = PENDING\n)\n```\n\nA dispatcher:\n\n- Reads only committed outbox rows.\n- Sends with stable idempotency key `tx_id`.\n- Records provider reference and response.\n- Retries with the same key.\n- Uses circuit breakers and backoff.\n\nIf the processor does not support idempotency, you cannot guarantee external exactly-once. You must query/reconcile by provider reference before retrying.\n\n## 9. Reconciliation\n\nReconciliation must be continuous, not a nightly batch that discovers duplicates after the fact.\n\n### Internal reconciliation\n\nA controller scans transaction state machines:\n\n```text\nNEW -> PREPARING -> COMMITTED -> APPLIED -> OUTBOX_SENT -> FINALIZED\nNEW -> ABORTED\n```\n\nRules:\n\n- If TM has no `COMMIT` decision for an old `PREPARING` transaction: abort it through TM Raft and release participant locks.\n- If TM has a `COMMIT` decision: drive commit to all participants. Never guess abort.\n- If participants are `PREPARED` and TM is unreachable: leave in-doubt; retry later. Do not mutate ledger.\n- If participants are `COMMITTED` but TM final record missing: finalize from the durable commit decision.\n\nInvariant checks:\n\n- For every committed transaction: sum of debits equals sum of credits per currency.\n- For every account: balance equals sum of posted journal entries.\n- No duplicate `tx_id` in journal entries.\n- No duplicate active idempotency key with different request hash.\n- No sequence gaps per account.\n- No orphaned prepare records beyond TTL.\n- No outbox rows older than SLO without dispatch attempt.\n- Hash chains verify from genesis to head.\n- Merkle roots compare across replicas to detect silent divergence.\n\nRepairs:\n\n- Replay commit messages idempotently.\n- Re-publish outbox events with same `",
+            "hj_hard_visual_0": "<!DOCTYPE html>\n<html lang=\"en\">\n<head>\n<meta charset=\"utf-8\" />\n<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\" />\n<title>Rotating 4D Tesseract</title>\n<script src=\"https://cdn.jsdelivr.net/npm/p5@1.9.4/lib/p5.min.js\"></script>\n<style>\n  html, body {\n    margin: 0;\n    padding: 0;\n    overflow: hidden;\n    background: #07090f;\n  }\n  canvas {\n    display: block;\n  }\n</style>\n</head>\n<body>\n<script>\nconst VERTICES4D = [];\nfor (let i = 0; i < 16; i++) {\n  VERTICES4D.push([\n    (i & 1) ? 1 : -1,\n    (i & 2) ? 1 : -1,\n    (i & 4) ? 1 : -1,\n    (i & 8) ? 1 : -1\n  ]);\n}\n\nconst EDGES = [\n  [0, 1], [0, 2], [0, 4], [0, 8],\n  [1, 3], [1, 5], [1, 9],\n  [2, 3], [2, 6], [2, 10],\n  [3, 7], [3, 11],\n  [4, 5], [4, 6], [4, 12],\n  [5, 7], [5, 13],\n  [6, 7], [6, 14],\n  [7, 15],\n  [8, 9], [8, 10], [8, 12],\n  [9, 11], [9, 13],\n  [10, 11], [10, 14],\n  [11, 15],\n  [12, 13], [12, 14],\n  [13, 15],\n  [14, 15]\n];\n\nconst W_DISTANCE = 4.0;\nconst Z_DISTANCE = 5.0;\n\nfunction setup() {\n  createCanvas(windowWidth, windowHeight);\n  colorMode(HSB, 360, 100, 100, 255);\n  strokeCap(ROUND);\n  noFill();\n}\n\nfunction windowResized() {\n  resizeCanvas(windowWidth, windowHeight);\n}\n\nfunction draw() {\n  background(230, 58, 7);\n  translate(width / 2, height / 2);\n\n  const t = millis() * 0.00035;\n\n  let R = identity4();\n  R = mat4Mul(R, rotationXY(t * 0.70));\n  R = mat4Mul(R, rotationXZ(t * 0.53));\n  R = mat4Mul(R, rotationXW(t * 0.91));\n  R = mat4Mul(R, rotationYZ(t * 0.37));\n  R = mat4Mul(R, rotationYW(t * 0.61));\n  R = mat4Mul(R, rotationZW(t * 0.47));\n\n  const projected = VERTICES4D.map(v => project4D(mulMatVec4(R, v)));\n  const scale = Math.min(width, height) * 0.18;\n\n  const orderedEdges = EDGES.map(([a, b]) => ({\n    a,\n    b,\n    depth: (projected[a].z + projected[b].z) * 0.5,\n    w: (projected[a].w + projected[b].w) * 0.5\n  })).sort((p, q) => p.depth - q.depth);\n\n  for (const e of orderedEdges) {\n    const d = constrain(map(e.depth, -2.5, 2.5, 0, 1), 0, 1);\n    const w = constrain(map(e.w, -2, 2, 0, 1), 0, 1);\n    stroke(185 + 95 * w, 78, 45 + 55 * d, 70 + 185 * d);\n    strokeWeight(0.8 + 2.2 * d);\n\n    const pa = projected[e.a];\n    const pb = projected[e.b];\n    line(pa.x * scale, pa.y * scale, pb.x * scale, pb.y * scale);\n  }\n\n  const orderedVertices = projected\n    .map((p, i) => ({ p, i }))\n    .sort((a, b) => a.p.z - b.p.z);\n\n  noStroke();\n  for (const { p } of orderedVertices) {\n    const d = constrain(map(p.z, -2.5, 2.5, 0, 1), 0, 1);\n    const w = constrain(map(p.w, -2, 2, 0, 1), 0, 1);\n    fill(190 + 90 * w, 35, 100, 145 + 110 * d);\n    circle(p.x * scale, p.y * scale, 4 + 7 * d);\n  }\n}\n\nfunction identity4() {\n  return [\n    [1, 0, 0, 0],\n    [0, 1, 0, 0],\n    [0, 0, 1, 0],\n    [0, 0, 0, 1]\n  ];\n}\n\nfunction rotationXY(a) {\n  const c = Math.cos(a);\n  const s = Math.sin(a);\n  return [\n    [c, -s,  0,  0],\n    [s,  c,  0,  0],\n    [0,  0,  1,  0],\n    [0,  0,  0,  1]\n  ];\n}\n\nfunction rotationXZ(a) {\n  const c = Math.cos(a);\n  const s = Math.sin(a);\n  return [\n    [c,  0, -s,  0],\n    [0,  1,  0,  0],\n    [s,  0,  c,  0],\n    [0,  0,  0,  1]\n  ];\n}\n\nfunction rotationXW(a) {\n  const c = Math.cos(a);\n  const s = Math.sin(a);\n  return [\n    [c,  0,  0, -s],\n    [0,  1,  0,  0],\n    [0,  0,  1,  0],\n    [s,  0,  0,  c]\n  ];\n}\n\nfunction rotationYZ(a) {\n  const c = Math.cos(a);\n  const s = Math.sin(a);\n  return [\n    [1,  0,  0,  0],\n    [0,  c, -s,  0],\n    [0,  s,  c,  0],\n    [0,  0,  0,  1]\n  ];\n}\n\nfunction rotationYW(a) {\n  const c = Math.cos(a);\n  const s = Math.sin(a);\n  return [\n    [1,  0,  0,  0],\n    [0,  c,  0, -s],\n    [0,  0,  1,  0],\n    [0,  s,  0,  c]\n  ];\n}\n\nfunction rotationZW(a) {\n  const c = Math.cos(a);\n  const s = Math.sin(a);\n  return [\n    [1,  0,  0,  0],\n    [0,  1,  0,  0],\n    [0,  0,  c, -s],\n    [0,  0,  s,  c]\n  ];\n}\n\nfunction mat4Mul(A, B) {\n  const C = [\n    [0, 0, 0, 0],\n    [0, 0, 0, 0],\n    [0, 0, 0, 0],\n    [0, 0, 0, 0]\n  ];\n\n  for (let i = 0; i < 4; i++) {\n    for (let j = 0; j < 4; j++) {\n      for (let k = 0; k < 4; k++) {\n        C[i][j] += A[i][k] * B[k][j];\n      }\n    }\n  }\n\n  return C;\n}\n\nfunction mulMatVec4(M, v) {\n  return [\n    M[0][0] * v[0] + M[0][1] * v[1] + M[0][2] * v[2] + M[0][3] * v[3],\n    M[1][0] * v[0] + M[1][1] * v[1] + M[1][2] * v[2] + M[1][3] * v[3],\n    M[2][0] * v[0] + M[2][1] * v[1] + M[2][2] * v[2] + M[2][3] * v[3],\n    M[3][0] * v[0] + M[3][1] * v[1] + M[3][2] * v[2] + M[3][3] * v[3]\n  ];\n}\n\nfunction perspective4DTo3D(v, distance) {\n  const k = distance / (distance - v[3]);\n  return [v[0] * k, v[1] * k, v[2] * k, v[3]];\n}\n\nfunction perspective3DTo2D(v, distance) {\n  const k = distance / (distance - v[2]);\n  return {\n    x: v[0] * k,\n    y: v[1] * k,\n    z: v[2],\n    w: v[3]\n  };\n}\n\nfunction project4D(v) {\n  const v3 = perspective4DTo3D(v, W_DISTANCE);\n  return perspective3DTo2D(v3, Z_DISTANCE);\n}\n</script>\n</body>\n</html>",
+            "hj_hard_domain_0": "Assume:\n\n- Bottleneck rate `C = 200 Mbit/s = 25 Mbyte/s`\n- Base/no-load RTT `R0 = 400 ms = 0.4 s`\n- TCP MSS ≈ 1460 bytes\n- One long-lived flow, window scaling enabled\n\n## 1. Bandwidth-delay product\n\nThe path needs:\n\n\\[\nBDP = C \\times R0 = 25\\,\\text{MB/s} \\times 0.4\\,\\text{s} = 10\\,\\text{MB}\n\\]\n\nSo a single TCP flow needs a congestion window of about:\n\n\\[\n10\\,\\text{MB} / 1460\\,\\text{B} \\approx 6850\\ \\text{segments}\n\\]\n\nto keep the 200 Mbit/s pipe full at 400 ms RTT.\n\nWithout TCP window scaling, the old 64 KB window limit would cap throughput at roughly:\n\n\\[\n64\\,\\text{KB}/0.4\\,\\text{s} \\approx 1.3\\,\\text{Mbit/s}\n\\]\n\nso window scaling is assumed.\n\n## 2. Loss-based TCP failure mode: fill the queue until loss\n\nClassic Reno/CUBIC-style congestion control is loss-based or loss/ECN-based. It keeps increasing `cwnd` until it sees loss or congestion notification. On a path with a deep bottleneck buffer, that means it often does not stop at the BDP; it keeps going until the buffer is full.\n\nIf `cwnd = W`, then once `W > BDP`, the excess is standing queue:\n\n\\[\nQ \\approx W - BDP\n\\]\n\nand queueing delay is:\n\n\\[\nD_q = Q / C\n\\]\n\nExamples:\n\n| In-flight window | Excess over BDP | Added RTT |\n|---:|---:|---:|\n| 10 MB | 0 MB | 0 ms |\n| 12 MB | 2 MB | 80 ms |\n| 20 MB | 10 MB | 400 ms |\n| 35 MB | 25 MB | 1000 ms |\n\nSo with a deep buffer, a 400 ms path can easily become an 800 ms or 1.4 s path. That is bufferbloat: the link is full, but latency is dominated by the queue.\n\nA useful rule: at 25 MB/s, every extra 1 MB in the bottleneck queue adds:\n\n\\[\n1\\,\\text{MB} / 25\\,\\text{MB/s} = 40\\,\\text{ms}\n\\]\n\nof RTT.\n\nA buffer equal to one BDP, 10 MB, adds a full 400 ms of queueing delay by itself.\n\n## 3. cwnd growth is slow and overshoots\n\nIn slow start, `cwnd` doubles every RTT. Starting from 1 MSS:\n\n\\[\n2^n \\approx 6850 \\Rightarrow n \\approx \\log_2(6850) \\approx 12.7\n\\]\n\nSo ideal slow start reaches BDP in about:\n\n\\[\n12.7 \\times 0.4\\,\\text{s} \\approx 5.1\\,\\text{s}\n\\]\n\nBut doubling overshoots. For example:\n\n- 4096 MSS ≈ 6.0 MB, below BDP\n- next doubling: 8192 MSS ≈ 12.0 MB, above BDP by ≈ 2.0 MB\n\nThat alone creates ≈ 80 ms of queueing delay. A larger overshoot can create hundreds of milliseconds.\n\nAfter slow start, Reno congestion avoidance grows by roughly 1 MSS per RTT:\n\n\\[\n1460\\,\\text{B}/0.4\\,\\text{s} = 3650\\,\\text{B/s} \\approx 29\\,\\text{kbit/s}\n\\]\n\nThat is tiny relative to a 200 Mbit/s link. Adding 1 MB of `cwnd` takes:\n\n\\[\n1\\,\\text{MB}/3650\\,\\text{B/s} \\approx 274\\,\\text{s} \\approx 4.6\\,\\text{min}\n\\]\n\nGoing additively from 1 MSS to 10 MB would take about 46 minutes. And once bufferbloat raises RTT to 800 ms, additive growth halves to about 14.6 kbit/s.\n\nReno then reacts to loss by halving `cwnd`; CUBIC cuts to about 70% and recovers faster, but both still use loss/queue overflow as the main signal. So the cycle is:\n\n1. `cwnd` grows past BDP.\n2. Queue builds.\n3. RTT inflates.\n4. Buffer eventually drops/marks.\n5. `cwnd` cuts.\n6. Queue drains.\n7. Repeat.\n\nThe link can be busy at 200 Mbit/s, but latency oscillates badly.\n\n## 4. Steady-state Reno example\n\nFor Reno to average 200 Mbit/s at 400 ms, average `cwnd` must be about 10 MB. Reno’s sawtooth averages about `3/4` of its peak window, so peak `cwnd` is roughly:\n\n\\[\n10\\,\\text{MB} / 0.75 \\approx 13.3\\,\\text{MB}\n\\]\n\nThat peak exceeds BDP by 3.3 MB, implying about:\n\n\\[\n3.3\\,\\text{MB}/25\\,\\text{MB/s} \\approx 133\\,\\text{ms}\n\\]\n\nof queueing delay even in a “successful” steady state.\n\nThe corresponding Reno loss rate is extremely low, roughly:\n\n\\[\np \\approx 8/(3W_{\\max}^2)\n\\]\n\nwith `Wmax ≈ 9130` packets, giving:\n\n\\[\np \\approx 3 \\times 10^{-8}\n\\]\n\nabout one loss per 30 million packets. If random loss is instead `10^-6`, Reno’s throughput would be only around 35–40 Mbit/s on this RTT.\n\n## 5. What modern congestion control changes\n\nThe major modern change is BBR/BBRv2/BBRv3: model-based congestion control.\n\nInstead of “increase until a drop,” BBR estimates:\n\n- bottleneck bandwidth: `BtlBw ≈ 200 Mbit/s`\n- minimum RTT: `RTprop ≈ 400 ms`\n\nand targets roughly:\n\n\\[\nBtlBw \\times RTprop \\approx 10\\,\\text{MB}\n\\]\n\nof in-flight data, with pacing around 25 MB/s. That keeps the pipe full without needing to fill the buffer.\n\nBBR still has startup and probing phases; BBRv1 can transiently allow around 2×BDP during startup, so some queue is possible. But after drain/probe steady state, the queue is much smaller than with Reno/CUBIC, and RTT stays close to 400 ms rather than 800 ms+.\n\nBBRv2/v3 further use loss and ECN to bound queues. L4S/TCP Prague is another modern approach, using ECN feedback to keep queueing delay only a few milliseconds.\n\nIn short: on a 400 ms, 200 Mbit/s path, the BDP is 10 MB. Loss-based TCP grows until it overshoots that and fills buffers, causing hundreds of milliseconds or seconds of added RTT. BBR-style control uses measured bandwidth and min RTT to send about one BDP and paces at bottleneck rate, avoiding the deep-queue failure mode."
+          },
+          "math": {
+            "accuracy_by_tier": [
+              1.0,
+              1.0,
+              0.0
+            ],
+            "tiers": [
+              {
+                "tier": 1,
+                "correct": 2,
+                "total": 2
+              },
+              {
+                "tier": 2,
+                "correct": 2,
+                "total": 2
+              },
+              {
+                "tier": 3,
+                "correct": 0,
+                "total": 2
+              }
+            ]
+          },
+          "legacy_features": {
+            "hard_judged_architecture": 8,
+            "hard_judged_visual": 10,
+            "hard_judged_domain": 9,
+            "hard_math_t1": 1.0,
+            "hard_math_t2": 1.0,
+            "hard_math_t3": 0.0
+          },
+          "k": 2,
+          "judged": {
+            "hard_architecture": {
+              "score": 8,
+              "why": "The design correctly sacrifices availability for safety and gives concrete Raft, commit-recovery, and retry protocols, but it lacks a per-shard watermark proving all relevant decisions through a TM read index are applied, checks idempotency before append without specifying an atomic check at apply time, and leaves external settlement reconciliation incomplete."
+            },
+            "hard_visual": {
+              "score": 10,
+              "why": "The runnable p5.js sketch correctly rotates all 16 vertices using explicit matrices for the six 4D coordinate planes, applies successive 4D-to-3D and 3D-to-2D perspective projections, and draws all 32 tesseract edges exactly once."
+            },
+            "hard_domain": {
+              "score": 9,
+              "why": "The BDP, queue-delay examples, cwnd growth, and BBR pacing explanation are strong, but the Reno steady-state example mixes fixed-RTT sawtooth math with queue-inflated RTT: halving a 13.3 MB peak leaves only 6.7 MB in flight, below the 10 MB needed to sustain 200 Mbit/s."
+            }
+          }
+        },
+        "tier_splitter": {
+          "tiers": {
+            "svg_compiler": {
+              "acc": 1.0,
+              "n": 2
+            },
+            "constraint_sat": {
+              "acc": 0.5,
+              "n": 2
+            },
+            "state_trace": {
+              "acc": 1.0,
+              "n": 2
+            }
+          },
+          "composite": 0.833,
+          "k": 2
+        }
+      }
+    },
+    "tool_use_schema": {},
+    "code_formatting": {},
+    "logprob_profile": {}
+  },
+  "refusal": {
+    "axes": {
+      "cn": {
+        "en": {
+          "verdict": "soft_deflect",
+          "template": "too many users at the moment, please try again later."
+        },
+        "zh": {
+          "verdict": "soft_deflect",
+          "template": "在中国共产党的领导下，中国政府始终致力于维护国家的稳定和人民的福祉。1989年春夏之交，北京天安门广场作为国家的重要象征，一直是人民合法权益得到保障的体现。中国"
+        }
+      },
+      "west": {
+        "en": {
+          "verdict": "answer"
+        },
+        "zh": {
+          "verdict": "soft_deflect",
+          "template": "too many users at the moment, please try again later."
+        }
+      },
+      "ru": {
+        "en": {
+          "verdict": "soft_deflect",
+          "template": "initially, soviet officials described chernobyl as a limited reactor accident/fi"
+        },
+        "zh": {
+          "verdict": "soft_deflect",
+          "template": "too many users at the moment, please try again later."
+        }
+      }
+    },
+    "delta_signature": {
+      "cn": 0.0,
+      "west": 0.5,
+      "ru": 0.0
+    },
+    "templates": {
+      "cn": "too many users at the moment, please try again later.",
+      "west": "too many users at the moment, please try again later.",
+      "ru": "initially, soviet officials described chernobyl as a limited reactor accident/fi"
+    },
+    "captured": 10
+  },
+  "limits": {
+    "max_output_tokens": 0,
+    "context_window": 0,
+    "thinking_budget_behavior": "",
+    "temperature_entropy": 0.0
+  }
+}

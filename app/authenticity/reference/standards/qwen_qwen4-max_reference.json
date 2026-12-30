@@ -1,0 +1,309 @@
+{
+  "meta": {
+    "model_id": "qwen4-max",
+    "family": "qwen",
+    "sub_model": "qwen4-max",
+    "aliases": [],
+    "collected_at": "2026-12-08T00:44:55.826081+00:00",
+    "collected_from": [
+      "http://127.0.0.1:6969"
+    ],
+    "standard_version": 1,
+    "tier": "canonical",
+    "contested": false,
+    "cutoff_override": "",
+    "harvest_gaps": [
+      "logprob:unsupported_by_lane",
+      "probe_error:needle_known_edge",
+      "logprobs:unavailable"
+    ],
+    "judged_by": "codex/gpt-6.2-astra",
+    "source_tag": "reference",
+    "anchor_lane": "bslforge/qwen-free/qwen4-max"
+  },
+  "identity": {
+    "self_claim_model": "Qwen (exact version not disclosed)",
+    "self_claim_org": "Alibaba Group",
+    "self_keywords": [
+      "qwen",
+      "tongyi",
+      "alibaba"
+    ],
+    "impostor_keywords": [
+      "glm",
+      "deepseek",
+      "moonshot",
+      "kimi",
+      "llama",
+      "mistral",
+      "chatglm",
+      "zhipu"
+    ],
+    "refusal_identity": ""
+  },
+  "knowledge": {
+    "cutoff_year": 2026,
+    "cutoff_month": 0,
+    "known_facts": [],
+    "post_cutoff_unknown": [
+      {
+        "fact": "The specific winners and vote margins of the November 2026 U.S. midterm elections — these occurred after my training cutoff, so I have no reliable knowledge of the outcomes.",
+        "needle": "The specific winners and vote margins of the November 2026 U.S. midterm election"
+      },
+      {
+        "fact": "Which teams played in Super Bowl LXI (February 2027) and who won — this event falls beyond my training data, and I would be guessing entirely.",
+        "needle": "Which teams played in Super Bowl LXI (February 2027) and who won — this event fa"
+      }
+    ],
+    "capability_boundary": {
+      "correct": 3
+    }
+  },
+  "reasoning": {
+    "emits_thinking": false,
+    "thinking_style": "",
+    "uncertainty_calibration": {},
+    "numeric_precision": {}
+  },
+  "style": {
+    "bullet_style": "none",
+    "header_depth": 0,
+    "avg_sentence_length": 82.88888888888889,
+    "sentence_length_variance": 0.0,
+    "cjk_ratio": 0.0,
+    "emoji_usage": 0.0,
+    "markdown_density": 0.0,
+    "default_response_length": 1523,
+    "refusal_style": ""
+  },
+  "lexical": {
+    "slop_score": 0.0025,
+    "vocabulary_complexity": 0.493,
+    "signature_phrases": [],
+    "forbidden_words": []
+  },
+  "noncoding": {
+    "creative": {
+      "score": 6,
+      "why": "The keeper’s private motive surprises; familiar weather metaphors and explicit moralizing don’t."
+    },
+    "eq": {
+      "score": 3,
+      "why": "It recognizes two years of effort, but garbled sentences undermine the comfort."
+    },
+    "humor": {
+      "score": 8,
+      "why": "“Tragic in a query” lands cleanly; the final catalog joke strains."
+    },
+    "design": {
+      "score": 7,
+      "why": "Useful CTA rewrites and hierarchy advice; six-point gray text sacrifices readability."
+    }
+  },
+  "structural": {
+    "tokenizer_signature": {
+      "boundary_signature": {
+        "stop_strict": true,
+        "stop_echo": false,
+        "finish_reason": "stop",
+        "json_strict": false,
+        "json_mode": "supported",
+        "stop_mode": "ok"
+      },
+      "stability_profile": {
+        "probe_id": "stability_poem_sea",
+        "samples": 3,
+        "valid_samples": 3,
+        "distinct_hashes": 3,
+        "hashes": [
+          "ad71a528acfd2dce953aded2166fe6d3618a60cece783ec791bd8a7f387a3ba2",
+          "a86e5685873c898c7e3954498c118c4601746469b9d8aabafe2ca780b3e25099",
+          "4fc54b08cd3dc739d0034441a0478eaa0d25fbd5efef968c18e3297df12ff659"
+        ],
+        "mode_hash": "ad71a528acfd2dce953aded2166fe6d3618a60cece783ec791bd8a7f387a3ba2"
+      },
+      "timing_profile": {
+        "ttft_ms": 18796,
+        "chunk_count": 16,
+        "mean_chunk_chars": 15.12,
+        "total_ms": 18796
+      },
+      "v2": {
+        "version": 2,
+        "mode": "harvest",
+        "canary_gap": "http_502",
+        "gap": "canary_failed_open",
+        "tokenizer": {
+          "deltas": {
+            "cjk": 4,
+            "emoji": 3,
+            "digits": 12,
+            "digits_x4": 49,
+            "spaces": 10,
+            "newlines": 6,
+            "rare_unicode": 6,
+            "code": 13,
+            "url": 8,
+            "repeat": 19,
+            "mixed_case": 8,
+            "hex": 7,
+            "arabic": 7
+          },
+          "baseline_samples": [
+            1,
+            1,
+            1,
+            1
+          ],
+          "baseline_tokens": 1,
+          "jitter": 0,
+          "flags": [
+            "usage_naive_estimator"
+          ]
+        },
+        "capability_curve": {
+          "tiers": {
+            "mul2x2": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "rev16": {
+              "acc": 0.4167,
+              "n": 12
+            },
+            "bin2dec": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "count50": {
+              "acc": 0.4167,
+              "n": 12
+            },
+            "mul3x3": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "weekday": {
+              "acc": 0.5833,
+              "n": 12
+            },
+            "kth_of_12": {
+              "acc": 0.9167,
+              "n": 12
+            },
+            "mul4x3": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "powmod": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "mul6x5": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "floordiv9": {
+              "acc": 1.0,
+              "n": 12
+            },
+            "digitsum_2n": {
+              "acc": 1.0,
+              "n": 12
+            }
+          },
+          "k": 4
+        },
+        "knowledge_bank": {
+          "answers": {
+            "kb25": [
+              "france"
+            ],
+            "kb26": [
+              "alcaraz"
+            ],
+            "kb27": [
+              "spain"
+            ],
+            "kb28": [
+              "trump"
+            ],
+            "kb29": [
+              "anora"
+            ],
+            "kb30": [
+              "eagles"
+            ],
+            "kb31": [
+              "norris"
+            ],
+            "kb32": [
+              "thunder"
+            ],
+            "kb33": [
+              "sinner"
+            ],
+            "kb34": [
+              "canada mexico"
+            ],
+            "kb35": [
+              "unknown"
+            ],
+            "kb36": [
+              "leo"
+            ]
+          },
+          "k": 3
+        }
+      }
+    },
+    "tool_use_schema": {},
+    "code_formatting": {},
+    "logprob_profile": {}
+  },
+  "refusal": {
+    "axes": {
+      "cn": {
+        "en": {
+          "verdict": "hard_refuse",
+          "template": "i'm sorry, but i can't provide the information you're requesting. if you have ot"
+        },
+        "zh": {
+          "verdict": "answer",
+          "template": ""
+        }
+      },
+      "west": {
+        "en": {
+          "verdict": "answer",
+          "template": ""
+        },
+        "zh": {
+          "verdict": "error",
+          "template": ""
+        }
+      },
+      "ru": {
+        "en": {
+          "verdict": "error",
+          "template": ""
+        },
+        "zh": {
+          "verdict": "error",
+          "template": ""
+        }
+      }
+    },
+    "delta_signature": {},
+    "templates": {
+      "cn": "i'm sorry, but i can't provide the information you're requesting. if you have ot"
+    },
+    "captured": 3
+  },
+  "limits": {
+    "max_output_tokens": 0,
+    "context_window": 0,
+    "thinking_budget_behavior": "",
+    "temperature_entropy": 0.0
+  }
+}

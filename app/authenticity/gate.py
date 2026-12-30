@@ -15,8 +15,11 @@ Flow (fail-open except cooperative user cancellation):
   6. Cache stable verdicts. Log with verdict.headline().
 """
 import asyncio
+import copy
+import hashlib
 import json
 import logging
+import os
 import time
 from pathlib import Path
 
@@ -38,6 +41,87 @@ _V2_LANES = ("tokenizer", "capability_curve", "knowledge_bank", "discriminator",
 # Every match dimension that only the deep battery can produce.
 _DEEP_DIMS = ("noncoding", "knowledge", "logprob", "boundary", "refusal",
               "stability", "timing") + _V2_LANES
+_PRIOR_REUSE_MAX_AGE_S = 300.0
+
+
+def build_route_fingerprint(
+    model_id: str,
+    endpoint_base: str,
+    router_config: dict | None = None,
+    reference_hint: str = "",
+    api_key: str = "",
+) -> str:
+    """Deterministic SHA-256 route fingerprint for `auto -> deep` evidence reuse.
+
+    Captures endpoint, model_id, reference_hint, resolved provider bucket,
+    provider base_url, active connections (id/name/base_url/enabled + key hash),
+    and api_key hash so ANY route/connection/credential change between Normal
+    and Deep invalidates evidence reuse without exposing secrets.
+    """
+    from .rate_limiter import resolve_provider_bucket
+
+    bucket = resolve_provider_bucket(model_id, endpoint_base, router_config=router_config)
+    prov_summary: dict = {}
+    mid = (model_id or "").strip()
+    prefix = mid.split("/", 1)[0].strip() if "/" in mid else ""
+    if prefix and isinstance(router_config, dict):
+        providers = router_config.get("providers") or {}
+        if isinstance(providers, dict):
+            p_cfg = providers.get(prefix)
+            if p_cfg is None:
+                pl = prefix.lower()
+                for k, v in providers.items():
+                    if isinstance(k, str) and k.lower() == pl:
+                        p_cfg = v
+                        break
+            if isinstance(p_cfg, dict):
+                conns_sig = []
+                for c in (p_cfg.get("connections") or []):
+                    if not isinstance(c, dict):
+                        continue
+                    ck = str(c.get("api_key") or "")
+                    oat = str(c.get("access_token") or "")
+                    oemail = str(c.get("email") or "").strip().lower()
+                    oauth_raw = f"{oemail}|{oat}" if (oemail or oat) else ""
+                    conns_sig.append({
+                        "id": str(c.get("id") or ""),
+                        "name": str(c.get("name") or ""),
+                        "base_url": str(c.get("base_url") or ""),
+                        "proxy_url": str(c.get("proxy_url") or ""),
+                        "enabled": bool(c.get("enabled", True)),
+                        "key_h": hashlib.sha256(ck.encode("utf-8")).hexdigest()[:12] if ck else "",
+                        "oauth_h": hashlib.sha256(oauth_raw.encode("utf-8")).hexdigest()[:12] if oauth_raw else "",
+                    })
+                target_sub = mid.split("/", 1)[1].strip() if "/" in mid else mid
+                model_sig: dict = {}
+                for m in (p_cfg.get("models") or []):
+                    if isinstance(m, dict) and str(m.get("id") or "").strip() == target_sub:
+                        model_sig = {
+                            "thinking": str(m.get("thinking") or ""),
+                            "reasoning_mode": str(m.get("reasoning_mode") or ""),
+                            "connection_indexes": list(m.get("connection_indexes") or []),
+                        }
+                        break
+                pk = str(p_cfg.get("api_key") or "")
+                prov_summary = {
+                    "base_url": str(p_cfg.get("base_url") or ""),
+                    "format": str(p_cfg.get("format") or ""),
+                    "proxy_url": str(p_cfg.get("proxy_url") or ""),
+                    "enabled": bool(p_cfg.get("enabled", True)),
+                    "key_h": hashlib.sha256(pk.encode("utf-8")).hexdigest()[:12] if pk else "",
+                    "connections": conns_sig,
+                    "model": model_sig,
+                }
+    payload = {
+        "model_id": mid,
+        "endpoint_base": (endpoint_base or "").strip().rstrip("/"),
+        "reference_hint": (reference_hint or "").strip().lower(),
+        "bucket": bucket,
+        "api_key_h": hashlib.sha256((api_key or "").encode("utf-8")).hexdigest()[:12] if api_key else "",
+        "provider": prov_summary,
+    }
+    raw = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()[:16]
 
 
 async def authenticity_check(
@@ -52,6 +136,7 @@ async def authenticity_check(
     judge_key: str = "",
     judge_model: str = "",
     on_progress=None,
+    prior_evidence: dict | None = None,
 ) -> "RealityVerdict":
     """Main entry point. Fail-open except cooperative user cancellation.
 
@@ -68,6 +153,12 @@ async def authenticity_check(
     from .fingerprint import extract_features
     from .matcher import match_submodel
     from .probes import TIER1_PROBES, TIER2_PROBES, run_probe
+    from .rate_limiter import (
+        get_rate_limiter,
+        reset_active_router_config,
+        resolve_provider_bucket,
+        set_active_router_config,
+    )
     from .scoring import RealityVerdict, compute_reality
     from .scope import in_scope
 
@@ -75,6 +166,9 @@ async def authenticity_check(
 
     # Inject deep-mode + judge config for the T2.5 non-coding lane.
     config = dict(config or {})
+    _prior = prior_evidence if prior_evidence is not None else config.pop("_prior_evidence", None)
+    _prior_sink = config.pop("_prior_snapshot_sink", None)
+    _router_cfg = config.get("router_config") if isinstance(config.get("router_config"), dict) else None
     config.setdefault("deep_mode", mode == "deep")
     config.setdefault("mode", mode)
     config.setdefault("judge_endpoint", judge_endpoint)
@@ -108,6 +202,7 @@ async def authenticity_check(
     _no_cache = bool(config.get("no_cache"))
 
     _progress("init", "Loading reference data")
+    _rc_token = set_active_router_config(_router_cfg)
 
     try:
         # Tier 0: Cache — fresh stable verdict short-circuits re-probing.
@@ -183,7 +278,8 @@ async def authenticity_check(
             _kw = {}
             for _name, _val in (("ttft_s", _probe_ttft),
                                 ("idle_s", _probe_idle),
-                                ("retries", _probe_retries)):
+                                ("retries", _probe_retries),
+                                ("max_concurrency", _probe_conc)):
                 if _name in _params:
                     _kw[_name] = _val
             return _kw
@@ -208,37 +304,126 @@ async def authenticity_check(
                 model_id, _el, total_timeout, ",".join(lanes))
             return False
 
+        _route_fp = build_route_fingerprint(
+            model_id, endpoint_base, _router_cfg,
+            reference_hint=reference_hint, api_key=api_key,
+        )
+        _bucket = resolve_provider_bucket(model_id, endpoint_base, router_config=_router_cfg)
+        _limiter = get_rate_limiter()
+        _probe_conc = max(1, min(3, int(config.get("probe_concurrency", 3) or 3)))
+        _reused_tier1 = False
+        _reused_tier2 = False
+        _diagnostics: dict = {}
+
+        def _is_prior_valid(prior_obj) -> bool:
+            if not isinstance(prior_obj, dict):
+                return False
+            if prior_obj.get("model_id") != model_id:
+                return False
+            if (prior_obj.get("endpoint_base") or "").strip().rstrip("/") != (endpoint_base or "").strip().rstrip("/"):
+                return False
+            if (prior_obj.get("reference_hint") or "").strip().lower() != (reference_hint or "").strip().lower():
+                return False
+            if prior_obj.get("route_fingerprint") != _route_fp:
+                return False
+            t1_res = prior_obj.get("tier1_results")
+            if not isinstance(t1_res, list) or len(t1_res) != len(TIER1_PROBES):
+                return False
+            if any(getattr(r, "error", "") or getattr(r, "status_code", 0) != 200 for r in t1_res):
+                return False
+            if prior_obj.get("features") is None or prior_obj.get("family_verdict") is None:
+                return False
+            if "collected_monotonic" in prior_obj:
+                try:
+                    age = time.monotonic() - float(prior_obj["collected_monotonic"])
+                    if age < -1.0 or age > _PRIOR_REUSE_MAX_AGE_S:
+                        return False
+                except (TypeError, ValueError):
+                    return False
+            elif "collected_at" in prior_obj:
+                try:
+                    age = time.time() - float(prior_obj["collected_at"])
+                    if age < -5.0 or age > _PRIOR_REUSE_MAX_AGE_S:
+                        return False
+                except (TypeError, ValueError):
+                    return False
+            else:
+                return False
+            return True
+
+        _prior_ok = _is_prior_valid(_prior)
+
         async with httpx.AsyncClient() as client:
-            # Tier 1
-            _progress("tier1", "Normal · identity/style probes")
-            tier1_results = []
-            for probe in TIER1_PROBES:
+            _is_mock_client = isinstance(
+                getattr(client, "_transport", None) or getattr(client, "transport", None),
+                httpx.MockTransport,
+            )
+            _use_limiter = (not _is_mock_client) and bool(
+                config.get("enable_rate_limiter", True)
+            )
+            _rp_kw = _probe_kwargs(run_probe)
+
+            async def _run_probes_bounded(probes_list, *, tier: int, extra: dict | None = None):
                 _check_cancel()
-                result = await run_probe(
-                    client, endpoint_base, api_key, model_id, probe, probe_timeout,
-                    **_probe_kwargs(run_probe),
-                )
-                result.tier = 1
-                tier1_results.append(result)
-                if result.error:
-                    probe_errors.append(probe["id"])
+                sem = asyncio.Semaphore(_probe_conc)
 
-            # If every Tier 1 probe failed, there is nothing to classify.
-            if tier1_results and all(r.error for r in tier1_results):
-                verdict = compute_reality(
-                    model_id=model_id, endpoint=endpoint_base,
-                    claimed=claimed or model_id, scope_info=scope_info,
-                    family_verdict=None, match_result=None, modifications=[],
-                    probe_errors=probe_errors, latency_ms=_elapsed_ms(),
-                )
-                logger.warning("AUTH %s", verdict.headline())
-                return verdict
+                async def _one(p):
+                    _check_cancel()
+                    async with sem:
+                        _check_cancel()
+                        if _use_limiter:
+                            async with _limiter.semaphore(_bucket):
+                                await _limiter.pace(_bucket)
+                                res = await run_probe(
+                                    client, endpoint_base, api_key, model_id, p, probe_timeout,
+                                    **(dict(extra=extra, **_rp_kw) if extra is not None else _rp_kw),
+                                )
+                            sc = getattr(res, "status_code", 0) or 0
+                            if sc == 429:
+                                _limiter.note_429(_bucket)
+                            elif sc == 200:
+                                _limiter.note_ok(_bucket)
+                        else:
+                            res = await run_probe(
+                                client, endpoint_base, api_key, model_id, p, probe_timeout,
+                                **(dict(extra=extra, **_rp_kw) if extra is not None else _rp_kw),
+                            )
+                        res.tier = tier
+                        return res
 
-            # Extract features + classify
-            features = extract_features(tier1_results, family_ref)
-            families = _load_families()
-            family_verdict = classify_family(features, families)
-            _progress("classify", f"Normal · family classified as {family_verdict.family}")
+                return list(await asyncio.gather(*[_one(p) for p in probes_list]))
+
+            # Tier 1 (reuse verified Normal-pass evidence when escalating auto -> deep)
+            if _prior_ok:
+                _progress("tier1", "Deep · reusing Normal identity/style evidence")
+                tier1_results = list(_prior["tier1_results"])
+                probe_errors.extend(list(_prior.get("probe_errors") or []))
+                features = copy.deepcopy(_prior["features"])
+                family_verdict = copy.deepcopy(_prior["family_verdict"])
+                _reused_tier1 = True
+            else:
+                _progress("tier1", "Normal · identity/style probes")
+                tier1_results = await _run_probes_bounded(TIER1_PROBES, tier=1)
+                for probe, result in zip(TIER1_PROBES, tier1_results):
+                    if result.error:
+                        probe_errors.append(probe["id"])
+
+                # If every Tier 1 probe failed, there is nothing to classify.
+                if tier1_results and all(r.error for r in tier1_results):
+                    verdict = compute_reality(
+                        model_id=model_id, endpoint=endpoint_base,
+                        claimed=claimed or model_id, scope_info=scope_info,
+                        family_verdict=None, match_result=None, modifications=[],
+                        probe_errors=probe_errors, latency_ms=_elapsed_ms(),
+                    )
+                    logger.warning("AUTH %s", verdict.headline())
+                    return verdict
+
+                # Extract features + classify
+                features = extract_features(tier1_results, family_ref)
+                families = _load_families()
+                family_verdict = classify_family(features, families)
+                _progress("classify", f"Normal · family classified as {family_verdict.family}")
 
             # Fail fast on impostor → substitution (skip Tier 2)
             if family_verdict.surface_family == "impostor":
@@ -256,19 +441,28 @@ async def authenticity_check(
                                family_verdict.evidence.get("impostor_hits"))
                 return verdict
 
-            # Tier 2 (if enabled and within time budget)
+            # Tier 2 (if enabled and within time budget; reuse if prior pass ran clean Tier 2)
             tier2_results = []
             max_tier = config.get("max_tier", 2)
-            if max_tier >= 2 and _budget_ok("cutoff", "capability"):
+            _prior_t2 = _prior.get("tier2_results") if _prior_ok else None
+            _prior_t2_ok = (
+                isinstance(_prior_t2, list)
+                and len(_prior_t2) == len(TIER2_PROBES)
+                and all(getattr(r, "status_code", 0) == 200 and not getattr(r, "error", "") for r in _prior_t2)
+            )
+            if max_tier >= 2 and _prior_t2_ok:
+                _progress("tier2", "Deep · reusing Normal cutoff/capability evidence")
+                tier2_results = list(_prior_t2)
+                match_result = copy.deepcopy(_prior.get("match_result"))
+                _reused_tier2 = True
+                if match_result is None:
+                    baselines = _match_baselines()
+                    if baselines:
+                        match_result = match_submodel(features, baselines)
+            elif max_tier >= 2 and _budget_ok("cutoff", "capability"):
                 _progress("tier2", "Deep · cutoff/capability probes")
-                for probe in TIER2_PROBES:
-                    _check_cancel()
-                    result = await run_probe(
-                        client, endpoint_base, api_key, model_id, probe, probe_timeout,
-                        **_probe_kwargs(run_probe),
-                    )
-                    result.tier = 2
-                    tier2_results.append(result)
+                tier2_results = await _run_probes_bounded(TIER2_PROBES, tier=2)
+                for probe, result in zip(TIER2_PROBES, tier2_results):
                     if result.error:
                         probe_errors.append(probe["id"])
 
@@ -296,13 +490,9 @@ async def authenticity_check(
                 try:
                     from .harvest import NONCODING_PROBES, judge_scores
                     import re as _re
-                    nc_results = []
-                    for p in NONCODING_PROBES:
-                        _check_cancel()
-                        r = await run_probe(client, endpoint_base, api_key, model_id, p, probe_timeout,
-                                            **_probe_kwargs(run_probe))
-                        r.tier = 3
-                        nc_results.append((p, r))
+                    nc_raw = await _run_probes_bounded(NONCODING_PROBES, tier=3)
+                    nc_results = list(zip(NONCODING_PROBES, nc_raw))
+                    for p, r in nc_results:
                         if r.error:
                             probe_errors.append(p["id"])
                     nc_outputs = [{"axis": p.get("axis", ""), "id": p["id"],
@@ -392,17 +582,16 @@ async def authenticity_check(
                         from .probes import LOGPROB_PROBES
                         _progress("v5", "Deep · V5 logprob tail")
                         prof = {}
-                        for p in LOGPROB_PROBES:
-                            r = await run_probe(
-                                client, endpoint_base, api_key, model_id, p,
-                                probe_timeout,
-                                # stream:False pins the logprob lane to the
-                                # scalar body (the streamed lane carries no
-                                # logprobs — probes.py contract).
-                                extra={"logprobs": True, "top_logprobs": 5,
-                                       "temperature": 0, "stream": False},
-                                **_probe_kwargs(run_probe),
-                            )
+                        lp_results = await _run_probes_bounded(
+                            LOGPROB_PROBES,
+                            tier=3,
+                            # stream:False pins the logprob lane to the
+                            # scalar body (the streamed lane carries no
+                            # logprobs — probes.py contract).
+                            extra={"logprobs": True, "top_logprobs": 5,
+                                   "temperature": 0, "stream": False},
+                        )
+                        for p, r in zip(LOGPROB_PROBES, lp_results):
                             if r.status_code == 200 and r.logprobs:
                                 first = (r.logprobs.get("content") or [{}])[0]
                                 prof[p["id"]] = {
@@ -718,6 +907,54 @@ async def authenticity_check(
                 except Exception as _sl_exc:
                     logger.warning("supply_lane classification failed (fail-open): %s", _sl_exc)
 
+            # ── SHADOW DIAGNOSTICS (zero-weight telemetry, deep mode only) ──
+            # Never enters lane_status or alters match_result / verdict / confidence.
+            if _deep and features is not None and config.get("enable_shadow_diagnostics", True):
+                try:
+                    from .shadow_diagnostics import (
+                        compute_iris_lite_shadow,
+                        run_agentprov_shadow,
+                        run_swap_reasoning_audit,
+                    )
+                    _diagnostics["iris_lite"] = compute_iris_lite_shadow(
+                        getattr(features, "logprob_profile", None)
+                    )
+                    _run_ap = (not _is_mock_client) or bool(config.get("enable_agentprov_in_mock", False))
+                    if _run_ap and (time.monotonic() - t0) < total_timeout:
+                        _check_cancel()
+                        _progress("diagnostics", "Deep · shadow diagnostics (zero-weight)")
+                        if _use_limiter:
+                            async with _limiter.semaphore(_bucket):
+                                await _limiter.pace(_bucket)
+                                _diagnostics["agentprov"] = await run_agentprov_shadow(
+                                    client, endpoint_base, api_key, model_id,
+                                    timeout_s=min(int(probe_timeout or 20), 25),
+                                )
+                        else:
+                            _diagnostics["agentprov"] = await run_agentprov_shadow(
+                                client, endpoint_base, api_key, model_id,
+                                timeout_s=min(int(probe_timeout or 20), 25),
+                            )
+                    if bool(config.get("enable_swap_audit", False)) and (time.monotonic() - t0) < total_timeout:
+                        _check_cancel()
+                        _progress("swap_audit", "Deep · opt-in SWAP reasoning audit")
+                        if _use_limiter:
+                            async with _limiter.semaphore(_bucket):
+                                await _limiter.pace(_bucket)
+                                _diagnostics["swap"] = await run_swap_reasoning_audit(
+                                    client, endpoint_base, api_key, model_id,
+                                    timeout_s=min(int(probe_timeout or 45), 60),
+                                )
+                        else:
+                            _diagnostics["swap"] = await run_swap_reasoning_audit(
+                                client, endpoint_base, api_key, model_id,
+                                timeout_s=min(int(probe_timeout or 45), 60),
+                            )
+                except Exception as _diag_exc:
+                    if isinstance(_diag_exc, RuntimeError) and "cancelled" in str(_diag_exc).lower():
+                        raise
+                    logger.warning("shadow diagnostics failed (fail-open): %s", _diag_exc)
+
         # ── LANE STATUS AUDIT (2026-10-12) ───────────────────────────────
         # A null match dimension must NEVER be silent. Every budget-guarded
         # lane above is skipped WITHOUT a log line when the clock runs out,
@@ -834,6 +1071,39 @@ async def authenticity_check(
         # a 10-null result report ran_full_battery=true.
         verdict.evidence["lane_status"] = lane_status
         verdict.evidence["evidence_complete"] = not _missing
+        if _reused_tier1 or _reused_tier2:
+            verdict.evidence["reused_prior"] = {
+                "tier1": _reused_tier1,
+                "tier2": _reused_tier2,
+                "route_fingerprint": _route_fp,
+            }
+        if _diagnostics:
+            verdict.evidence["diagnostics"] = _diagnostics
+        if isinstance(_prior_sink, dict) and features is not None and family_verdict is not None:
+            _t1_clean = (
+                len(tier1_results) == len(TIER1_PROBES)
+                and all(getattr(r, "status_code", 0) == 200 and not getattr(r, "error", "") for r in tier1_results)
+            )
+            if _t1_clean:
+                _t2_clean = (
+                    len(tier2_results) == len(TIER2_PROBES)
+                    and all(getattr(r, "status_code", 0) == 200 and not getattr(r, "error", "") for r in tier2_results)
+                )
+                _prior_sink.clear()
+                _prior_sink.update({
+                    "model_id": model_id,
+                    "endpoint_base": (endpoint_base or "").strip().rstrip("/"),
+                    "reference_hint": (reference_hint or "").strip().lower(),
+                    "route_fingerprint": _route_fp,
+                    "collected_monotonic": time.monotonic(),
+                    "collected_at": time.time(),
+                    "tier1_results": list(tier1_results),
+                    "tier2_results": list(tier2_results) if _t2_clean else [],
+                    "probe_errors": list(probe_errors),
+                    "features": copy.deepcopy(features),
+                    "family_verdict": copy.deepcopy(family_verdict),
+                    "match_result": copy.deepcopy(match_result) if _t2_clean else None,
+                })
         if _supply_lane_info:
             verdict.supply_lane = _supply_lane_info.get("supply_lane", "")
             verdict.supply_lane_label = _supply_lane_info.get("supply_lane_label", "")
@@ -861,6 +1131,8 @@ async def authenticity_check(
             evidence={"exception": str(exc)},
             latency_ms=_elapsed_ms(),
         ).finalize()
+    finally:
+        reset_active_router_config(_rc_token)
 
 
 def _load_family_ref(model_id: str) -> dict | None:
