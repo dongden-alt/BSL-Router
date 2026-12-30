@@ -21,6 +21,7 @@ from typing import AsyncIterator, Dict, Any, List, Optional
 from app.compat.adapters.gemini import bound_tool_call_id, _mint_tool_call_id
 import asyncio
 import json
+import re
 import time
 import codecs
 import contextlib
@@ -107,6 +108,10 @@ class StreamNormalizer:
             yield chunk
     """
 
+    # Kiro/Bedrock can buffer large 20k-40k token tool_use input JSON payloads
+    # server-side for 98-175s before emitting content_block_start(tool_use).
+    KIRO_TOOL_BUFFER_PING_IDLE_S = 240.0
+
     def __init__(
         self,
         source_dialect: str,
@@ -115,6 +120,7 @@ class StreamNormalizer:
         tools_in_request: bool = False,
         post_block_ping_idle_s: float = 0.0,
         tool_choice_required: bool = False,
+        passthrough_keepalives: bool = False,
     ):
         self.source = source_dialect
         self.target = target_dialect
@@ -130,6 +136,26 @@ class StreamNormalizer:
         # silence for at least the tool-aware threshold with zero new block
         # starts/deltas, finalize cleanly instead of hanging 60-360s.
         self.post_block_ping_idle_s = max(0.0, float(post_block_ping_idle_s or 0.0))
+        # Keepalive passthrough for direct OpenAI SSE egress (`client=openai`):
+        # forwards `: keepalive` comments on upstream SSE comments / `event: ping`
+        # so downstream chunk-idle timers (e.g. Lite 180s UPSTREAM_READ_TIMEOUT)
+        # never trip during long post-thinking server-side tool-JSON generation.
+        self.passthrough_keepalives = bool(passthrough_keepalives)
+        self.saw_thinking: bool = False
+        self.saw_visible_text: bool = False
+        self.saw_tool_use: bool = False
+        self.saw_signature_delta: bool = False
+        self.signature_chars: int = 0
+        self.upstream_message_id: str = ""
+        self.error_seen: bool = False
+        self.last_finish_reason: Optional[str] = None
+        self._thinking_tail: List[str] = []
+
+    @property
+    def thinking_digest(self) -> str:
+        if not self._thinking_tail:
+            return ""
+        return re.sub(r"\s+", " ", "".join(self._thinking_tail)).strip()[-600:]
 
     def _effective_post_block_idle_s(self, saw_tool_use: bool) -> float:
         base = float(getattr(self, "post_block_ping_idle_s", 0.0) or 0.0)
@@ -139,9 +165,10 @@ class StreamNormalizer:
         if getattr(self, "tool_choice_required", False) and not saw_tool_use:
             return 0.0
         # When tools are declared and only preamble text closed so far, Kiro/Bedrock
-        # can spend 20-55s buffering a large tool_use input JSON before content_block_start
+        # can spend 98-175s buffering a 20k-40k token tool_use JSON payload before
+        # content_block_start(tool_use) arrives (observed on pix4k/claude-opus-5.6).
         if getattr(self, "tools_in_request", False) and not saw_tool_use:
-            return max(base, 60.0)
+            return max(base, self.KIRO_TOOL_BUFFER_PING_IDLE_S)
         # After at least one tool_use closed, allow 30s for parallel tool_use #2+
         if saw_tool_use:
             return max(base, 30.0)
@@ -707,9 +734,32 @@ class StreamNormalizer:
         output_tokens = 0
         streamed_output_chars = 0
         block_types: Dict[int, str] = {}
+        block_has_visible_text: Dict[int, bool] = {}
+        current_block_index: Optional[int] = None
         deliverable_block_closed_at = None
         ping_tail_terminated = False
         error_seen = False
+        self.saw_thinking = False
+        self.saw_visible_text = False
+        self.saw_tool_use = False
+        self.saw_signature_delta = False
+        self.signature_chars = 0
+        self.upstream_message_id = ""
+        self.error_seen = False
+        self.last_finish_reason = None
+        self._thinking_tail = []
+        _thinking_tail_chars = 0
+
+        def _record_thinking_frag(frag: str) -> None:
+            nonlocal _thinking_tail_chars
+            if not frag:
+                return
+            self.saw_thinking = True
+            self._thinking_tail.append(frag)
+            _thinking_tail_chars += len(frag)
+            while len(self._thinking_tail) > 1 and _thinking_tail_chars - len(self._thinking_tail[0]) >= 1200:
+                _removed = self._thinking_tail.pop(0)
+                _thinking_tail_chars -= len(_removed)
 
         def _build_usage_dict() -> Optional[Dict[str, Any]]:
             _final_prompt = (
@@ -799,6 +849,8 @@ class StreamNormalizer:
                             if _check_post_block_idle_expired():
                                 ping_tail_terminated = True
                                 break
+                            if self.passthrough_keepalives and not finished_emitted:
+                                yield b": keepalive\n\n"
                             continue
                         if line.startswith("data: "):
                             data_str = line[6:].strip()
@@ -815,11 +867,14 @@ class StreamNormalizer:
                                 if _check_post_block_idle_expired():
                                     ping_tail_terminated = True
                                     break
+                                if self.passthrough_keepalives and not finished_emitted:
+                                    yield b": keepalive\n\n"
                                 continue
 
                             if event_type in ("error", "response.failed"):
                                 deliverable_block_closed_at = None
                                 error_seen = True
+                                self.error_seen = True
                                 _err_obj = data.get("error")
                                 if not isinstance(_err_obj, dict):
                                     _err_obj = {
@@ -834,6 +889,7 @@ class StreamNormalizer:
                                 _msg = _as_obj(data.get("message"))
                                 if _msg.get("id"):
                                     stream_id = str(_msg["id"])
+                                    self.upstream_message_id = stream_id
                                 _start_usage = _msg.get("usage") or {}
                                 if _start_usage:
                                     if _start_usage.get("prompt_tokens"):
@@ -849,11 +905,16 @@ class StreamNormalizer:
                                 deliverable_block_closed_at = None
                                 delta = _as_obj(data.get("delta"))
                                 delta_type = delta.get("type", "")
+                                _delta_idx = data.get("index") if isinstance(data.get("index"), int) else current_block_index
 
                                 if delta_type == "text_delta":
                                     _txt_d = delta.get("text", "")
                                     if _txt_d:
                                         streamed_output_chars += len(_txt_d)
+                                        if isinstance(_txt_d, str) and _txt_d.strip():
+                                            self.saw_visible_text = True
+                                            if isinstance(_delta_idx, int):
+                                                block_has_visible_text[_delta_idx] = True
                                     yield self._encode_openai_chunk({
                                         "id": stream_id,
                                         "object": "chat.completion.chunk",
@@ -872,6 +933,7 @@ class StreamNormalizer:
                                     # so the IDE sees SSE frames instead of silence.
                                     thinking_text = delta.get("thinking", "")
                                     if thinking_text:
+                                        _record_thinking_frag(thinking_text)
                                         streamed_output_chars += len(thinking_text)
                                         yield self._encode_openai_chunk({
                                             "id": stream_id,
@@ -884,6 +946,12 @@ class StreamNormalizer:
                                                 "finish_reason": None,
                                             }],
                                         })
+
+                                elif delta_type == "signature_delta":
+                                    _sig_val = delta.get("signature", "")
+                                    if isinstance(_sig_val, str) and _sig_val:
+                                        self.saw_signature_delta = True
+                                        self.signature_chars += len(_sig_val)
 
                                 elif delta_type == "input_json_delta":
                                     # Tool call argument delta
@@ -911,9 +979,46 @@ class StreamNormalizer:
                                 deliverable_block_closed_at = None
                                 block = _as_obj(data.get("content_block"))
                                 _blk_idx = data.get("index")
+                                current_block_index = _blk_idx if isinstance(_blk_idx, int) else None
                                 if isinstance(_blk_idx, int):
                                     block_types[_blk_idx] = str(block.get("type") or "")
-                                if block.get("type") == "tool_use":
+                                if block.get("type") == "text":
+                                    _init_txt = block.get("text", "")
+                                    if isinstance(_init_txt, str) and _init_txt:
+                                        streamed_output_chars += len(_init_txt)
+                                        if _init_txt.strip():
+                                            self.saw_visible_text = True
+                                            if isinstance(_blk_idx, int):
+                                                block_has_visible_text[_blk_idx] = True
+                                        yield self._encode_openai_chunk({
+                                            "id": stream_id,
+                                            "object": "chat.completion.chunk",
+                                            "created": created,
+                                            "model": self.model_name,
+                                            "choices": [{
+                                                "index": 0,
+                                                "delta": {"content": _init_txt},
+                                                "finish_reason": None,
+                                            }],
+                                        })
+                                elif block.get("type") == "thinking":
+                                    _init_thk = block.get("thinking", "")
+                                    if isinstance(_init_thk, str) and _init_thk:
+                                        _record_thinking_frag(_init_thk)
+                                        streamed_output_chars += len(_init_thk)
+                                        yield self._encode_openai_chunk({
+                                            "id": stream_id,
+                                            "object": "chat.completion.chunk",
+                                            "created": created,
+                                            "model": self.model_name,
+                                            "choices": [{
+                                                "index": 0,
+                                                "delta": {"reasoning_content": _init_thk},
+                                                "finish_reason": None,
+                                            }],
+                                        })
+                                elif block.get("type") == "tool_use":
+                                    self.saw_tool_use = True
                                     current_tool_index += 1
                                     current_tool_name = block.get("name", "")
                                     current_tool_id = bound_tool_call_id(block.get("id") or _mint_tool_call_id(current_tool_name or 'function', current_tool_index))
@@ -966,7 +1071,16 @@ class StreamNormalizer:
                             elif event_type == "content_block_stop":
                                 _stop_idx = data.get("index")
                                 _stop_type = block_types.get(_stop_idx, "") if isinstance(_stop_idx, int) else ""
-                                if _stop_type in ("text", "tool_use"):
+                                # Only arm the post-block ping-tail guard when a REAL deliverable
+                                # block closed (a tool_use block, or a text block with non-whitespace
+                                # visible characters). Never arm on empty/whitespace transition text
+                                # blocks (`""` or `"\n\n"`), which previously cut off Kiro streams
+                                # at 60s before the actual body/tool_use arrived.
+                                if _stop_type == "tool_use" or (
+                                    _stop_type == "text"
+                                    and isinstance(_stop_idx, int)
+                                    and block_has_visible_text.get(_stop_idx, False)
+                                ):
                                     deliverable_block_closed_at = time.monotonic()
 
                             elif event_type == "message_delta":
@@ -1010,6 +1124,7 @@ class StreamNormalizer:
                                 _u_dict = _build_usage_dict()
                                 if _u_dict:
                                     _finish_payload["usage"] = _u_dict
+                                self.last_finish_reason = finish
                                 yield self._encode_openai_chunk(_finish_payload)
                                 finished_emitted = True
 
@@ -1054,6 +1169,7 @@ class StreamNormalizer:
             _u_dict = _build_usage_dict()
             if _u_dict:
                 _fallback_finish["usage"] = _u_dict
+            self.last_finish_reason = finish
             yield self._encode_openai_chunk(_fallback_finish)
 
         # Emit DONE
@@ -1252,6 +1368,10 @@ class StreamNormalizer:
         }
         eof_flushed = False
         rescued_any_tc = False
+        saw_visible_content = False
+        saw_structured_tc = False
+        rc_tail_buf = ""
+        _RC_TAIL_CAP = 65536
 
         def _flush_pending_frames() -> List[bytes]:
             nonlocal eof_flushed, rescued_any_tc
@@ -1271,6 +1391,22 @@ class StreamNormalizer:
                     **last_meta,
                     "choices": [{"index": 0, "delta": {"content": vis_eof}, "finish_reason": None}],
                 }))
+            if not tc_eof and tools_in_request and not saw_visible_content and not vis_eof.strip() and not saw_structured_tc and not rescued_any_tc and rc_tail_buf:
+                try:
+                    from app.middleware.glm_tools import normalize_glm_tool_calls as _normalize_glm_tc
+                    _rc_probe, _rc_changed = _normalize_glm_tc(
+                        {"choices": [{"index": 0, "message": {"role": "assistant", "content": rc_tail_buf}, "finish_reason": "stop"}]},
+                        model=model_name or "",
+                    )
+                    if _rc_changed:
+                        _rc_tcs = ((_rc_probe.get("choices") or [{}])[0].get("message") or {}).get("tool_calls") or []
+                        if _rc_tcs:
+                            tc_eof = [
+                                {**tc, "index": idx} if (isinstance(tc, dict) and "index" not in tc) else tc
+                                for idx, tc in enumerate(_rc_tcs)
+                            ]
+                except Exception:
+                    pass
             if tc_eof:
                 rescued_any_tc = True
                 out_frames.append(StreamNormalizer._encode_openai_chunk({
@@ -1280,7 +1416,7 @@ class StreamNormalizer:
             return out_frames
 
         def _process_sse_line(raw_line: str) -> List[bytes]:
-            nonlocal rescued_any_tc
+            nonlocal rescued_any_tc, saw_visible_content, saw_structured_tc, rc_tail_buf
             stripped = raw_line.strip()
             if not stripped:
                 return []
@@ -1343,6 +1479,12 @@ class StreamNormalizer:
             mutated = False
             rescued_tcs: List[Dict[str, Any]] = []
 
+            if isinstance(delta.get("tool_calls"), list) and delta.get("tool_calls"):
+                saw_structured_tc = True
+
+            if rc_val:
+                rc_tail_buf = (rc_tail_buf + rc_val)[-_RC_TAIL_CAP:]
+
             if rc_key and (rc_val or rc_sm.hold or rc_sm.in_block or rc_sm.in_code_fence):
                 safe_rc, _ = rc_sm.push(rc_val)
                 if safe_rc != rc_val:
@@ -1354,6 +1496,8 @@ class StreamNormalizer:
 
             if c_val or vis_sm.hold or vis_sm.in_block or vis_sm.in_code_fence:
                 safe_c, tcs_c = vis_sm.push(c_val)
+                if safe_c and safe_c.strip():
+                    saw_visible_content = True
                 if safe_c != c_val:
                     if safe_c:
                         d_mut["content"] = safe_c
@@ -1362,6 +1506,8 @@ class StreamNormalizer:
                     mutated = True
                 if tcs_c:
                     rescued_tcs.extend(tcs_c)
+            elif c_val and c_val.strip():
+                saw_visible_content = True
 
             if rescued_tcs:
                 rescued_any_tc = True

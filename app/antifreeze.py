@@ -56,6 +56,58 @@ def next_stream_id() -> str:
     return f"stream-{_stream_counter}-{time.time():.0f}"
 
 
+_AFZ_CLEANUP_TIMEOUT_S = 3.0
+
+
+def _cancel_shield_scope():
+    """Shield async-generator ``finally:`` cleanup from Starlette/anyio's
+    per-tick ``_deliver_cancellation`` loop on client disconnect."""
+    try:
+        import anyio
+        return anyio.CancelScope(shield=True)
+    except Exception:
+        import contextlib
+        return contextlib.nullcontext()
+
+
+def _consume_abandoned_exc(task: asyncio.Task) -> None:
+    try:
+        if not task.cancelled():
+            task.exception()
+    except (Exception, asyncio.CancelledError):
+        pass
+
+
+async def _await_shielded_bounded(
+    coro_or_task: Any,
+    *,
+    timeout: Optional[float] = None,
+) -> bool:
+    """Await a cleanup coroutine or task under ``CancelScope(shield=True)`` with a
+    hard finite timeout so a wedged socket can never hang worker teardown."""
+    _eff_timeout = float(timeout) if timeout is not None and timeout > 0 else float(_AFZ_CLEANUP_TIMEOUT_S)
+    with _cancel_shield_scope():
+        _task = (
+            coro_or_task
+            if isinstance(coro_or_task, asyncio.Task)
+            else asyncio.create_task(coro_or_task)
+        )
+        try:
+            _done, _pend = await asyncio.wait({_task}, timeout=_eff_timeout)
+            if _pend:
+                _task.cancel()
+                _task.add_done_callback(_consume_abandoned_exc)
+                return False
+            if not _task.cancelled():
+                _task.exception()
+            return True
+        except (Exception, asyncio.CancelledError, GeneratorExit):
+            if not _task.done():
+                _task.cancel()
+                _task.add_done_callback(_consume_abandoned_exc)
+            return False
+
+
 def _safe_print(msg: str) -> None:
     try:
         print(msg, flush=True)
@@ -176,14 +228,14 @@ async def stream_deadline(
         except asyncio.CancelledError:
             raise
         finally:
-            try:
-                await agen.aclose()
-            except BaseException:
-                pass
+            _ac = getattr(agen, "aclose", None)
+            if callable(_ac):
+                await _await_shielded_bounded(_ac())
         return
 
     deadline = loop.time() + deadline_s
     _anext_task: asyncio.Task | None = None
+    _anext_abandoned = False
     try:
         while True:
             remaining = deadline - loop.time()
@@ -197,14 +249,11 @@ async def stream_deadline(
                 except Exception:
                     pass
                 return
-            _anext_task = asyncio.ensure_future(iterator.__anext__())
+            _anext_task = asyncio.create_task(iterator.__anext__())
             _done, _pend = await asyncio.wait({_anext_task}, timeout=remaining)
             if _pend:
                 _anext_task.cancel()
-                try:
-                    await _anext_task
-                except BaseException:
-                    pass
+                _anext_abandoned = not (await _await_shielded_bounded(_anext_task))
                 _anext_task = None
                 _safe_print(
                     f"[AntiFreeze] {stream_id} exceeded hard deadline ({deadline_s}s) — force-closing."
@@ -226,17 +275,15 @@ async def stream_deadline(
     except asyncio.CancelledError:
         raise
     finally:
+        _anext_finished = not _anext_abandoned
         if _anext_task is not None and not _anext_task.done():
             _anext_task.cancel()
-            try:
-                await _anext_task
-            except BaseException:
-                pass
+            _anext_finished = await _await_shielded_bounded(_anext_task)
             _anext_task = None
-        try:
-            await agen.aclose()
-        except BaseException:
-            pass
+        if _anext_finished:
+            _ac = getattr(agen, "aclose", None)
+            if callable(_ac):
+                await _await_shielded_bounded(_ac())
 
 
 async def afz_guard(
@@ -327,17 +374,17 @@ async def afz_guard(
         try:
             for _frame in _terminal_frames(protocol, _err, emitted=_emitted):
                 yield _frame
-        except BaseException:
+        except (Exception, asyncio.CancelledError, GeneratorExit):
             pass  # Never let cleanup raise over the original failure.
     finally:
-        # LEAK FIX (2026-08-02): close the inner generator explicitly so a
-        # downstream aclose() propagates through stream_deadline into the
-        # egress generator's finally (which closes the upstream response).
-        try:
-            await _inner.aclose()
-        except BaseException:
-            pass
-        await unregister_stream(stream_id)
+        # LEAK FIX (2026-08-02) + ANYIO SHIELD FIX: close the inner generator
+        # and unregister under bounded CancelScope(shield=True) so Starlette's
+        # cancelled task group cannot abort upstream socket teardown, leak
+        # ACTIVE_STREAMS, or deadlock worker shutdown on a wedged socket.
+        _ac = getattr(_inner, "aclose", None)
+        if callable(_ac):
+            await _await_shielded_bounded(_ac())
+        await _await_shielded_bounded(unregister_stream(stream_id))
 
 
 def _terminal_frames(protocol: str, err: BaseException, emitted: bool) -> list[bytes]:
@@ -373,10 +420,11 @@ def _terminal_frames(protocol: str, err: BaseException, emitted: bool) -> list[b
     if protocol == "gemini":
         try:
             from app.compat.adapters.gemini import (
+                SSE_DONE as _G_SSE_DONE,
                 sse_data as _g_sse,
                 terminal_error_frame as _g_term,
             )
-            return [_g_sse(_g_term(502, _msg))]
+            return [_g_sse(_g_term(502, _msg)), _G_SSE_DONE]
         except Exception:
             pass  # Fall through to the OpenAI shape rather than emit nothing.
     if protocol == "anthropic":

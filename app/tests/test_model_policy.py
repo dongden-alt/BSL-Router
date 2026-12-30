@@ -114,7 +114,9 @@ def test_openai_and_anthropic_roundtrip_conversions_preserve_typed_messages(wire
 
 def test_leaf_first_failover_and_generic_combo_resolution():
     # 1. `Gemini-4-Carbon` failing over to `vsllm-o/gemini-4-argon` MUST load Argon, NOT Carbon
-    hit_carbon_primary = mp.resolve("Gemini-4-Carbon", "bslforge", "gemini-paid/gemini-4-carbon")
+    #    (while `bslforge` consumer webchat lanes skip raw pandora policy envelopes cleanly)
+    assert mp.resolve("Gemini-4-Carbon", "bslforge", "gemini-paid/gemini-4-carbon") is None
+    hit_carbon_primary = mp.resolve("Gemini-4-Carbon", "vsllm-o", "gemini-4-carbon")
     assert hit_carbon_primary is not None and hit_carbon_primary[0].name == "gemini-4-carbon"
 
     hit_argon_failover = mp.resolve("Gemini-4-Carbon", "vsllm-o", "gemini-4-argon")
@@ -124,11 +126,11 @@ def test_leaf_first_failover_and_generic_combo_resolution():
     assert mp.resolve("coder-2", "xingchi", "gpt-6.1-sol") is None
     hit_ds = mp.resolve("coder-2", "100millionseek", "deepseek-v4.1-flash-free")
     assert hit_ds is not None and hit_ds[0].name == "deepseek-v4.1-flash"
-    hit_glm = mp.resolve("coder-2", "bslforge", "zcode-free/zcode-glm-5.4")
+    hit_glm = mp.resolve("coder-2", "vsllm-o", "zcode-free/zcode-glm-5.4")
     assert hit_glm is not None and hit_glm[0].name == "glm-5.4"
 
     # 3. `GLM-5.4` failing over to `glm-5.3` leaf MUST NOT inject the GLM-5.4 prompt
-    assert mp.resolve("GLM-5.4", "bslforge", "qoder-paid/glm-5.3") is None
+    assert mp.resolve("GLM-5.4", "vsllm-o", "qoder-paid/glm-5.3") is None
 
     # 4. `Kimi-K3.1` failing over to `kimi-k3` leaf MUST NOT inject the Kimi-K3.1 prompt
     assert mp.resolve("Kimi-K3.1", "vsllm-o", "kimi-k3") is None

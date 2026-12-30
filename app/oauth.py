@@ -94,7 +94,7 @@ def _get_google_egress_client(
 ) -> httpx.AsyncClient:
     """Return (and cache) the hosts-bypassing egress client for Google Cloud Code."""
     global _google_egress_client
-    if _google_egress_client is not None:
+    if _google_egress_client is not None and account_id is None and not proxy_url:
         return _google_egress_client
     if account_id is not None or proxy_url:
         from app import oauth_antiban
@@ -972,88 +972,56 @@ OAUTH_PROVIDERS: dict[str, dict[str, Any]] = {
 # Predefined model lists for OAuth providers — mirrors 9Router's AI_PROVIDERS
 # (extracted from 9router/app/.next-cli-build/server/chunks/2573.js).
 # OAuth tokens cannot fetch /v1/models, so these must be static.
-# 2026-10-07 refresh: stripped retired generations, added latest confirmed IDs
-# (sources: Anthropic platform docs, GitHub Copilot supported-models, Cursor
-# models, xAI live registry). oauth.py is the source of truth; app.js mirrors it.
+# 2026-12-23 refresh: updated Claude Code OAuth (added opus-5-6, sonnet-5-6;
+# removed fable-5-1, haiku-4-5-20251001) and OpenAI Codex OAuth (added
+# gpt-6.3-astra; removed gpt-6, gpt-5.6, gpt-5.5 families). Grok CLI unchanged.
+# oauth.py is the source of truth; app.js mirrors it.
 OAUTH_PROVIDER_MODELS: dict[str, list[dict[str, Any]]] = {
     "claude": [
-        {"id": "claude-fable-5-1"},
+        {"id": "claude-opus-5-6"},
+        {"id": "claude-sonnet-5-6"},
+        {"id": "claude-fable-5-2"},
         {"id": "claude-opus-5-5"},
         {"id": "claude-sonnet-5-5"},
-        {"id": "claude-haiku-4-5-20251001"},
+        {"id": "claude-haiku-5-5"},
     ],
     "codex": [
+        {"id": "gpt-6.3-astra"},
+        {"id": "gpt-6.2-sol"},
+        {"id": "gpt-6.2-astra"},
         {"id": "gpt-6.1-sol"},
-        {"id": "gpt-6-sol"},
-        {"id": "gpt-6-luna"},
-        {"id": "gpt-6-astra"},
-        {"id": "gpt-5.6-sol"},
-        {"id": "gpt-5.6-terra"},
-        {"id": "gpt-5.6-luna"},
-        {"id": "gpt-5.5"},
-        {"id": "gpt-5.5-image", "kind": "image"},
+        {"id": "gpt-6.1-terra"},
     ],
     "antigravity": [
-        # 2026-10-22 full rebuild from 9Router's latest model catalog (user's
-        # screenshot). The loadCodeAssist UA was reverted to 9Router's
-        # ``google-api-nodejs-client/9.15.1`` which returns standard-tier
-        # (the ``hub/2.24.0`` UA returned free-tier — wrong). With the
-        # correct UA the account's subscription tier is respected and the
-        # plan-gated models resolve for Ultra accounts.
-        # --- Gemini 4 Carbon ---
-        {"id": "gemini-4-carbon-high"},
-        {"id": "gemini-4-carbon-medium"},
-        {"id": "gemini-4-carbon-low"},
-        {"id": "gemini-4-carbon"},
-        # --- Gemini 4 Neon / Hydrogen ---
+        # 2026-12-03 live Cloud Code fetchAvailableModels catalog (verified
+        # HTTP 200 on daily-cloudcode-pa.googleapis.com with
+        # antigravity/hub/2.33.0). Retired families (gemini-4-argon,
+        # claude-4-6, gemini-3.7/3.6/3.5-flash, gemini-3.1-pro, gemini-2.5,
+        # gpt-oss-120b) and 404 bare slugs removed.
+        # --- Gemini 4 Neon ---
         {"id": "gemini-4-neon-xhigh"},
         {"id": "gemini-4-neon-high"},
         {"id": "gemini-4-neon-medium"},
         {"id": "gemini-4-neon-low"},
-        {"id": "gemini-4-neon"},
+        # --- Gemini 4 Carbon ---
+        {"id": "gemini-4-carbon-high"},
+        {"id": "gemini-4-carbon-medium"},
+        {"id": "gemini-4-carbon-low"},
+        # --- Gemini 4 Hydrogen ---
         {"id": "gemini-4-hydrogen-xhigh"},
         {"id": "gemini-4-hydrogen-high"},
         {"id": "gemini-4-hydrogen-medium"},
         {"id": "gemini-4-hydrogen-low"},
-        {"id": "gemini-4-hydrogen"},
-        # --- Gemini 4 Argon ---
-        {"id": "gemini-4-argon-high"},
-        {"id": "gemini-4-argon-medium"},
-        {"id": "gemini-4-argon-low"},
-        {"id": "gemini-4-argon"},
-        # --- Gemini 3.8 Flash ---
-        {"id": "gemini-3.8-flash-high"},
-        {"id": "gemini-3.8-flash-medium"},
-        {"id": "gemini-3.8-flash-low"},
-        {"id": "gemini-3.8-flash-tiered"},
-        {"id": "gemini-3.8-flash"},
-        # --- Gemini 3.7 Flash ---
-        {"id": "gemini-3.7-flash-high"},
-        {"id": "gemini-3.7-flash-medium"},
-        {"id": "gemini-3.7-flash-low"},
-        # --- Gemini 3.6 Flash ---
-        {"id": "gemini-3.6-flash-high"},
-        {"id": "gemini-3.6-flash-medium"},
-        {"id": "gemini-3.6-flash-low"},
-        # --- Gemini 3.1 Pro ---
-        {"id": "gemini-3.1-pro-high"},
-        {"id": "gemini-pro-agent"},
-        {"id": "gemini-3.1-pro-low"},
-        # --- Claude Sonnet 5.5 ---
-        {"id": "claude-sonnet-5-5-high"},
-        {"id": "claude-sonnet-5-5-medium"},
-        {"id": "claude-sonnet-5-5-low"},
-        {"id": "claude-sonnet-5-5"},
         # --- Claude Opus 5.5 ---
         {"id": "claude-opus-5-5-high"},
         {"id": "claude-opus-5-5-medium"},
         {"id": "claude-opus-5-5-low"},
-        {"id": "claude-opus-5-5"},
-        # --- Claude 4.6 ---
-        {"id": "claude-sonnet-4-6"},
-        {"id": "claude-opus-4-6-thinking"},
-        # --- GPT ---
-        {"id": "gpt-oss-120b-medium"},
+        # --- Claude Sonnet 5.5 ---
+        {"id": "claude-sonnet-5-5-high"},
+        {"id": "claude-sonnet-5-5-medium"},
+        {"id": "claude-sonnet-5-5-low"},
+        # --- Gemini 3.8 Flash ---
+        {"id": "gemini-3.8-flash-tiered"},
     ],
     "github": [
         {"id": "gpt-6.1-sol"},
@@ -1084,12 +1052,14 @@ OAUTH_PROVIDER_MODELS: dict[str, list[dict[str, Any]]] = {
         {"id": "text-embedding-3-large", "kind": "embedding"},
     ],
     "grok-cli": [
-        {"id": "grok-4.20"},
-        {"id": "grok-4.20-multi-agent"},
         {"id": "grok-4.7"},
+        {"id": "grok-build"},
         {"id": "grok-4.6"},
         {"id": "grok-4.5"},
         {"id": "grok-4.3"},
+        {"id": "grok-4.20"},
+        {"id": "grok-4.20-0309-non-reasoning"},
+        {"id": "grok-4.20-multi-agent"},
         {"id": "grok-code-fast-1"},
     ],
     "kiro": [
@@ -1159,6 +1129,8 @@ def ensure_oauth_provider_defaults(provider: str, provider_config: dict[str, Any
         provider, provider_config.get("format") or "openai"
     )
     provider_config.setdefault("connections", [])
+    if not isinstance(provider_config["connections"], list):
+        provider_config["connections"] = []
     models = provider_config.setdefault("models", [])
     if not isinstance(models, list):
         models = []
@@ -1241,7 +1213,13 @@ def _save_connection(provider: str, flow_type: str, access_token: str, refresh_t
         if not isinstance(config, dict):
             raise HTTPException(status_code=503, detail="Router configuration is not loaded")
         providers = config.setdefault("providers", {})
+        if not isinstance(providers, dict):
+            providers = {}
+            config["providers"] = providers
         provider_config = providers.setdefault(provider, {"type": "oauth", "connections": []})
+        if not isinstance(provider_config, dict):
+            provider_config = {"type": "oauth", "connections": []}
+            providers[provider] = provider_config
         ensure_oauth_provider_defaults(provider, provider_config)
         connections = provider_config.setdefault("connections", [])
         if not isinstance(connections, list):
@@ -2272,8 +2250,11 @@ async def try_auto_import_kiro() -> bool:
         config = get_mutable_config()
         if not isinstance(config, dict):
             return False
-        kiro_cfg = config.get("providers", {}).get("kiro", {})
-        connections = kiro_cfg.get("connections", [])
+        _providers = config.get("providers", {}) or {}
+        kiro_cfg = _providers.get("kiro", {}) if isinstance(_providers, dict) else {}
+        if not isinstance(kiro_cfg, dict):
+            kiro_cfg = {}
+        connections = kiro_cfg.get("connections", []) or []
         if isinstance(connections, list) and connections:
             # Already imported — nothing to do.
             return False
@@ -2858,8 +2839,17 @@ def _update_connection_token(
         config = get_mutable_config()
         if not isinstance(config, dict):
             return
-        provider_config = config.get("providers", {}).get(provider, {})
-        connections = provider_config.get("connections", [])
+        # Guard: a malformed providers section / provider entry /
+        # connections list must not crash the token-refresh writer.
+        _providers = config.get("providers", {}) or {}
+        provider_config = (
+            _providers.get(provider, {}) if isinstance(_providers, dict) else {}
+        )
+        if not isinstance(provider_config, dict):
+            provider_config = {}
+        connections = provider_config.get("connections", []) or []
+        if not isinstance(connections, list):
+            connections = []
         updated = 0
         for conn in connections:
             if isinstance(conn, dict) and conn.get("id") == connection_id:

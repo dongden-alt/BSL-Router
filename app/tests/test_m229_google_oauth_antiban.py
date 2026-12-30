@@ -297,3 +297,32 @@ def test_quota_cache_and_probe_intervals_and_fallback_quarantine(monkeypatch):
     assert fb_call["proxy_url"] == "http://127.0.0.1:10005"
     assert conn["provider_data"]["quarantined"] is True
     assert main_mod._quota_blocked("gemini-cli", 0, conn, {"enabled": True}) == "quarantined"
+
+
+def test_get_google_egress_client_never_bypasses_per_account_proxy_after_unkeyed_init(monkeypatch):
+    from app import oauth_antiban
+
+    oauth_mod._google_egress_client = None
+    oauth_antiban._CLIENTS.clear()
+    sentinel_shared = httpx.AsyncClient()
+    built_account_proxies = []
+
+    def fake_account_builder(proxy_url=None, verify=True):
+        built_account_proxies.append(proxy_url)
+        return httpx.AsyncClient()
+
+    monkeypatch.setattr(oauth_mod, "build_google_egress_client", lambda: sentinel_shared)
+    monkeypatch.setattr(oauth_mod, "_build_google_oauth_account_client", fake_account_builder)
+    try:
+        unkeyed = oauth_mod._get_google_egress_client()
+        assert unkeyed is sentinel_shared
+
+        acct_client = oauth_mod._get_google_egress_client(
+            account_id="acct-proxied",
+            proxy_url="http://127.0.0.1:10009",
+        )
+        assert acct_client is not sentinel_shared
+        assert built_account_proxies == ["http://127.0.0.1:10009"]
+    finally:
+        oauth_mod._google_egress_client = None
+        oauth_antiban._CLIENTS.clear()

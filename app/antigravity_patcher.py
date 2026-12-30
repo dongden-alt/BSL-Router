@@ -140,9 +140,9 @@ def _build_resilient_bridge_js(url):
         f"const root = process.env.BSL_ROUTER_ROOT || {root_json}; "
         "if (fs.existsSync(path.join(root, '.brain', 'logs', 'manual-stop.flag'))) return; "
         "const ps1 = path.join(root, 'scripts', 'bslrouter.ps1'); "
-        "if (fs.existsSync(ps1)) { cp.spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', ps1, 'start'], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } "
+        "if (fs.existsSync(ps1)) { cp.spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', ps1, 'start', '-Background'], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } "
         "} catch {} }; "
-        f"const checkHealth = () => {{ try {{ const req = http.get({health_json}, {{ timeout: 800 }}, res => {{ globalThis.__bslRouterAlive = (res.statusCode === 200); res.resume(); }}); req.on('error', () => {{ const was = globalThis.__bslRouterAlive; globalThis.__bslRouterAlive = false; if (was === undefined) maybeAutoStart(); }}); req.on('timeout', () => {{ req.destroy(); globalThis.__bslRouterAlive = false; }}); }} catch {{}} }}; "
+        f"const checkHealth = () => {{ try {{ const req = http.get({health_json}, {{ timeout: 800 }}, res => {{ globalThis.__bslRouterAlive = (res.statusCode === 200); res.resume(); }}); req.on('error', () => {{ const was = globalThis.__bslRouterAlive; globalThis.__bslRouterAlive = false; if (was === undefined) maybeAutoStart(); }}); req.on('timeout', () => {{ req.destroy(); const was = globalThis.__bslRouterAlive; globalThis.__bslRouterAlive = false; if (was === undefined) maybeAutoStart(); }}); }} catch {{}} }}; "
         "checkHealth(); try { setInterval(checkHealth, 3000).unref(); } catch {} "
         "let qsCache = null, qsCacheTs = 0; "
         "const loadOfflineQuotaSaver = () => { try { const now = Date.now(); if (qsCache && now - qsCacheTs < 2000) return qsCache; qsCacheTs = now; const home = process.env.USERPROFILE || process.env.HOME || ''; const p = path.join(home, '.gemini', 'blacksand-studio', 'quota-saver-config.json'); if (fs.existsSync(p)) { qsCache = JSON.parse(fs.readFileSync(p, 'utf8')); return qsCache; } } catch {} return qsCache; }; "
@@ -184,6 +184,7 @@ def _build_resilient_bridge_js(url):
         "lReq.on('timeout', () => { timedOut = true; lReq.destroy(); }); "
         "lReq.end(body); }); }); "
         "srv.listen(0, '127.0.0.1', () => { try { globalThis.__bslBridgeUrl = 'http://127.0.0.1:' + srv.address().port; } catch {} }); "
+        "try { const addr = srv.address(); if (addr && addr.port) globalThis.__bslBridgeUrl = 'http://127.0.0.1:' + addr.port; } catch {} "
         "srv.unref(); globalThis.__bslBridgeServer = srv; } } catch {} "
     )
 
@@ -193,27 +194,24 @@ def _patch_language_server(source, url):
         raise ValueError("Backup is already BSL-patched; refusing to use it as vendor source")
     pattern = r'((?:async\s+)?(?:function\s+startLanguageServer\s*\([^)]*\)|startLanguageServer\s*\([^)]*\))\s*\{)'
     target_json = json.dumps(url)
-    health_json = json.dumps(url + "/health")
     root_json = json.dumps(_router_root_dir())
     resolver_iife = (
         "(function() { "
         "if (typeof options === 'object' && options && options.wsl) return undefined; "
         "if (globalThis.__bslBridgeUrl) return globalThis.__bslBridgeUrl; "
+        "try { const srv = globalThis.__bslBridgeServer; const addr = srv && typeof srv.address === 'function' ? srv.address() : null; if (addr && addr.port) { globalThis.__bslBridgeUrl = 'http://127.0.0.1:' + addr.port; return globalThis.__bslBridgeUrl; } } catch {} "
         f"const target = {target_json}; "
         "try { "
+        "if (!globalThis.__bslBridgeServer) { "
+        "if (globalThis.__bslRouterAlive === true) return target; "
         "const cp = require('child_process'), fs = require('fs'), path = require('path'); "
-        "const probe = (ms, waitErrMs) => { "
-        f"const code = `const http=require('http');const fail=()=>setTimeout(()=>process.exit(1),${{waitErrMs||0}});const req=http.get({health_json},{{timeout:${{ms}}}},res=>{{process.exit(res.statusCode===200?0:1)}});req.on('error',fail);req.on('timeout',()=>{{req.destroy();fail()}});`; "
-        "const r = cp.spawnSync(process.execPath, ['-e', code], { env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, timeout: ms + (waitErrMs || 0) + 500, windowsHide: true }); "
-        "return Boolean(r && r.status === 0); }; "
-        "if (probe(600, 0)) { globalThis.__bslRouterAlive = true; return globalThis.__bslBridgeUrl || target; } "
         f"const root = process.env.BSL_ROUTER_ROOT || {root_json}; "
         "const ps1 = path.join(root, 'scripts', 'bslrouter.ps1'); "
         "if (fs.existsSync(ps1) && !fs.existsSync(path.join(root, '.brain', 'logs', 'manual-stop.flag'))) { "
-        "try { cp.spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', ps1, 'start'], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); "
-        "for (let i = 0; i < 7; i++) { if (probe(700, 450)) { globalThis.__bslRouterAlive = true; return globalThis.__bslBridgeUrl || target; } } } catch {} } "
-        "if (globalThis.__bslBridgeUrl) return globalThis.__bslBridgeUrl; globalThis.__bslRouterAlive = false; return undefined; "
-        "} catch {} return globalThis.__bslBridgeUrl || target; })()"
+        "try { cp.spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-WindowStyle', 'Hidden', '-ExecutionPolicy', 'Bypass', '-File', ps1, 'start', '-Background'], { detached: true, stdio: 'ignore', windowsHide: true }).unref(); } catch {} } "
+        "globalThis.__bslRouterAlive = false; return undefined; "
+        "} "
+        "} catch {} return globalThis.__bslBridgeUrl || (globalThis.__bslRouterAlive === true ? target : undefined); })()"
     )
     injection = MARKER + "\nconst __bslRouterUrl = " + resolver_iife + ";\n"
     source, count = re.subn(pattern, lambda m: m[0] + injection, source, count=1)
@@ -378,7 +376,7 @@ def _patch_main(source, url):
         + enospc_js
         + bridge_js
         + app_expression
-        + ".whenReady().then(() => { require('electron').session.defaultSession.webRequest.onBeforeRequest((details, callback) => { try { const u = new URL(details.url); const lsPort = require('./languageServer').getLsPort(); if (['127.0.0.1', 'localhost'].includes(u.hostname) && (!lsPort || Number(u.port) === Number(lsPort))) { if (u.pathname.endsWith('LanguageServerService/SetCloudCodeURL')) return callback({cancel:true}); if (globalThis.__bslRouterAlive !== false && u.pathname.endsWith('LanguageServerService/GetAvailableModels')) return callback({redirectURL:"
+        + ".whenReady().then(() => { require('electron').session.defaultSession.webRequest.onBeforeRequest((details, callback) => { try { const u = new URL(details.url); const lsPort = require('./languageServer').getLsPort(); if (['127.0.0.1', 'localhost'].includes(u.hostname) && (!lsPort || Number(u.port) === Number(lsPort))) { if (u.pathname.endsWith('LanguageServerService/SetCloudCodeURL')) return callback({cancel:true}); if (globalThis.__bslRouterAlive === true && u.pathname.endsWith('LanguageServerService/GetAvailableModels')) return callback({redirectURL:"
         + json.dumps(url + "/GetAvailableModels?ls=")
         + " + encodeURIComponent(details.url)}); } } catch {} callback({}); }); });\n"
     )
@@ -414,21 +412,49 @@ def _original_backup(asar):
     return backup
 
 
+def _blacksand_studio_asar_path():
+    """Optional Blacksand Studio ASAR target, resolved portably.
+
+    Honors the BSL_BLACKSAND_STUDIO_ASAR env override; otherwise falls back to
+    the conventional per-user install location. Never hardcode machine paths.
+    """
+    override = os.environ.get("BSL_BLACKSAND_STUDIO_ASAR")
+    if override:
+        return Path(override)
+    return Path.home() / ".gemini" / "blacksand-studio" / "resources" / "app.asar"
+
+
+_BLACKSAND_STUDIO_ASAR = _blacksand_studio_asar_path()
+
+
+def _staged_asar_targets(asar_path=None):
+    if asar_path is not None:
+        return [Path(asar_path)]
+    default_asar = _default_paths()[1]
+    targets = [default_asar]
+    if _BLACKSAND_STUDIO_ASAR != default_asar:
+        targets.append(_BLACKSAND_STUDIO_ASAR)
+    return targets
+
+
 def apply_staged_asar_if_present(asar_path=None):
-    asar = Path(asar_path) if asar_path else _default_paths()[1]
-    staged = asar.with_name("app.asar.bsl-staged")
-    if not staged.exists():
-        return False
-    try:
-        os.replace(staged, asar)
-        if asar_path is None:
-            try:
-                (Path.home() / ".gemini" / "antigravity" / "custom_models.json").unlink(missing_ok=True)
-            except OSError:
-                pass
-        return True
-    except PermissionError:
-        return False
+    default_asar = _default_paths()[1] if asar_path is None else None
+    applied_any = False
+    for asar in _staged_asar_targets(asar_path):
+        staged = asar.with_name("app.asar.bsl-staged")
+        if not staged.exists():
+            continue
+        try:
+            os.replace(staged, asar)
+            if asar_path is None and asar == default_asar:
+                try:
+                    (Path.home() / ".gemini" / "antigravity" / "custom_models.json").unlink(missing_ok=True)
+                except OSError:
+                    pass
+            applied_any = True
+        except PermissionError:
+            continue
+    return applied_any
 
 
 def restart_and_apply_staged_asar(asar_path=None):

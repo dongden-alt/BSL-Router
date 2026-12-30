@@ -31,6 +31,10 @@ _F51_IDS = [
     "claude-fable-5-1",
     "anthropic/claude-fable-5.1",
     "claude-mythos-5-1",
+    "claude-fable-5.2",
+    "claude-fable-5-2",
+    "anthropic/claude-fable-5.2",
+    "claude-mythos-5-2",
 ]
 
 

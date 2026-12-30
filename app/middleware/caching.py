@@ -88,6 +88,8 @@ def _canonical_gpt56_family(model_id: Any) -> Optional[str]:
         "gpt-6.1-sol",
         "gpt-6.1-terra",
         "gpt-6.1-luna",
+        "gpt-6.2-sol",
+        "gpt-6.2-astra",
     }:
         return model
     return None
@@ -568,12 +570,14 @@ def pick_warmest_connection(
     returns None (keep resolver pick).
     """
     try:
-        t = tools_config or {}
+        t = tools_config if isinstance(tools_config, dict) else {}
         if not t.get("cache_aware_routing", False):
             return None
         if not isinstance(provider_config, dict) or provider_config.get("round_robin"):
             return None
         connections = provider_config.get("connections") or []
+        if not isinstance(connections, list):
+            return None
         eligible = [
             {"index": i, "conn": c}
             for i, c in enumerate(connections)
@@ -583,7 +587,8 @@ def pick_warmest_connection(
             return None
         # connection_indexes authorization (mirrors _pick_connection rules).
         indexes = None
-        for m in provider_config.get("models", []) or []:
+        _models = provider_config.get("models") or []
+        for m in (_models if isinstance(_models, list) else []):
             if isinstance(m, dict) and m.get("id") == model_id:
                 raw = m.get("connection_indexes")
                 if isinstance(raw, list) and raw and all(isinstance(x, int) for x in raw):

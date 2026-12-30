@@ -283,3 +283,294 @@ def test_req4_multi_hop_alias_resolution_and_cycle_safety():
     c_mod, c_prov = resolve_alias("cycle_a", None, config)
     assert c_mod in ("cycle_a", "cycle_b")
     assert c_prov is None
+
+
+# ---------------------------------------------------------------------------
+# REQ-1b (2026-12-30): Post-content explicit SSE error withholding + AntiStop
+# ---------------------------------------------------------------------------
+
+
+def test_split_post_content_explicit_error_chunk_preserves_deltas_and_extracts_error():
+    delta_line = b'data: {"id":"c1","choices":[{"index":0,"delta":{"content":"Hello "}}]}\n\n'
+    err_line = (
+        b'data: {"error":{"message":"Qoder upstream (transport): Qoder stream failed: '
+        b'ReadError [cause=ReadError->BrokenResourceError, proxy=http://127.0.0.1:10804]",'
+        b'"type":"upstream_error","code":502}}\n\n'
+    )
+    done_line = b"data: [DONE]\n\n"
+    combined = delta_line + err_line + done_line
+
+    clean, errs = main._split_post_content_explicit_error_chunk(combined)
+    assert clean == delta_line
+    assert len(errs) == 1
+    assert b"Qoder stream failed: ReadError" in errs[0]
+    assert b"[DONE]" not in clean
+
+    stats_post = {"stream_completed": True}
+    main._flag_post_content_explicit_sse_failure(stats_post, None)
+    assert stats_post[TRANSPORT_DIED_PARTIAL_FLAG] is True
+    assert stats_post["stream_completed"] is False
+
+
+def test_post_content_explicit_sse_error_withheld_when_antistop_continuation_recovers(monkeypatch):
+    """When BSL Forge emits a post-content SSE `{"error": ...}` frame on a mid-stream
+    P2P ReadError (`127.0.0.1:10804`) and AntiStop continuation recovers on attempt 2,
+    the raw error frame MUST be withheld from the client wire (preventing premature
+    downstream socket teardown + `[Upstream Stream Error]` corruption)."""
+    import asyncio
+    import builtins
+    import io
+    import httpx
+    from starlette.requests import Request
+    import app.config_state as cs
+
+    real_open = builtins.open
+
+    def _safe_open(path, *args, **kwargs):
+        norm = str(path).replace("\\", "/")
+        if norm.endswith((".brain/logs/antigravity_inbound.jsonl", ".brain/logs/outbound_upstream.jsonl")):
+            return io.StringIO()
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", _safe_open)
+    monkeypatch.setattr(main, "bench_leaf", lambda *a, **kw: None)
+    monkeypatch.setattr(main, "_dump_upstream_failure", lambda *a, **kw: None)
+    monkeypatch.setattr(main.obs, "log_request_start", lambda *a, **kw: "req-test-10804")
+    monkeypatch.setattr(main.obs, "log_request", lambda *a, **kw: None)
+    _brk = main.get_breaker() if callable(getattr(main, "get_breaker", None)) else None
+    if _brk is not None:
+        monkeypatch.setattr(_brk, "record_outcome", lambda *a, **kw: None)
+        if hasattr(_brk, "is_open"):
+            monkeypatch.setattr(_brk, "is_open", lambda *a, **kw: (False, None))
+
+    cs.replace_config({
+        "server": {"port": 6969},
+        "settings": {"combo_infinite_retry": True},
+        "providers": {
+            "bslforge": {
+                "format": "openai",
+                "connections": [{"enabled": True, "api_key": "k-forge", "base_url": "http://127.0.0.1:6970/v1"}],
+                "models": [{"id": "qoder-free/deepseek-v4.1-flash-free", "enabled": True}],
+            }
+        },
+        "combos": [],
+        "aliases": {},
+    })
+
+    class _BStream(httpx.AsyncByteStream):
+        def __init__(self, chunks):
+            self._chunks = list(chunks)
+
+        async def __aiter__(self):
+            for c in self._chunks:
+                yield c
+
+        async def aclose(self):
+            pass
+
+    resp1 = httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        stream=_BStream([
+            b'data: {"id":"q1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"First half of answer "}}]}\n\n',
+            (
+                b'data: {"error":{"message":"Qoder upstream (transport): Qoder stream failed: '
+                b'ReadError [cause=ReadError->BrokenResourceError, proxy=http://127.0.0.1:10804]",'
+                b'"type":"upstream_error","code":502}}\n\ndata: [DONE]\n\n'
+            ),
+        ]),
+    )
+    resp2 = httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        stream=_BStream([
+            b'data: {"id":"q2","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"recovered cleanly on fresh proxy."}}]}\n\n',
+            b'data: {"id":"q2","object":"chat.completion.chunk","choices":[{"index":0,"delta":{},"finish_reason":"stop"}]}\n\n',
+            b"data: [DONE]\n\n",
+        ]),
+    )
+
+    class _SeqClient:
+        def __init__(self, resps):
+            self._resps = list(resps)
+            self.requests = []
+
+        def build_request(self, method, url, **kwargs):
+            return httpx.Request(method, url, **kwargs)
+
+        async def send(self, request, stream=False):
+            self.requests.append(request)
+            r = self._resps.pop(0)
+            r.request = request
+            return r
+
+    seq_client = _SeqClient([resp1, resp2])
+    monkeypatch.setattr(main, "_get_client_for_proxy", lambda _p=None: seq_client)
+
+    req_body = json.dumps({
+        "model": "bslforge/qoder-free/deepseek-v4.1-flash-free",
+        "stream": True,
+        "messages": [{"role": "user", "content": "Explain the fix"}],
+    }).encode("utf-8")
+    sent = False
+
+    async def _receive():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": req_body, "more_body": False}
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    req = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/v1/chat/completions",
+            "query_string": b"",
+            "headers": [(b"content-type", b"application/json")],
+            "scheme": "http",
+            "server": ("127.0.0.1", 6969),
+            "client": ("127.0.0.1", 50001),
+        },
+        _receive,
+    )
+
+    async def _run():
+        resp = await main.chat_completions(req)
+        return b"".join([c async for c in resp.body_iterator])
+
+    wire = asyncio.run(_run()).decode("utf-8")
+    assert len(seq_client.requests) == 2
+    assert "First half of answer " in wire
+    assert "recovered cleanly on fresh proxy." in wire
+    assert "Qoder stream failed" not in wire
+    assert '"error"' not in wire
+    assert "data: [DONE]" in wire
+
+
+def test_post_content_explicit_sse_error_emitted_once_when_continuation_also_fails(monkeypatch):
+    """If BOTH the initial stream and the AntiStop continuation emit an explicit SSE
+    `{"error": ...}` frame, the client receives AT MOST ONE terminal error frame
+    (never duplicate `[Upstream Stream Error]` banners)."""
+    import asyncio
+    import builtins
+    import io
+    import httpx
+    from starlette.requests import Request
+    import app.config_state as cs
+
+    real_open = builtins.open
+
+    def _safe_open(path, *args, **kwargs):
+        norm = str(path).replace("\\", "/")
+        if norm.endswith((".brain/logs/antigravity_inbound.jsonl", ".brain/logs/outbound_upstream.jsonl")):
+            return io.StringIO()
+        return real_open(path, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", _safe_open)
+    monkeypatch.setattr(main, "bench_leaf", lambda *a, **kw: None)
+    monkeypatch.setattr(main, "_dump_upstream_failure", lambda *a, **kw: None)
+    monkeypatch.setattr(main.obs, "log_request_start", lambda *a, **kw: "req-test-double-fail")
+    monkeypatch.setattr(main.obs, "log_request", lambda *a, **kw: None)
+    _brk = main.get_breaker() if callable(getattr(main, "get_breaker", None)) else None
+    if _brk is not None:
+        monkeypatch.setattr(_brk, "record_outcome", lambda *a, **kw: None)
+        if hasattr(_brk, "is_open"):
+            monkeypatch.setattr(_brk, "is_open", lambda *a, **kw: (False, None))
+
+    cs.replace_config({
+        "server": {"port": 6969},
+        "settings": {"combo_infinite_retry": True},
+        "providers": {
+            "bslforge": {
+                "format": "openai",
+                "connections": [{"enabled": True, "api_key": "k-forge", "base_url": "http://127.0.0.1:6970/v1"}],
+                "models": [{"id": "qoder-free/deepseek-v4.1-flash-free", "enabled": True}],
+            }
+        },
+        "combos": [],
+        "aliases": {},
+    })
+
+    class _BStream(httpx.AsyncByteStream):
+        def __init__(self, chunks):
+            self._chunks = list(chunks)
+
+        async def __aiter__(self):
+            for c in self._chunks:
+                yield c
+
+        async def aclose(self):
+            pass
+
+    err_chunk = (
+        b'data: {"error":{"message":"Qoder upstream (transport): Qoder stream failed: '
+        b'ReadError [cause=ReadError->BrokenResourceError, proxy=http://127.0.0.1:10804]",'
+        b'"type":"upstream_error","code":502}}\n\ndata: [DONE]\n\n'
+    )
+    resp1 = httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        stream=_BStream([
+            b'data: {"id":"q1","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":"Partial before double fail"}}]}\n\n',
+            err_chunk,
+        ]),
+    )
+    resp2 = httpx.Response(
+        200,
+        headers={"content-type": "text/event-stream"},
+        stream=_BStream([err_chunk]),
+    )
+
+    class _SeqClient:
+        def __init__(self, resps):
+            self._resps = list(resps)
+            self.requests = []
+
+        def build_request(self, method, url, **kwargs):
+            return httpx.Request(method, url, **kwargs)
+
+        async def send(self, request, stream=False):
+            self.requests.append(request)
+            r = self._resps.pop(0)
+            r.request = request
+            return r
+
+    seq_client = _SeqClient([resp1, resp2])
+    monkeypatch.setattr(main, "_get_client_for_proxy", lambda _p=None: seq_client)
+
+    req_body = json.dumps({
+        "model": "bslforge/qoder-free/deepseek-v4.1-flash-free",
+        "stream": True,
+        "messages": [{"role": "user", "content": "Explain the fix"}],
+    }).encode("utf-8")
+    sent = False
+
+    async def _receive():
+        nonlocal sent
+        if not sent:
+            sent = True
+            return {"type": "http.request", "body": req_body, "more_body": False}
+        return {"type": "http.request", "body": b"", "more_body": False}
+
+    req = Request(
+        {
+            "type": "http",
+            "method": "POST",
+            "path": "/v1/chat/completions",
+            "query_string": b"",
+            "headers": [(b"content-type", b"application/json")],
+            "scheme": "http",
+            "server": ("127.0.0.1", 6969),
+            "client": ("127.0.0.1", 50002),
+        },
+        _receive,
+    )
+
+    async def _run():
+        resp = await main.chat_completions(req)
+        return b"".join([c async for c in resp.body_iterator])
+
+    wire = asyncio.run(_run()).decode("utf-8")
+    assert len(seq_client.requests) == 2
+    assert wire.count("Qoder stream failed: ReadError") == 1

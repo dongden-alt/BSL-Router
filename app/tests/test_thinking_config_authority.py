@@ -199,3 +199,124 @@ def test_glm_single_authority_uses_model_thinking_not_legacy_off():
     # GLM-5.2 map: max → type=enabled + reasoning_effort=max
     assert payload.get("thinking", {}).get("type") == "enabled"
     assert payload.get("reasoning_effort") == "max"
+
+
+def test_explicit_client_disable_or_low_effort_overrides_model_max_thinking(monkeypatch):
+    """Regression (499 spam on tokenharbor/*): direct OpenAI callers that explicitly
+    pass reasoning_effort='none'/'low' or thinking={'type':'disabled'} must not be
+    clobbered by model-level thinking='max' in config.yaml.
+    """
+    captured_payloads = []
+
+    class _FakeResp:
+        status_code = 200
+        headers = {"content-type": "application/json"}
+
+        def __init__(self):
+            self._data = {
+                "id": "chatcmpl-test",
+                "object": "chat.completion",
+                "model": "deepseek-v4.1-flash:free",
+                "choices": [{"index": 0, "message": {"role": "assistant", "content": "{}"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12},
+            }
+            self.text = json.dumps(self._data)
+            self.content = self.text.encode("utf-8")
+
+        def json(self):
+            return self._data
+
+        async def aread(self):
+            return self.content
+
+        async def aiter_bytes(self):
+            chunk = {
+                "id": "chatcmpl-test",
+                "object": "chat.completion.chunk",
+                "model": "deepseek-v4.1-flash:free",
+                "choices": [{"index": 0, "delta": {"content": "{}"}, "finish_reason": "stop"}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 2, "total_tokens": 12},
+            }
+            yield f"data: {json.dumps(chunk)}\n\ndata: [DONE]\n\n".encode("utf-8")
+
+        async def aclose(self):
+            return None
+
+    class _FakeClient:
+        def build_request(self, method, url, headers=None, json=None, content=None, **kwargs):
+            parsed = json
+            if parsed is None and content is not None:
+                raw = content.decode("utf-8") if isinstance(content, (bytes, bytearray)) else str(content)
+                parsed = globals()["json"].loads(raw)
+            captured_payloads.append(dict(parsed or {}))
+            return {"method": method, "url": url, "headers": headers, "json": parsed}
+
+        async def send(self, req, stream=False):
+            return _FakeResp()
+
+    saved_cfg = cs.get_config()
+    try:
+        cs.replace_config(
+            {
+                "providers": {
+                    "tokenharbor": {
+                        "type": "custom",
+                        "format": "openai",
+                        "connections": [{"base_url": "https://tokenharbor.ai", "api_key": "sk-test", "enabled": True}],
+                        "models": [{"id": "deepseek-v4.1-flash:free", "thinking": "max", "enabled": True}],
+                    }
+                },
+                "combos": {},
+                "tools": {},
+                "settings": {},
+            }
+        )
+        fake_client = _FakeClient()
+        monkeypatch.setattr(main, "http_client", fake_client)
+        monkeypatch.setattr(main, "_get_client_for_proxy", lambda proxy_url=None: fake_client)
+
+        # 1. Explicit reasoning_effort='none' disables thinking
+        asyncio.run(
+            main._process_chat_completion_pass(
+                {
+                    "model": "tokenharbor/deepseek-v4.1-flash:free",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": False,
+                    "reasoning_effort": "none",
+                },
+                request=_request("/v1/chat/completions", {}),
+            )
+        )
+        assert captured_payloads[-1].get("thinking") == {"type": "disabled"}
+        assert "reasoning_effort" not in captured_payloads[-1]
+
+        # 2. Explicit reasoning_effort='low' caps max -> low
+        asyncio.run(
+            main._process_chat_completion_pass(
+                {
+                    "model": "tokenharbor/deepseek-v4.1-flash:free",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": False,
+                    "reasoning_effort": "low",
+                },
+                request=_request("/v1/chat/completions", {}),
+            )
+        )
+        assert captured_payloads[-1].get("thinking") == {"type": "enabled"}
+        assert captured_payloads[-1].get("reasoning_effort") == "low"
+
+        # 3. Omitted reasoning_effort preserves config.yaml thinking='max'
+        asyncio.run(
+            main._process_chat_completion_pass(
+                {
+                    "model": "tokenharbor/deepseek-v4.1-flash:free",
+                    "messages": [{"role": "user", "content": "hi"}],
+                    "stream": False,
+                },
+                request=_request("/v1/chat/completions", {}),
+            )
+        )
+        assert captured_payloads[-1].get("thinking") == {"type": "enabled"}
+        assert captured_payloads[-1].get("reasoning_effort") == "max"
+    finally:
+        cs.replace_config(saved_cfg)

@@ -328,3 +328,377 @@ def test_muse_spark_20_behaves_as_12_none_to_minimal():
 def test_muse_spark_20_behaves_as_12_auto_omitted():
     out, _ = resolve_thinking(_payload(), "meta/muse-spark-2.0", "auto")
     assert "reasoning_effort" not in out
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# 2026 Newly Released Models — Official Vendor Parity Locks
+#   - GLM-5.4 (Z.ai): always-on, low/high/max (default max)
+#   - Kimi K3.1 Pro (Moonshot): always-on, low/high/max (default max)
+#   - MiniMax M3.1-Flash & M4 (MiniMax): always-on, low/medium/high/xhigh/max,
+#       transport-aware (openai -> reasoning_effort, anthropic -> output_config.effort,
+#       openai-responses -> reasoning.effort), off/none -> low (no 400)
+#   - Xiaomi MiMo-V2.6 (Xiaomi): binary thinking enabled/disabled (off -> disabled)
+#   - DeepSeek V4.1-Flash & deepseek-flash (DeepSeek): off -> disabled, low/high/max
+#   - Tencent Hy4 / Hy4-Flash (Hunyuan): chat_template_kwargs.reasoning_effort
+# ─────────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("f_val", [
+    "z-ai/glm-5.4",
+    "aihubmix/coding-glm-5.4",
+    "aihubmix/coding-glm-5.4-free",
+    "glm-5-4",
+])
+@pytest.mark.parametrize("effort,expected", [
+    ("off", "low"),
+    ("auto", "low"),
+    ("", "low"),
+    ("none", "low"),
+    ("minimal", "low"),
+    ("low", "low"),
+    ("medium", "high"),
+    ("high", "high"),
+    ("enable", "high"),
+    ("adaptive", "high"),
+    ("xhigh", "max"),
+    ("max", "max"),
+])
+def test_glm54_effort_mapping_always_on(f_val, effort, expected):
+    out, _ = resolve_thinking(_payload(), f_val, effort)
+    assert out.get("thinking") == {"type": "enabled"}
+    assert out.get("reasoning_effort") == expected
+    assert out["reasoning_effort"] in _GLM53_ACCEPTED
+    assert "output_config" not in out
+
+
+@pytest.mark.parametrize("f_val", [
+    "moonshotai/kimi-k3.1-pro",
+    "aihubmix/coding-kimi-k3.1-pro-highspeed",
+    "kimi-k3-1-pro",
+    "qoder-paid/kimi-k3.1",
+])
+@pytest.mark.parametrize("effort,expected", [
+    ("low", "low"),
+    ("high", "high"),
+    ("max", "max"),
+    ("medium", "max"),
+    ("off", "max"),
+])
+def test_kimi_k31_pro_effort_and_sampling_strip(f_val, effort, expected):
+    src = _payload(temperature=0.7, top_p=0.9, n=1, thinking={"type": "enabled"})
+    out, _ = resolve_thinking(src, f_val, effort)
+    assert out.get("reasoning_effort") == expected
+    for banned in ("temperature", "top_p", "n", "thinking"):
+        assert banned not in out
+
+
+@pytest.mark.parametrize("f_val", [
+    "minimax/minimax-m3.1-flash",
+    "aihubmix/coding-minimax-m3.1-flash",
+    "minimaxai-minimax-m3-1-flash:free",
+    "minimax/minimax-m4",
+    "minimax/m4",
+])
+@pytest.mark.parametrize("effort", ["low", "medium", "high", "xhigh", "max"])
+def test_minimax_m31_and_m4_wire_specific_effort(f_val, effort):
+    oai, _ = resolve_thinking(_payload(), f_val, effort, wire_format="openai")
+    assert oai.get("reasoning_effort") == effort
+    assert "output_config" not in oai
+    assert "thinking" not in oai
+
+    anth, _ = resolve_thinking(_payload(), f_val, effort, wire_format="anthropic")
+    assert anth.get("output_config") == {"effort": effort}
+    assert "reasoning_effort" not in anth
+
+    resp, _ = resolve_thinking(_payload(), f_val, effort, wire_format="openai-responses")
+    assert resp.get("reasoning") == {"effort": effort}
+    assert "reasoning_effort" not in resp
+    assert "output_config" not in resp
+
+
+@pytest.mark.parametrize("f_val", ["minimax/minimax-m3.1-flash", "minimax/minimax-m4"])
+@pytest.mark.parametrize("effort", ["off", "none", "minimal", "disable"])
+def test_minimax_m31_and_m4_never_disable_thinking(f_val, effort):
+    """MiniMax M3.1-Flash & M4 HTTP 400 on thinking:disabled or effort:none."""
+    src = _payload(thinking={"type": "disabled"})
+    oai, _ = resolve_thinking(src, f_val, effort, wire_format="openai")
+    assert oai.get("reasoning_effort") == "low"
+    assert "thinking" not in oai
+
+    anth, _ = resolve_thinking(_payload(thinking={"type": "disabled"}), f_val, effort, wire_format="anthropic")
+    assert anth.get("output_config") == {"effort": "low"}
+    assert "thinking" not in anth
+
+
+def test_minimax_m31_auto_strips_client_disabled_and_none():
+    out, _ = resolve_thinking(
+        _payload(thinking={"type": "disabled"}, reasoning_effort="none"),
+        "minimax/minimax-m3.1-flash",
+        "auto",
+        wire_format="openai",
+    )
+    assert "thinking" not in out
+    assert out.get("reasoning_effort") == "low"
+
+
+@pytest.mark.parametrize("f_val", [
+    "xiaomi/mimo-v2.6-pro",
+    "xiaomi/mimo-v2.6-flash",
+    "deepai-free/mimo-2.6-pro",
+    "mimo-v2-6-pro",
+])
+def test_mimo_v26_binary_toggle(f_val):
+    off_out, _ = resolve_thinking(_payload(output_config={"effort": "high"}), f_val, "off")
+    assert off_out.get("thinking") == {"type": "disabled"}
+    assert "output_config" not in off_out
+    assert "reasoning_effort" not in off_out
+
+    for effort in ("enable", "adaptive", "high", "max"):
+        on_out, _ = resolve_thinking(_payload(), f_val, effort)
+        assert on_out.get("thinking") == {"type": "enabled"}
+        assert "output_config" not in on_out
+        assert "reasoning_effort" not in on_out
+
+    auto_out, _ = resolve_thinking(_payload(), f_val, "auto")
+    assert "thinking" not in auto_out
+
+
+@pytest.mark.parametrize("f_val", [
+    "deepseek/deepseek-v4.1-flash",
+    "aibox/ds/deepseek-flash",
+    "vsllm-o/deepseek-flash",
+    "nvidia-deepseek-v4-1-flash:free",
+])
+@pytest.mark.parametrize("effort,expected_thinking,expected_effort", [
+    ("off", {"type": "disabled"}, None),
+    ("none", {"type": "disabled"}, None),
+    ("enable", {"type": "enabled"}, None),
+    ("minimal", {"type": "enabled"}, "low"),
+    ("low", {"type": "enabled"}, "low"),
+    ("medium", {"type": "enabled"}, "high"),
+    ("high", {"type": "enabled"}, "high"),
+    ("xhigh", {"type": "enabled"}, "high"),
+    ("max", {"type": "enabled"}, "max"),
+    ("ultra", {"type": "enabled"}, "max"),
+    ("32k", {"type": "enabled"}, "max"),
+])
+def test_deepseek_v41_and_flash_contract(f_val, effort, expected_thinking, expected_effort):
+    out, _ = resolve_thinking(_payload(output_config={"effort": "high"}), f_val, effort)
+    assert out.get("thinking") == expected_thinking
+    assert out.get("reasoning_effort") == expected_effort
+    assert "output_config" not in out
+
+
+@pytest.mark.parametrize("f_val", [
+    "tencent/hy4",
+    "tencent/hy4-flash",
+    "tencent/hy4-preview",
+    "freepi-free/hy4-flash",
+])
+def test_hunyuan_hy4_matches_contract(f_val):
+    high_out, _ = resolve_thinking(_payload(), f_val, "high")
+    assert high_out["chat_template_kwargs"]["reasoning_effort"] == "high"
+    assert high_out["chat_template_kwargs"]["interleaved_thinking"] is True
+    assert high_out["temperature"] == 0.9
+    assert high_out["top_p"] == 1.0
+
+    off_out, _ = resolve_thinking(_payload(), f_val, "off")
+    assert off_out["chat_template_kwargs"]["reasoning_effort"] == "no_think"
+
+
+def test_ui_get_thinking_spec_2026_models():
+    """Verify app/static/app.js getThinkingSpec matches backend 2026 model contracts."""
+    import json
+    import re
+    import subprocess
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    source = (root / "app" / "static" / "app.js").read_text(encoding="utf-8-sig")
+    m = re.search(r"function getThinkingSpec\(modelId\) \{.*?\n\}", source, re.S)
+    assert m is not None, "getThinkingSpec not found in app/static/app.js"
+
+    models = [
+        "z-ai/glm-5.4",
+        "coding-glm-5.4",
+        "qwen/qwen4-max",
+        "qwen/qwen-4-max",
+        "qwen/qwen3.8-max",
+        "moonshotai/kimi-k3.1-pro",
+        "openai/gpt-6.2-astra",
+        "openai/gpt-6.2-sol",
+        "minimax/minimax-m3.1-flash",
+        "minimax/minimax-m4",
+        "minimax/minimax-m3",
+        "xiaomi/mimo-v2.6-pro",
+        "deepseek/deepseek-v4.1-flash",
+        "deepseek/deepseek-flash",
+        "tencent/hy4-flash",
+        "google/gemini-4-carbon",
+        "x-ai/grok-4.7",
+        "meta/muse-spark-1.3",
+    ]
+    script = (
+        m.group(0)
+        + "\nconsole.log(JSON.stringify("
+        + json.dumps(models)
+        + ".map(id => [id, getThinkingSpec(id)])));"
+    )
+    proc = subprocess.run(["node", "-e", script], capture_output=True, text=True, check=True)
+    specs = dict(json.loads(proc.stdout))
+
+    assert specs["z-ai/glm-5.4"] == {"effort": ["low", "high", "max"], "mandatory": True}
+    assert specs["coding-glm-5.4"] == {"effort": ["low", "high", "max"], "mandatory": True}
+    assert specs["qwen/qwen4-max"] == {"effort": ["off", "enable", "low", "high", "xhigh"]}
+    assert specs["qwen/qwen-4-max"] == {"effort": ["off", "enable", "low", "high", "xhigh"]}
+    assert specs["qwen/qwen3.8-max"] == {"effort": ["off", "enable", "low", "medium", "xhigh"]}
+    assert specs["moonshotai/kimi-k3.1-pro"] == {"effort": ["low", "high", "max"], "mandatory": True}
+    assert specs["openai/gpt-6.2-astra"] == {"effort": ["low", "medium", "high", "xhigh", "max"], "mandatory": True}
+    assert specs["openai/gpt-6.2-sol"] == {"effort": ["low", "medium", "high", "xhigh", "max"], "mandatory": True}
+    assert specs["minimax/minimax-m3.1-flash"] == {"effort": ["low", "medium", "high", "xhigh", "max"], "mandatory": True}
+    assert specs["minimax/minimax-m4"] == {"effort": ["low", "medium", "high", "xhigh", "max"], "mandatory": True}
+    assert specs["minimax/minimax-m3"] == {"effort": ["off", "enable", "adaptive"]}
+    assert specs["xiaomi/mimo-v2.6-pro"] == {"effort": ["off", "enable"]}
+    assert specs["deepseek/deepseek-v4.1-flash"] == {"effort": ["off", "low", "high", "max"]}
+    assert specs["deepseek/deepseek-flash"] == {"effort": ["off", "low", "high", "max"]}
+    assert specs["tencent/hy4-flash"] == {"effort": ["no_think", "low", "high"]}
+    assert specs["google/gemini-4-carbon"] == {"effort": ["off", "low", "medium", "high", "max"]}
+    assert specs["x-ai/grok-4.7"] == {"effort": ["low", "medium", "high", "xhigh"], "mandatory": True}
+    assert specs["meta/muse-spark-1.3"] == {"effort": ["minimal", "low", "medium", "high", "xhigh", "ultra"], "mandatory": True}
+
+
+# ─────────────────────────────────────────────────────────────────────────
+# Track 1 Hardening — Carbon + Astra Converged Audit Regression Locks
+# ─────────────────────────────────────────────────────────────────────────
+
+def test_minimax_m4_auto_sanitizes_responses_wire_and_minimal():
+    """openai-responses reasoning.effort='none'/'minimal' and openai 'minimal' must coerce to 'low'."""
+    resp, _ = resolve_thinking(
+        _payload(reasoning={"effort": "none"}),
+        "minimax/minimax-m4",
+        "auto",
+        wire_format="openai-responses",
+    )
+    assert resp.get("reasoning") == {"effort": "low"}
+
+    resp_min, _ = resolve_thinking(
+        _payload(reasoning={"effort": "minimal"}),
+        "minimax/minimax-m3.1-flash",
+        "auto",
+        wire_format="openai-responses",
+    )
+    assert resp_min.get("reasoning") == {"effort": "low"}
+
+    oai_min, _ = resolve_thinking(
+        _payload(reasoning_effort="minimal", output_config={"effort": "none"}),
+        "minimax/minimax-m3.1-flash",
+        "auto",
+        wire_format="openai",
+    )
+    assert oai_min.get("reasoning_effort") == "low"
+    assert "output_config" not in oai_min
+
+    # Separator-less minimax4 matches graded M4 (aligned with UI getThinkingSpec).
+    m4_slug, _ = resolve_thinking(_payload(), "reseller/minimax4", "xhigh", wire_format="openai")
+    assert m4_slug.get("reasoning_effort") == "xhigh"
+    assert "output_config" not in m4_slug
+
+
+def test_glm54_auto_preserves_client_effort_and_strips_foreign_containers():
+    """auto preserves/coerces valid client reasoning_effort; explicit off forces low; output_config stripped."""
+    # Client sent max while BSL dropdown is auto -> preserve max (do NOT downgrade to low).
+    auto_max, _ = resolve_thinking(
+        _payload(reasoning_effort="max", output_config={"effort": "medium"}),
+        "z-ai/glm-5.4",
+        "auto",
+    )
+    assert auto_max.get("thinking") == {"type": "enabled"}
+    assert auto_max.get("reasoning_effort") == "max"
+    assert "output_config" not in auto_max
+
+    # Client sent medium while BSL dropdown is auto -> coerce to valid GLM-5.4 'high'.
+    auto_med, _ = resolve_thinking(_payload(reasoning_effort="medium"), "z-ai/glm-5.4", "auto")
+    assert auto_med.get("reasoning_effort") == "high"
+
+    # Explicit operator 'off' overrides client effort to 'low' (always-on floor).
+    off_out, _ = resolve_thinking(
+        _payload(reasoning_effort="max", output_config={"effort": "max"}),
+        "z-ai/glm-5.4",
+        "off",
+    )
+    assert off_out.get("reasoning_effort") == "low"
+    assert "output_config" not in off_out
+
+    # Explicit graded effort also strips foreign output_config / reasoning.
+    max_out, _ = resolve_thinking(
+        _payload(output_config={"effort": "medium"}, reasoning={"effort": "low"}),
+        "z-ai/glm-5.4",
+        "max",
+    )
+    assert max_out.get("reasoning_effort") == "max"
+    assert "output_config" not in max_out
+    assert "reasoning" not in max_out
+
+
+def test_openrouter_qwen4_preserves_reasoning_and_excludes_qwen_4b():
+    """OpenRouter's normalized reasoning object must survive qwen._sanitize; qwen-4b is not qwen4-max."""
+    or_out, _ = resolve_thinking(_payload(), "openrouter/qwen/qwen4-max", "high")
+    assert or_out.get("reasoning") == {"effort": "high", "exclude": False}
+    assert "top_k" not in or_out
+    assert "min_p" not in or_out
+
+    # qwen-4b must NOT match _V4_RE (it is boolean-only hybrid, not qwen4-max).
+    q4b, _ = resolve_thinking(_payload(), "qwen/qwen-4b", "medium")
+    assert q4b.get("enable_thinking") is True
+    assert "reasoning_effort" not in q4b
+
+
+def test_deepseek_and_mimo_v26_auto_passthrough_and_slugs():
+    """auto passthrough strips foreign containers and invalid words; slash slugs match."""
+    ds_auto, _ = resolve_thinking(
+        _payload(output_config={"effort": "high"}, reasoning_effort="medium"),
+        "deepseek/v4.1-flash",
+        "auto",
+    )
+    assert "output_config" not in ds_auto
+    assert ds_auto.get("reasoning_effort") == "high"
+
+    ds_off_client, _ = resolve_thinking(
+        _payload(reasoning_effort="none"),
+        "deepseek/v4.1-flash",
+        "auto",
+    )
+    assert ds_off_client.get("thinking") == {"type": "disabled"}
+    assert "reasoning_effort" not in ds_off_client
+
+    mimo_auto, _ = resolve_thinking(
+        _payload(thinking={"type": "adaptive"}, reasoning_effort="high", output_config={"effort": "high"}),
+        "xiaomi/mimo-v2.6-pro",
+        "auto",
+    )
+    assert mimo_auto.get("thinking") == {"type": "enabled"}
+    assert "reasoning_effort" not in mimo_auto
+    assert "output_config" not in mimo_auto
+
+
+def test_kimi_k3_hyphenless_and_gpt6_astra_and_sol_guards():
+    """moonshotai/kimik3.1-pro hits kimi-k3; Astra strips client 'none'; agentrouter/gpt-6-sol sets none on tools."""
+    k3, _ = resolve_thinking(_payload(temperature=0.7), "moonshotai/kimik3.1-pro", "high")
+    assert k3.get("reasoning_effort") == "high"
+    assert "enable_thinking" not in k3
+    assert "temperature" not in k3
+
+    astra_none, _ = resolve_thinking(
+        _payload(reasoning_effort="none", reasoning={"effort": "none"}),
+        "openai/gpt-6.2-astra",
+        "auto",
+    )
+    assert "reasoning_effort" not in astra_none
+    assert "reasoning" not in astra_none
+
+    sol_tools, _ = resolve_thinking(
+        _payload(tools=[{"type": "function", "function": {"name": "ping"}}]),
+        "agentrouter/gpt-6-sol",
+        "high",
+    )
+    assert sol_tools.get("reasoning_effort") == "none"
+    assert "reasoning" not in sol_tools

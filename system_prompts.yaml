@@ -37,6 +37,8 @@ skip:
     - Vision
   providers:
     - antigravity
+    - bslforge
+    - chat2api
     - nguyenha
     - kiro
     - pix4k

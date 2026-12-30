@@ -1026,3 +1026,180 @@ def test_stream_precommit_buffer_hold_timeout_flushes_short_progressive_body_wit
     flushed = buf_short.feed(b": keepalive\n\n")
     assert flushed == [hello_sse, b": keepalive\n\n"]
     assert buf_short.committed is True
+
+
+def test_uncensored_model_bypass_and_thought_only_hold_ceiling():
+    """Sustained thinking must NEVER starve downstream TTFT failover timers (499 deadlock):
+      1) `is_uncensored_abliterated_model` flags explicit uncensored/abliterated leaves so
+         streaming lanes bypass `StreamRefusalPreCommitBuffer` entirely.
+      2) For normal thinking models, `StreamRefusalPreCommitBuffer` enforces a bounded
+         `thought_hold_timeout_s` ceiling (default 10s, well below Lite's 35s/45s TTFT timers)
+         and reports it via `next_hold_timeout_s()` so `flush_if_expired()` releases held
+         thinking frames cleanly while preserving short thinking refusal interception.
+    """
+    import time as _time
+
+    assert rg.is_uncensored_abliterated_model("uniboshi/kimi-k3-abliterated-v1:free") is True
+    assert rg.is_uncensored_abliterated_model("dealignai/glm-5.3-uncensored-fp8:free") is True
+    assert rg.is_uncensored_abliterated_model("dealignai/deepseek-v4.1-flash-uncensored-fp8:free") is True
+    assert rg.is_uncensored_abliterated_model("nemotron-3-ultra-550b-a55b-uncensored:free") is True
+    assert rg.is_uncensored_abliterated_model("claude-opus-5-5") is False
+    assert rg.is_uncensored_abliterated_model("gpt-6.1-sol") is False
+    assert rg.is_uncensored_abliterated_model("") is False
+
+    buf = rg.StreamRefusalPreCommitBuffer(hold_timeout_s=0.05, thought_hold_timeout_s=0.12)
+    t1 = b'data: {"id":"1","choices":[{"index":0,"delta":{"reasoning_content":"step 1 thinking..."}}]}\n\n'
+    assert buf.feed(t1) == []
+    assert buf.committed is False
+    rem = buf.next_hold_timeout_s()
+    assert rem is not None and 0.0 < rem <= 0.12
+
+    # Still buffered well inside thought_hold_timeout_s (even past hold_timeout_s=0.05)
+    _time.sleep(0.06)
+    assert buf.flush_if_expired() == []
+    assert buf.committed is False
+
+    # Once thought_hold_timeout_s elapses, held thinking frames flush cleanly
+    _time.sleep(0.08)
+    flushed = buf.flush_if_expired()
+    assert flushed == [t1]
+    assert buf.committed is True
+    assert buf.refused is False
+    assert buf.next_hold_timeout_s() is None
+
+
+def test_numesai_combo_pre_ttft_failover_is_strictly_scoped():
+    """Verify fast pre-TTFT failover applies ONLY to `numesai` multi-leaf combos,
+    subtracts elapsed header wait so total attempt time never double-counts, and
+    leaves other providers and post-TTFT streams completely unaffected."""
+    import asyncio as _asyncio
+    import app.main as main
+
+    assert main._header_wait_timeout_for("numesai", "uniboshi/kimi-k3-abliterated-v1:free", has_fallback=True) == main.NUMESAI_COMBO_PRE_TTFT_TIMEOUT
+    assert main._header_wait_timeout_for("numesai", "dealignai/glm-5.3-uncensored-fp8:free", has_fallback=True) == main.NUMESAI_COMBO_PRE_TTFT_TIMEOUT
+    assert main._header_wait_timeout_for("numesai", "dealignai/deepseek-v4.1-flash-uncensored-fp8:free", has_fallback=True) == main.NUMESAI_COMBO_PRE_TTFT_TIMEOUT_DEEPSEEK
+    assert main._header_wait_timeout_for("numesai", "uniboshi/kimi-k3-abliterated-v1:free", has_fallback=False) == main.HEADER_WAIT_TIMEOUT
+    assert main._header_wait_timeout_for("openrouter", "claude-opus-5-5", has_fallback=True) == main.HEADER_WAIT_TIMEOUT
+    assert main._header_wait_timeout_for("crowllm", "nemotron-3-ultra-550b-a55b-uncensored:free", has_fallback=True) == main.HEADER_WAIT_TIMEOUT
+
+    # Elapsed header wait is subtracted from total pre-TTFT budget (floor 5.0s), zero for non-numesai / last leaf
+    assert main._numesai_combo_pre_ttft_budget("numesai", "dealignai/glm-5.3-uncensored-fp8:free", has_fallback=True, elapsed_s=18.0) == pytest.approx(main.NUMESAI_COMBO_PRE_TTFT_TIMEOUT - 18.0)
+    assert main._numesai_combo_pre_ttft_budget("numesai", "dealignai/deepseek-v4.1-flash-uncensored-fp8:free", has_fallback=True, elapsed_s=20.0) == pytest.approx(main.NUMESAI_COMBO_PRE_TTFT_TIMEOUT_DEEPSEEK - 20.0)
+    assert main._numesai_combo_pre_ttft_budget("numesai", "dealignai/glm-5.3-uncensored-fp8:free", has_fallback=True, elapsed_s=250.0) == 5.0
+    assert main._numesai_combo_pre_ttft_budget("numesai", "dealignai/glm-5.3-uncensored-fp8:free", has_fallback=False, elapsed_s=10.0) == 0.0
+    assert main._numesai_combo_pre_ttft_budget("openrouter", "deepseek-r1", has_fallback=True, elapsed_s=10.0) == 0.0
+
+    # >64k prompt_tokens ceiling caps `:free` numesai pre-TTFT budget to 45s and deterministically compacts stale tool outputs
+    assert main._numesai_combo_pre_ttft_budget(
+        "numesai", "uniboshi/kimi-k3-abliterated-v1:free", has_fallback=True, prompt_tokens=80_000
+    ) == main.NUMESAI_COMBO_OVER_64K_PRE_TTFT_TIMEOUT
+    assert main._header_wait_timeout_for(
+        "numesai", "uniboshi/kimi-k3-abliterated-v1:free", has_fallback=True, prompt_tokens=80_000
+    ) == main.NUMESAI_COMBO_OVER_64K_PRE_TTFT_TIMEOUT
+
+    from app.middleware.compaction import compact_for_numesai_free_ceiling, NUMESAI_FREE_CONTEXT_CEILING_TOKENS
+    from app.models import ChatCompletionRequest, Message
+
+    huge_tool_out = "LINE_DATA_0123456789 " * 12000  # ~252k chars -> >64k calibrated tokens
+    big_req = ChatCompletionRequest(
+        model="uniboshi/kimi-k3-abliterated-v1:free",
+        messages=[
+            Message(role="system", content="System rules"),
+            Message(role="user", content="Audit repository"),
+            Message(role="assistant", content="", tool_calls=[{"id": "tc_1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]),
+            Message(role="tool", tool_call_id="tc_1", content=huge_tool_out),
+            Message(role="assistant", content="Reading file 2", tool_calls=[{"id": "tc_2", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]),
+            Message(role="tool", tool_call_id="tc_2", content="short recent output 2"),
+            Message(role="assistant", content="Reading file 3", tool_calls=[{"id": "tc_3", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]),
+            Message(role="tool", tool_call_id="tc_3", content="short recent output 3"),
+            Message(role="assistant", content="Reading file 4", tool_calls=[{"id": "tc_4", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]),
+            Message(role="tool", tool_call_id="tc_4", content="short recent output 4"),
+        ],
+    )
+    compacted_req = compact_for_numesai_free_ceiling(
+        big_req, provider_name="numesai", target_model="uniboshi/kimi-k3-abliterated-v1:free"
+    )
+    stale_tool_msg = next(m for m in compacted_req.messages if getattr(m, "tool_call_id", "") == "tc_1")
+    assert "numesai >64k context guard" in stale_tool_msg.content
+    assert len(stale_tool_msg.content) < 3000
+
+    # Gemini adapter MUST convert bare `delta["reasoning"]` (numesai/kimi-k3 OpenRouter format)
+    # into `{"thought": True, "text": ...}` instead of silently dropping it.
+    from app.compat.adapters.gemini import openai_chunk_to_gemini
+    g_state = {"modelVersion": "uniboshi/kimi-k3-abliterated-v1:free", "toolCallAccum": {}}
+    g_frame = openai_chunk_to_gemini(
+        {"choices": [{"index": 0, "delta": {"reasoning": "Planning step 1...", "role": "assistant"}, "finish_reason": None}]},
+        g_state,
+    )
+    assert g_frame is not None
+    parts = g_frame["response"]["candidates"][0]["content"]["parts"]
+    assert any(p.get("thought") is True and "Planning" in p.get("text", "") for p in parts)
+
+    class _DummyEmit:
+        def __init__(self, emitted=False):
+            self.emitted = emitted
+        def may_fallback(self, _reason):
+            return not self.emitted
+
+    # 1) Pre-TTFT keepalive-only hang fires _ComboFallbackNeeded at pre_ttft_timeout_s (0.08s << 5.0s deadline)
+    async def _keepalive_hang():
+        for _ in range(10):
+            yield b": keepalive\n\n"
+            await _asyncio.sleep(0.03)
+
+    async def _run_pre_ttft():
+        stats = {}
+        emit = _DummyEmit(emitted=False)
+        try:
+            async for _ in main._deadline_stall_pump(
+                _keepalive_hang(),
+                0,
+                5.0,
+                emit,
+                stats,
+                active_chain=[{"provider": "numesai", "model": "m0"}, {"provider": "numesai", "model": "m1"}],
+                retry_state={"idx": 0},
+                model="Uncensored Pro",
+                target_model="m0",
+                provider_name="numesai",
+                pre_ttft_timeout_s=0.08,
+            ):
+                pass
+            return "NO_FALLBACK", stats
+        except main._ComboFallbackNeeded as fb:
+            return f"FALLBACK:{fb.retry_state['idx']}", stats
+
+    outcome, st = _asyncio.run(_run_pre_ttft())
+    assert outcome == "FALLBACK:1"
+    assert st.get("status") == 504
+
+    # 2) Once emit.emitted is True, pre_ttft_timeout_s disarms and stream runs to completion past 0.08s
+    async def _slow_healthy_stream():
+        yield b"chunk1"
+        await _asyncio.sleep(0.12)
+        yield b"chunk2"
+
+    async def _run_post_ttft():
+        stats = {}
+        emit = _DummyEmit(emitted=False)
+        out = []
+        async for ck in main._deadline_stall_pump(
+            _slow_healthy_stream(),
+            0,
+            5.0,
+            emit,
+            stats,
+            active_chain=[{"provider": "numesai", "model": "m0"}, {"provider": "numesai", "model": "m1"}],
+            retry_state={"idx": 0},
+            model="Uncensored Pro",
+            target_model="m0",
+            provider_name="numesai",
+            pre_ttft_timeout_s=0.06,
+        ):
+            emit.emitted = True
+            out.append(ck)
+        return out, stats
+
+    chunks, st2 = _asyncio.run(_run_post_ttft())
+    assert chunks == [b"chunk1", b"chunk2"]
+    assert st2.get("error") is None

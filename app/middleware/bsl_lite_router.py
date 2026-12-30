@@ -45,17 +45,171 @@ Both ``global_last_fallback`` and each agent slot accept either a bare string
 contract exactly.
 """
 
+from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import List
+import hashlib
+import json
+import threading
+import time
+from typing import List, Optional, Tuple
 
 from app.middleware.coding_category_classifier import (
     classify_coding_request_category,
     CodingCategoryDecision,
     CATEGORY_GENERAL,
 )
-from app.models import ChatCompletionRequest
+from app.models import ChatCompletionRequest, Message
 
 from app.middleware.bsl_router_utils import _extract_route, _request_has_vision
+
+
+# ─── Mid-Tool-Batch Sticky Route Lock ───────────────────────────────────────
+# Prevents BSL-Lite from switching model families mid-turn while parallel tool
+# calls (`read_file` / `run_command` / `edit_file`) and tool-result continuations
+# are in flight for the same user prompt.
+_STICKY_TOOL_BATCH_MAX = 256
+_STICKY_TOOL_BATCH_TTL_S = 1800.0
+_STICKY_LOCK = threading.Lock()
+_STICKY_TOOL_BATCH_ROUTES: "OrderedDict[str, Tuple[float, BSLLiteDecision]]" = OrderedDict()
+
+_WRAPPER_USER_PREFIXES = (
+    "[tool_result",
+    "<system_message>",
+    "<ephemeral_message>",
+    "<system-reminder>",
+)
+
+
+def _message_has_tool_result_block(msg: Message) -> bool:
+    content = getattr(msg, "content", None)
+    if not isinstance(content, list):
+        return False
+    for item in content:
+        if isinstance(item, dict) and str(item.get("type") or "").lower() == "tool_result":
+            return True
+    return False
+
+
+def _message_text_flat(msg: Message) -> str:
+    content = getattr(msg, "content", None)
+    if isinstance(content, str):
+        return content.strip()
+    if isinstance(content, list):
+        parts = []
+        for item in content:
+            if isinstance(item, dict) and isinstance(item.get("text"), str):
+                parts.append(item["text"])
+            elif isinstance(item, str):
+                parts.append(item)
+        return "\n".join(parts).strip()
+    return ""
+
+
+def _is_wrapper_only_user_message(msg: Message, txt: str) -> bool:
+    if _message_has_tool_result_block(msg):
+        return True
+    low = txt.lstrip().lower()
+    if not low:
+        return True
+    return any(low.startswith(pfx) for pfx in _WRAPPER_USER_PREFIXES)
+
+
+def _message_has_tool_use_block(msg: Message) -> bool:
+    content = getattr(msg, "content", None)
+    if not isinstance(content, list):
+        return False
+    for item in content:
+        if isinstance(item, dict) and str(item.get("type") or "").lower() == "tool_use":
+            return True
+    return False
+
+
+def _detect_tool_batch_state(request: ChatCompletionRequest, bsl_cfg: dict) -> tuple[bool, str]:
+    """Return `(is_mid_tool_batch, sticky_key)` for `request`.
+
+    `is_mid_tool_batch` is True whenever at least one `assistant` (`tool_calls`
+    or Anthropic `tool_use` content block), `tool`, or `tool_result`/system-wrapper
+    message appears AFTER the last genuine human `user` message.
+    """
+    messages = getattr(request, "messages", None) or []
+    if not messages:
+        return False, ""
+
+    first_human_text = ""
+    last_human_idx = -1
+    last_human_text = ""
+    sys_prefix = ""
+    for idx, msg in enumerate(messages):
+        role = str(getattr(msg, "role", "") or "").lower()
+        if role == "system" and not sys_prefix:
+            sys_prefix = _message_text_flat(msg)[:256]
+        elif role == "user":
+            txt = _message_text_flat(msg)
+            if not _is_wrapper_only_user_message(msg, txt):
+                if not first_human_text:
+                    first_human_text = txt[:256]
+                last_human_idx = idx
+                last_human_text = txt
+
+    if last_human_idx < 0 or not last_human_text:
+        return False, ""
+
+    saw_tool_activity_after_user = False
+    for msg in messages[last_human_idx + 1:]:
+        role = str(getattr(msg, "role", "") or "").lower()
+        if role == "tool":
+            saw_tool_activity_after_user = True
+            break
+        if role == "assistant" and (getattr(msg, "tool_calls", None) or _message_has_tool_use_block(msg)):
+            saw_tool_activity_after_user = True
+            break
+        if role == "user" and _is_wrapper_only_user_message(msg, _message_text_flat(msg)):
+            saw_tool_activity_after_user = True
+            break
+
+    try:
+        cfg_sig = json.dumps(bsl_cfg or {}, sort_keys=True, default=str)
+    except Exception:
+        cfg_sig = ""
+    digest = hashlib.sha256(
+        f"{cfg_sig}\x00{sys_prefix}\x00{first_human_text}\x00{last_human_text}".encode("utf-8", "ignore")
+    ).hexdigest()[:32]
+    return saw_tool_activity_after_user, digest
+
+
+def _remember_sticky_route(sticky_key: str, decision: "BSLLiteDecision") -> None:
+    if not sticky_key or not decision.selected_model or decision.fail_open:
+        return
+    now = time.monotonic()
+    with _STICKY_LOCK:
+        _STICKY_TOOL_BATCH_ROUTES[sticky_key] = (now, decision)
+        _STICKY_TOOL_BATCH_ROUTES.move_to_end(sticky_key)
+        while len(_STICKY_TOOL_BATCH_ROUTES) > _STICKY_TOOL_BATCH_MAX:
+            _STICKY_TOOL_BATCH_ROUTES.popitem(last=False)
+
+
+def _lookup_sticky_route(sticky_key: str) -> Optional["BSLLiteDecision"]:
+    if not sticky_key:
+        return None
+    now = time.monotonic()
+    with _STICKY_LOCK:
+        entry = _STICKY_TOOL_BATCH_ROUTES.get(sticky_key)
+        if entry is None:
+            return None
+        ts, cached = entry
+        if (now - ts) > _STICKY_TOOL_BATCH_TTL_S:
+            _STICKY_TOOL_BATCH_ROUTES.pop(sticky_key, None)
+            return None
+        _STICKY_TOOL_BATCH_ROUTES.move_to_end(sticky_key)
+    return BSLLiteDecision(
+        selected_model=cached.selected_model,
+        category=cached.category,
+        category_confidence=cached.category_confidence,
+        source="sticky_tool_batch",
+        reasons=[*cached.reasons, "mid_tool_batch_lock=active"],
+        fail_open=cached.fail_open,
+        fallback_chain=list(cached.fallback_chain),
+    )
 
 
 # ─── Constants ──────────────────────────────────────────────────────────────
@@ -222,6 +376,18 @@ def route_bsl_lite(request: ChatCompletionRequest, config: dict) -> BSLLiteDecis
     """
     try:
         bsl_cfg = _get_bsl_lite_cfg(config)
+        is_mid_tool_batch, sticky_key = _detect_tool_batch_state(request, bsl_cfg)
+        has_vision = _request_has_vision(request)
+        if is_mid_tool_batch:
+            pinned = _lookup_sticky_route(sticky_key)
+            if pinned is not None:
+                # Never trap a newly attached image (e.g. read_file on a screenshot)
+                # on a non-vision pinned route; allow vision pre-flight to engage.
+                was_vision_route = any(
+                    r.startswith("vision_preflight:") for r in (pinned.reasons or [])
+                )
+                if not has_vision or was_vision_route:
+                    return pinned
 
         # Classify regardless so logs/tests are stable.
         category_decision = classify_coding_request_category(request)
@@ -230,7 +396,7 @@ def route_bsl_lite(request: ChatCompletionRequest, config: dict) -> BSLLiteDecis
 
         # ── Vision pre-flight: if request contains images, vision models go ──
         # first (prepended to the agent chain). Live-registry selection.
-        if _request_has_vision(request):
+        if has_vision:
             try:
                 from app.middleware.bsl_router_utils import select_vision_route
 
@@ -248,7 +414,7 @@ def route_bsl_lite(request: ChatCompletionRequest, config: dict) -> BSLLiteDecis
                     _seen = set()
                     fb_chain = [e for e in (vision_fallbacks + agent_chain)
                                 if e and not (e in _seen or _seen.add(e))]
-                    return BSLLiteDecision(
+                    vis_out = BSLLiteDecision(
                         selected_model=vision_primary,
                         category=category_decision.category,
                         category_confidence=category_decision.confidence,
@@ -260,9 +426,13 @@ def route_bsl_lite(request: ChatCompletionRequest, config: dict) -> BSLLiteDecis
                         fail_open=False,
                         fallback_chain=fb_chain,
                     )
+                    _remember_sticky_route(sticky_key, vis_out)
+                    return vis_out
             except Exception as _e:
                 print(f"[blacksand-lite] vision pre-flight failed: {_e}", flush=True)
 
-        return _select_model(config, category_decision)
+        decision = _select_model(config, category_decision)
+        _remember_sticky_route(sticky_key, decision)
+        return decision
     except Exception as exc:
         return _fail_open(reason=f"exception: {exc}")

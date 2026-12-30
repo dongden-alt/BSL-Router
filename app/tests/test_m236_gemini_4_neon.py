@@ -158,7 +158,8 @@ def test_ui_executable_catalog_and_thinking_parity():
     for i, spec in enumerate(data["specs"]):
         assert spec["effort"] == ["off", "low", "medium", "high", "xhigh" if i < 2 else "max"]
     for family in ("neon", "hydrogen"):
-        assert {f"gemini-4-{family}{suffix}" for suffix in ("", "-low", "-medium", "-high", "-xhigh")} <= {m["id"] for m in data["catalog"]}
+        assert {f"gemini-4-{family}{suffix}" for suffix in ("-low", "-medium", "-high", "-xhigh")} <= {m["id"] for m in data["catalog"]}
+        assert f"gemini-4-{family}" not in {m["id"] for m in data["catalog"]}
     for options in ("fastOpts", "routineOpts"):
         block = re.search(rf"const {options} = \[(.*?)\]\.map", source, re.S)
         assert block
@@ -177,9 +178,8 @@ def test_persisted_neon_defaults_and_astra_index():
     if not isinstance(ag, dict) or not ag.get("models"):
         pytest.skip("local antigravity provider config not present (fresh/CI checkout)")
     models = {m["id"]: m for m in ag["models"]}
-    if "gemini-4-neon" not in models:
-        pytest.skip("gemini-4-neon not configured in local config.yaml")
-    assert models["gemini-4-neon"]["thinking"] == "high"
+    if "gemini-4-neon-high" not in models:
+        pytest.skip("gemini-4-neon-* not configured in local config.yaml")
     for level in NEON:
         assert models[f"gemini-4-neon-{level}"]["thinking"] == level
     custom = (config.get("antigravity_integration") or {}).get("custom_models") or []

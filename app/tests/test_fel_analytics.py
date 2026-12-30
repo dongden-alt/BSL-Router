@@ -136,7 +136,7 @@ def test_append_persists_fel_fields(tmp_usage_db):
     page = obs.query_usage_events(limit=10)
     rows = {r["model"]: r for r in page["entries"]}
     assert rows["glm-5.2"]["fel"] == "cn"
-    assert rows["glm-5.2"]["refusal_class"] == "recovered"
+    assert rows["glm-5.2"]["refusal_class"] == "1"
     assert rows["glm-5.2"]["fel"] == "cn"  # first row shape
     assert rows.get("glm-5.2") and page["total"] == 2
     other = [r for r in page["entries"] if r["model"] == "glm-5.2"]
@@ -162,7 +162,7 @@ def test_note_fel_context_attaches_to_usage_row(tmp_usage_db):
     rows = obs.query_usage_events(model="glm-5.2", limit=10)["entries"]
     assert len(rows) == 1
     assert rows[0]["fel"] == "cn"
-    assert rows[0]["refusal_class"] == "recovered"
+    assert rows[0]["refusal_class"] == "1"
     # Registry consumed on attach.
     assert "req-fel-1" not in obs._FEL_REQUEST_CONTEXT
 
@@ -177,7 +177,7 @@ def test_note_fel_context_attaches_to_error_row(tmp_usage_db):
     rows = obs.query_usage_events(model="gpt-5.5", limit=10)["entries"]
     assert len(rows) == 1
     assert rows[0]["fel"] == "gpt"
-    assert rows[0]["refusal_class"] == "refusal"
+    assert rows[0]["refusal_class"] == "2"
 
 
 def test_log_request_without_fel_context_stays_null(tmp_usage_db):
@@ -228,10 +228,10 @@ def test_summary_fel_aggregates(tmp_usage_db):
     s = obs.query_usage_summary()
     fel = s["fel"]
     assert fel["applied"] == 4  # 3 cn + 1 gpt
-    assert fel["refusals"]["refusal"] == 1
-    assert fel["refusals"]["tos_lecture"] == 1
-    assert fel["refusals"]["filter_block"] == 1
-    assert fel["refusals"]["clean"] == 1
+    assert fel["refusals"]["2"] == 1
+    assert fel["refusals"]["3"] == 1
+    assert fel["refusals"]["4"] == 1
+    assert fel["refusals"]["0"] == 1
     assert fel["recovered"] == 1
 
     assert fel["by_family"]["cn"] == {"requests": 3, "refusals": 1, "recovered": 1}

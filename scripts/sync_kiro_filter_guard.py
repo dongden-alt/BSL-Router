@@ -2,10 +2,11 @@
 """
 sync_kiro_filter_guard.py - Auto-detect and register all Kiro-relevant providers in kiro_filter_guard.
 
-Scans config.yaml for any provider matching Kiro characteristics:
-  - Provider key / name contains 'kiro' or 'pix4k'
+Scans config.yaml for any provider matching static Kiro characteristics
+(excluding providers using `upstream_backend: auto | claude_api`, such as `pix4k`):
+  - Provider key / name contains 'kiro'
   - Protocol format or auth_type is 'kiro'
-  - Connection base_url matches 'kiro.', 'pix4k', 'codewhisperer', or AWS Q markers
+  - Connection base_url matches 'kiro.', 'codewhisperer', or AWS Q markers
   - Individual model definitions with owned_by / backend containing 'kiro'
 
 Updates `tools.kiro_filter_guard` in config.yaml:
@@ -35,16 +36,30 @@ import yaml
 KIRO_HOST_MARKERS = (
     "kiro.",
     "kiro.dev",
-    "kiro.pix4k.com",
-    "pix4k",
     "codewhisperer.",
     "q.us-east-1.amazonaws.com",
 )
 
+AUTO_BACKEND_MODES = {"auto", "dynamic", "detect"}
+CLAUDE_API_BACKEND_MODES = {
+    "claude_api",
+    "claude-api",
+    "claude",
+    "anthropic",
+    "anthropic_api",
+    "anthropic-api",
+    "claude_max",
+    "claude-max",
+    "bedrock",
+    "aws_bedrock",
+    "aws-bedrock",
+    "vertex",
+    "antigravity",
+}
+
 DEFAULT_TOKEN_LIMITS = {
     "nguyenha": 550000,
     "kiro": 550000,
-    "pix4k": 160000,
 }
 
 
@@ -63,8 +78,13 @@ def is_kiro_provider(pid: str, pcfg: Dict[str, Any]) -> Tuple[bool, List[str]]:
     reasons: List[str] = []
     pid_lower = pid.lower()
 
-    if "kiro" in pid_lower or "pix4k" in pid_lower:
-        reasons.append(f"Provider ID '{pid}' matches kiro/pix4k keyword")
+    explicit_mode = str(pcfg.get("upstream_backend") or pcfg.get("backend") or "").strip().lower()
+    if explicit_mode in AUTO_BACKEND_MODES or explicit_mode in CLAUDE_API_BACKEND_MODES or pid_lower == "pix4k":
+        if explicit_mode not in ("kiro", "aws_kiro", "aws-kiro", "codewhisperer"):
+            return False, []
+
+    if "kiro" in pid_lower:
+        reasons.append(f"Provider ID '{pid}' matches kiro keyword")
 
     fmt = str(pcfg.get("format") or "").strip().lower()
     if fmt == "kiro":

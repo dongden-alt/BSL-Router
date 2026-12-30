@@ -537,10 +537,14 @@ class UniversalNormalizer:
         choice = choices[0] if choices else {}
         message = choice.get("message", {}) if isinstance(choice, dict) else {}
 
+        from app.middleware.glm_tools import strip_leaked_protocol_markup
+
         content_blocks: List[Dict[str, Any]] = []
 
         # Text content
         text = message.get("content")
+        if isinstance(text, str) and text:
+            text = strip_leaked_protocol_markup(text)
         if text:
             content_blocks.append({"type": "text", "text": text})
 
@@ -573,6 +577,8 @@ class UniversalNormalizer:
             # reasoning_content. Anthropic clients reject text:"" with no tool_use
             # ("cannot both be empty") -- the reasoning IS the deliverable, emit it.
             _reasoning = message.get("reasoning_content") or ""
+            if isinstance(_reasoning, str) and _reasoning:
+                _reasoning = strip_leaked_protocol_markup(_reasoning)
             if _reasoning:
                 content_blocks.append({"type": "text", "text": _reasoning})
             else:
@@ -633,6 +639,8 @@ class UniversalNormalizer:
         """
         import uuid as _uuid
 
+        from app.middleware.glm_tools import strip_leaked_protocol_markup
+
         content_blocks = anthropic_resp.get("content", [])
         text_parts: List[str] = []
         tool_calls: List[Dict[str, Any]] = []
@@ -642,7 +650,10 @@ class UniversalNormalizer:
                 continue
             block_type = block.get("type", "")
             if block_type == "text":
-                text_parts.append(block.get("text", ""))
+                raw_t = block.get("text", "")
+                if isinstance(raw_t, str) and raw_t:
+                    raw_t = strip_leaked_protocol_markup(raw_t)
+                text_parts.append(raw_t)
             elif block_type == "tool_use":
                 raw_input = block.get("input", {})
                 try:

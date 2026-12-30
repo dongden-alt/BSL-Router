@@ -538,7 +538,7 @@ def test_resilient_bridge_fail_open_and_auto_boot_guards():
     ls_src = "function startLanguageServer(options) { const args = ['--api_server_url', 'https://generativelanguage.googleapis.com', '--cloud_code_endpoint', 'https://daily-cloudcode-pa.googleapis.com']; return args; }"
     patched_ls = patcher._patch_language_server(ls_src, "http://127.0.0.1:7777")
     assert "if (globalThis.__bslBridgeUrl) return globalThis.__bslBridgeUrl;" in patched_ls
-    assert "ELECTRON_RUN_AS_NODE" in patched_ls
+    assert "spawnSync" not in patched_ls and "'-Background'" in patched_ls
     assert "manual-stop.flag" in patched_ls
     assert "globalThis.__bslRouterAlive = false; return undefined;" in patched_ls
 
@@ -549,7 +549,7 @@ def test_resilient_bridge_fail_open_and_auto_boot_guards():
     assert "generativelanguage.googleapis.com" in patched_main
     assert "if (forwarded || res.headersSent || res.writableEnded) return; forwarded = true;" in patched_main
     assert "const safeWriteHead = (code, hdrs) =>" in patched_main
-    assert "if (globalThis.__bslRouterAlive !== false && u.pathname.endsWith('LanguageServerService/GetAvailableModels'))" in patched_main
+    assert "if (globalThis.__bslRouterAlive === true && u.pathname.endsWith('LanguageServerService/GetAvailableModels'))" in patched_main
     # Crucible R1-01 & R1-02: Verify exact canonical M417..M528 placeholder map + offline 429->gemini-3-flash->gemini-2.5-flash cascade
     assert "'MODEL_PLACEHOLDER_M437':'gemini-4-carbon-medium'" in patched_main
     assert "'MODEL_PLACEHOLDER_M438':'gemini-4-carbon-low'" in patched_main
@@ -638,3 +638,18 @@ def test_quota_saver_tool_loop_followup_offload_and_offline_bridge(monkeypatch, 
     patched_main = patcher._patch_main("app.whenReady().then(() => {});", "http://127.0.0.1:7777")
     assert "qs.offload_tool_followups === true" in patched_main
     assert "lastIsToolCont" in patched_main
+
+
+def test_staged_recovery_promotes_blacksand_studio_asar_when_default_absent(tmp_path, monkeypatch):
+    default_asar = tmp_path / "antigravity" / "app.asar"
+    studio_dir = tmp_path / "blacksand-studio"
+    studio_dir.mkdir(parents=True)
+    studio_asar = studio_dir / "app.asar"
+    studio_staged = studio_dir / "app.asar.bsl-staged"
+    studio_staged.write_bytes(b"staged-studio-asar")
+    monkeypatch.setattr(patcher, "_default_paths", lambda: ([], default_asar))
+    monkeypatch.setattr(patcher, "_BLACKSAND_STUDIO_ASAR", studio_asar)
+
+    assert patcher.apply_staged_asar_if_present() is True
+    assert studio_asar.read_bytes() == b"staged-studio-asar"
+    assert not studio_staged.exists()

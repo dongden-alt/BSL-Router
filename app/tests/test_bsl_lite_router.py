@@ -548,3 +548,120 @@ def test_dead_heat_softens_confidence() -> None:
     if d.margin == 0 and d.runner_up is not None:
         assert d.confidence <= 0.75
         assert any("tie" in r for r in d.reasons)
+
+
+def test_mid_tool_batch_sticky_route_prevents_model_switch() -> None:
+    """While parallel tool calls / tool outputs are in flight after the user prompt,
+    route_bsl_lite keeps the initial model pinned instead of switching categories."""
+    from app.middleware.bsl_lite_router import route_bsl_lite, _STICKY_TOOL_BATCH_ROUTES
+
+    _STICKY_TOOL_BATCH_ROUTES.clear()
+    cfg = {
+        "bsl_models": {
+            "bsl_lite": {
+                "enabled": True,
+                "category_overrides": {
+                    "auditor": {"primary": "auditor-model", "fallback_1": "", "fallback_2": ""},
+                    "frontend_coder": {"primary": "frontend-model", "fallback_1": "", "fallback_2": ""},
+                    "scout": {"primary": "scout-model", "fallback_1": "", "fallback_2": ""},
+                },
+                "global_last_fallback": "fallback-model",
+            }
+        }
+    }
+
+    # Turn 1: User asks for a security audit -> routes to auditor-model
+    req_t1 = ChatCompletionRequest(
+        model="bsl-lite",
+        messages=[Message(role="user", content="Run a full security audit on auth.py")],
+    )
+    d1 = route_bsl_lite(req_t1, cfg)
+    assert d1.selected_model == "auditor-model"
+
+    # Turn 2: Mid-tool-batch continuation whose tool output is full of CSS/React UI keywords
+    # Without sticky lock, classifier might drift; with sticky lock, stays on auditor-model!
+    req_t2 = ChatCompletionRequest(
+        model="bsl-lite",
+        messages=[
+            Message(role="user", content="Run a full security audit on auth.py"),
+            Message(
+                role="assistant",
+                content="",
+                tool_calls=[{"id": "call_1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}],
+            ),
+            Message(
+                role="tool",
+                tool_call_id="call_1",
+                content="export function LoginButton() { return <div className='tailwind css responsive navbar ui component'/> }",
+            ),
+        ],
+    )
+    d2 = route_bsl_lite(req_t2, cfg)
+    assert d2.selected_model == "auditor-model"
+    assert d2.source == "sticky_tool_batch"
+    assert "mid_tool_batch_lock=active" in d2.reasons
+
+
+def test_mid_tool_batch_sticky_route_anthropic_blocks_wrappers_and_vision_escape(monkeypatch) -> None:
+    """Sticky lock recognizes Anthropic tool_use/tool_result & system wrappers, isolates by
+    first_human_text, expires on TTL, and lets newly attached vision images escape to a vision route."""
+    import app.middleware.bsl_lite_router as rmod
+
+    rmod._STICKY_TOOL_BATCH_ROUTES.clear()
+    cfg = {
+        "bsl_models": {
+            "bsl_lite": {
+                "enabled": True,
+                "category_overrides": {
+                    "auditor": {"primary": "auditor-model", "fallback_1": "", "fallback_2": ""},
+                    "frontend_coder": {"primary": "frontend-model", "fallback_1": "", "fallback_2": ""},
+                    "scout": {"primary": "scout-model", "fallback_1": "", "fallback_2": ""},
+                },
+                "global_last_fallback": "fallback-model",
+            }
+        }
+    }
+
+    # Turn 1: initial human prompt -> auditor-model
+    req_t1 = ChatCompletionRequest(
+        model="bsl-lite",
+        messages=[Message(role="user", content="Run a full security audit on auth.py")],
+    )
+    assert route_bsl_lite(req_t1, cfg).selected_model == "auditor-model"
+
+    # Turn 2: Anthropic-style tool_use + tool_result + <ephemeral_message> wrapper -> stays pinned
+    req_t2 = ChatCompletionRequest(
+        model="bsl-lite",
+        messages=[
+            Message(role="user", content="Run a full security audit on auth.py"),
+            Message(role="assistant", content=[{"type": "tool_use", "id": "tu_1", "name": "read_file", "input": {}}]),
+            Message(role="user", content=[{"type": "tool_result", "tool_use_id": "tu_1", "content": "tailwind css navbar"}]),
+            Message(role="user", content="<ephemeral_message>check frontend component</ephemeral_message>"),
+        ],
+    )
+    d2 = route_bsl_lite(req_t2, cfg)
+    assert d2.selected_model == "auditor-model"
+    assert d2.source == "sticky_tool_batch"
+
+    # Turn 3: Mid-batch tool attaches an image_url -> must NOT stay trapped on non-vision auditor-model
+    monkeypatch.setattr(
+        "app.middleware.bsl_router_utils.select_vision_route",
+        lambda _cfg: ("vision-model", ["vision-fb"]),
+    )
+    req_t3_vision = ChatCompletionRequest(
+        model="bsl-lite",
+        messages=[
+            Message(role="user", content="Run a full security audit on auth.py"),
+            Message(role="assistant", content=[{"type": "tool_use", "id": "tu_2", "name": "read_file", "input": {}}]),
+            Message(
+                role="user",
+                content=[
+                    {"type": "tool_result", "tool_use_id": "tu_2", "content": "screenshot"},
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}},
+                ],
+            ),
+        ],
+    )
+    d3 = route_bsl_lite(req_t3_vision, cfg)
+    assert d3.selected_model == "vision-model"
+    assert any(r.startswith("vision_preflight:") for r in d3.reasons)

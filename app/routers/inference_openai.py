@@ -193,7 +193,10 @@ async def list_models(request: Request = None, discover: bool = False):
         ]
         return JSONResponse({"object": "list", "data": cc_models})
     models = []
-    for prov_id, prov_data in config.get("providers", {}).items():
+    _catalog_providers = config.get("providers") or {}
+    for prov_id, prov_data in (_catalog_providers.items() if isinstance(_catalog_providers, dict) else []):
+        if not isinstance(prov_data, dict):
+            continue
         # Hidden providers are excluded from the public catalog.
         if prov_data.get("hidden"):
             continue
@@ -203,8 +206,9 @@ async def list_models(request: Request = None, discover: bool = False):
         # "blacksand/blacksand-chat" alongside the naked "blacksand-chat".
         if prov_data.get("builtin"):
             continue
-        for m in prov_data.get("models", []):
-            if m.get("enabled", True):  # only expose enabled models
+        _catalog_models = prov_data.get("models") or []
+        for m in (_catalog_models if isinstance(_catalog_models, list) else []):
+            if isinstance(m, dict) and m.get("enabled", True):  # only expose enabled models
                 raw_id = m.get("id")
                 published_id = _public_model_id(prov_id, raw_id)
                 entry = {"id": published_id, "object": "model", "owned_by": prov_id}
@@ -226,19 +230,25 @@ async def list_models(request: Request = None, discover: bool = False):
     if discover:
         import asyncio as _asyncio
         _discovery_tasks = []
-        for _prov_id, _prov_data in config.get("providers", {}).items():
+        _disc_providers = config.get("providers") or {}
+        for _prov_id, _prov_data in (_disc_providers.items() if isinstance(_disc_providers, dict) else []):
+            if not isinstance(_prov_data, dict):
+                continue
             if _prov_data.get("hidden") or _prov_data.get("builtin"):
                 continue
             _discovery_tasks.append(discover_models(_prov_id, _prov_data, http_client))
         _results = await _asyncio.gather(*_discovery_tasks, return_exceptions=True)
         _existing_ids = {m["id"] for m in models}
         for _result in _results:
-            if isinstance(_result, Exception):
+            if isinstance(_result, Exception) or not isinstance(_result, dict):
                 continue
             if not _result.get("discovered") and _result.get("source") == "error":
                 continue
             _prov_id = _result.get("provider", "")
-            for _m in _result.get("models", []):
+            _disc_models = _result.get("models") or []
+            for _m in (_disc_models if isinstance(_disc_models, list) else []):
+                if not isinstance(_m, dict) or not _m.get("id"):
+                    continue
                 _published_id = _public_model_id(_prov_id, _m["id"])
                 if _published_id not in _existing_ids:
                     # Best-effort capabilities from model ID heuristic (no

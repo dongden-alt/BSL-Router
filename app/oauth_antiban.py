@@ -224,7 +224,11 @@ def is_oauth_provider(provider_name: str, provider_config: Optional[Dict[str, An
         or provider_config.get("auth_type") == "oauth"
     ):
         return True
-    for conn in (provider_config or {}).get("connections", []) or []:
+    # Guard: provider_config may be a bare string / None here (the isinstance
+    # check above only short-circuits the positive case).
+    _pc = provider_config if isinstance(provider_config, dict) else {}
+    _conns = _pc.get("connections", []) or []
+    for conn in (_conns if isinstance(_conns, list) else []):
         if is_oauth_connection(conn):
             return True
     return False

@@ -31,9 +31,14 @@ from typing import Any, Dict, List, Optional, Tuple
 _XML_ATTR_SPAN = r'(?:[^>"\']|"[^"]*"|\'[^\']*\')*'
 _XML_PARTIAL_ATTR_SPAN = r'(?:[^>"\']|"[^"]*"|\'[^\']*\')*(?:"[^"]*|\'[^\']*)?'
 
-# Matches <tool_call>...</tool_call> or <tool_call type="...">...</tool_call>
+# Matches optional `:NONCE` (Hy4 `<tool_call:6124c78e>`) or underscore hex/alnum-with-digit
+# nonce suffixes (`<tool_call_24b82c79>` observed live on GLM-5.4 / Qoder) without matching
+# normal prose/schema identifiers like `<tool_call_id>` or `<tool_call_result>`.
+_TOOL_NONCE_SUFFIX = r"(?::[A-Za-z0-9_-]+|_(?:[0-9a-fA-F]{6,16}|(?=[A-Za-z0-9]*\d)[A-Za-z0-9]{4,24}))"
+
+# Matches <tool_call>...</tool_call>, <tool_call_24b82c79>...</tool_call_24b82c79>, or <tool_call type="...">...</tool_call>
 _TOOL_CALL_RE = re.compile(
-    rf"<tool_call(?:\s+{_XML_ATTR_SPAN})?>(.*?)</tool_call>",
+    rf"<tool_call(?:{_TOOL_NONCE_SUFFIX})?(?:\s+{_XML_ATTR_SPAN})?>(.*?)</tool_call(?:{_TOOL_NONCE_SUFFIX})?\s*>",
     re.DOTALL | re.IGNORECASE,
 )
 
@@ -98,8 +103,26 @@ _GLM_INNER_TC_RE = re.compile(
 # so the outer wrapper accepts <tool_use> OR <tool_call>. Attribute values may
 # be quoted ("x" / 'x') or unquoted (x); whitespace/newlines are arbitrary.
 _TOOL_USE_INVOKE_RE = re.compile(
-    rf"<(?:tool_use|tool_call)(?:\s+{_XML_ATTR_SPAN})?>(.*?)</(?:tool_use|tool_call)\s*>",
+    rf"<(?:tool_use|tool_call(?:{_TOOL_NONCE_SUFFIX})?|minimax:tool_call)(?:\s+{_XML_ATTR_SPAN})?>(.*?)</(?:tool_use|tool_call(?:{_TOOL_NONCE_SUFFIX})?|minimax:tool_call)\s*>",
     re.DOTALL | re.IGNORECASE,
+)
+
+# Qwen3 / Qwen3.5 / Qwen3.8 / Qwen4-Max native ChatML XML function-call dialect:
+#   <tool_call><function=read_file><parameter=Path>a.py</parameter></function></tool_call>
+# or standalone `<function=read_file><parameter=Path>a.py</parameter></function>` (and
+# occasionally `<tool_call><function=read_file><parameter=Path>a.py</parameter></tool_call>`
+# with `</function>` omitted immediately before `</tool_call>`).
+_QWEN_FUNC_BLOCK_RE = re.compile(
+    r"<function=([A-Za-z_][A-Za-z0-9_.:-]*)\s*>([\s\S]*?)(?:</function\s*>|(?=<function=|$))",
+    re.IGNORECASE,
+)
+_QWEN_STANDALONE_FUNC_RE = re.compile(
+    r"<function=([A-Za-z_][A-Za-z0-9_.:-]*)\s*>([\s\S]*?)</function\s*>",
+    re.IGNORECASE,
+)
+_QWEN_PARAM_RE = re.compile(
+    r"<parameter=([A-Za-z_][A-Za-z0-9_.:-]*)\s*>([\s\S]*?)</parameter\s*>",
+    re.IGNORECASE,
 )
 
 # One <invoke ...>...</invoke> element. Attributes are captured as a blob so
@@ -560,19 +583,40 @@ def _coerce_param_value(raw: str) -> Any:
         return raw
 
 
+_INVALID_PLACEHOLDER_TOOL_NAMES = frozenset({
+    "TOOL_NAME",
+    "FUNCTION_NAME",
+    "FUNC_NAME",
+    "EXAMPLE_TOOL",
+    "YOUR_TOOL_NAME",
+    "TOOL",
+})
+
+
+def _is_invalid_placeholder_tool_name(name: Any) -> bool:
+    s = str(name or "").strip()
+    if not s or s.upper() in _INVALID_PLACEHOLDER_TOOL_NAMES:
+        return True
+    if "..." in s or "\u2026" in s:
+        return True
+    if any(ch.isspace() or ch in '<>{}"\'' for ch in s):
+        return True
+    return not any(ch.isascii() and ch.isalnum() for ch in s)
+
+
 def _tool_call_dict(name: Any, args: Any, index: int = 0) -> Optional[Dict[str, Any]]:
     """Build an OpenAI tool_call dict from a name plus a str-or-dict argument set.
 
     Returns ``None`` when there is no usable name, so callers can skip junk
     entries rather than emitting a nameless call.
     """
-    if not name:
+    if not name or _is_invalid_placeholder_tool_name(name):
         return None
     if args is None:
         args = {}
     if not isinstance(args, str):
         args = json.dumps(args, ensure_ascii=False, sort_keys=True)
-    name_s = str(name)
+    name_s = str(name).strip()
     return {
         "id": _make_tool_call_id(index, name_s, args),
         "type": "function",
@@ -625,10 +669,36 @@ _GLM_ARG_KV_RE = re.compile(
     r"<arg_key>\s*(?P<k>[^<]+?)\s*</arg_key>\s*<arg_value>\s*(?P<v>.*?)\s*</arg_value>",
     re.DOTALL | re.IGNORECASE,
 )
+# Native GLM-4.5 / GLM-5 / GLM-5.3 / GLM-5.4 chat-template format inside <tool_call>:
+#   <tool_call>read_file\n<arg_key>Path</arg_key>\n<arg_value>foo.rs</arg_value></tool_call>
+# (no <name> wrapper around the leading tool identifier; may repeat in a single block).
+_GLM_NATIVE_BARE_CALL_RE = re.compile(
+    r"(?:^|(?<=</arg_value>))\s*([A-Za-z_][A-Za-z0-9_.:-]*)\s*"
+    r"((?:<arg_key>\s*[^<]+?\s*</arg_key>\s*<arg_value>[\s\S]*?</arg_value>\s*)+)",
+    re.IGNORECASE,
+)
+
+
+def _strip_single_outer_newlines(raw: str) -> str:
+    """Strip at most one leading and one trailing newline added by Jinja XML templates
+    while preserving significant leading indentation on multiline code arguments."""
+    if not raw:
+        return ""
+    s = raw
+    if s.startswith("\r\n"):
+        s = s[2:]
+    elif s.startswith("\n"):
+        s = s[1:]
+    if s.endswith("\r\n"):
+        s = s[:-2]
+    elif s.endswith("\n"):
+        s = s[:-1]
+    return s
 
 
 def _parse_pseudo_xml_calls(text: str) -> List[Dict[str, Any]]:
-    """Parse repeated ``<name>x</name><arguments>{...}</arguments>`` pairs.
+    """Parse repeated ``<name>x</name><arguments>{...}</arguments>`` pairs
+    AND native GLM-4.5/5.x ``fn_name<arg_key>k</arg_key><arg_value>v</arg_value>`` calls.
 
     Pairs are matched positionally: the i-th <name> takes the i-th <arguments>,
     falling back to ``{}`` when a call omits its argument element. Returns every
@@ -636,6 +706,25 @@ def _parse_pseudo_xml_calls(text: str) -> List[Dict[str, Any]]:
     """
     names = [m.group(1).strip() for m in _PXML_NAME_RE.finditer(text)]
     if not names:
+        if "<arg_key>" in text.lower():
+            bare_calls: List[Dict[str, Any]] = []
+            for idx, bm in enumerate(_GLM_NATIVE_BARE_CALL_RE.finditer(text)):
+                bname = (bm.group(1) or "").strip()
+                if not bname or bname.upper() in ("TOOL_NAME", "FUNCTION_NAME", "EXAMPLE_TOOL"):
+                    continue
+                kv_params: Dict[str, Any] = {}
+                for km in _GLM_ARG_KV_RE.finditer(bm.group(2) or ""):
+                    k = km.group("k").strip()
+                    if k:
+                        raw_v = _strip_single_outer_newlines(km.group("v"))
+                        kv_params[k] = _coerce_param_value(raw_v)
+                if kv_params == {"arg_name": "arg_value"}:
+                    continue
+                call = _tool_call_dict(bname, kv_params, idx)
+                if call:
+                    bare_calls.append(call)
+            if bare_calls:
+                return bare_calls
         return []
     args_all = [m.group(1).strip() for m in _PXML_ARGS_RE.finditer(text)]
 
@@ -646,12 +735,12 @@ def _parse_pseudo_xml_calls(text: str) -> List[Dict[str, Any]]:
         names = names[:-1]
 
     # Support GLM native `<arg_key>k</arg_key><arg_value>v</arg_value>` when `<arguments>` is absent.
-    if not args_all and "<arg_key>" in text:
-        kv_params: Dict[str, Any] = {}
+    if not args_all and "<arg_key>" in text.lower():
+        kv_params = {}
         for km in _GLM_ARG_KV_RE.finditer(text):
             k = km.group("k").strip()
             if k:
-                kv_params[k] = _coerce_param_value(km.group("v").strip())
+                kv_params[k] = _coerce_param_value(_strip_single_outer_newlines(km.group("v")))
         if kv_params:
             args_all = [json.dumps(kv_params, ensure_ascii=False)]
 
@@ -669,19 +758,8 @@ def _parse_pseudo_xml_calls(text: str) -> List[Dict[str, Any]]:
 
 
 def _calls_from_invoke_block(block_text: str, base_index: int = 0) -> List[Dict[str, Any]]:
-    """Parse ChatML ``<invoke>/<parameter>`` elements into OpenAI tool_call dicts.
-
-    The 5th GLM tool-call dialect (GLM-5.3-flash-max via the chat2api guest
-    lane). One dict per ``<invoke>``; 2+ invokes = a parallel batch and ALL
-    members are recovered. Each invoke's ``<parameter>`` children merge into
-    one JSON object argument string. A parameter value that is itself valid
-    JSON (object/array/number/bool/null) parses to the native type; otherwise
-    the raw string is kept. An invoke with no usable name is skipped (the None
-    contract of :func:`_tool_call_dict`). Ids are built via
-    :func:`_make_tool_call_id` so batch members stay distinct.
-
-    Scans the whole ``block_text`` for ``<invoke>`` elements, so it recovers
-    bare invokes with no outer ``<tool_use>`` wrapper as well as wrapped ones.
+    """Parse ChatML ``<invoke>/<parameter>`` AND Qwen3/Qwen4 ``<function=NAME>/<parameter=KEY>``
+    elements into OpenAI tool_call dicts.
     """
     calls: List[Dict[str, Any]] = []
     for idx, m in enumerate(_INVOKE_RE.finditer(block_text or "")):
@@ -693,10 +771,33 @@ def _calls_from_invoke_block(block_text: str, base_index: int = 0) -> List[Dict[
             pname = _attr_name(pm.group("attrs") or "")
             if not pname:
                 continue
-            params[pname] = _coerce_param_value((pm.group("value") or "").strip())
+            params[pname] = _coerce_param_value(_strip_single_outer_newlines(pm.group("value") or ""))
         call = _tool_call_dict(name, params, base_index + idx)
         if call:
             calls.append(call)
+    if calls:
+        return calls
+
+    if "<function=" in (block_text or "").lower():
+        for idx, qm in enumerate(_QWEN_FUNC_BLOCK_RE.finditer(block_text or "")):
+            qname = (qm.group(1) or "").strip()
+            if not qname or qname.upper() in ("TOOL_NAME", "FUNCTION_NAME", "EXAMPLE_TOOL"):
+                continue
+            qbody = qm.group(2) or ""
+            qparams: Dict[str, Any] = {}
+            for pm in _QWEN_PARAM_RE.finditer(qbody):
+                pkey = (pm.group(1) or "").strip()
+                if not pkey:
+                    continue
+                qparams[pkey] = _coerce_param_value(_strip_single_outer_newlines(pm.group(2) or ""))
+            if not qparams:
+                for pm in _PARAMETER_RE.finditer(qbody):
+                    pname = _attr_name(pm.group("attrs") or "")
+                    if pname:
+                        qparams[pname] = _coerce_param_value(_strip_single_outer_newlines(pm.group("value") or ""))
+            call = _tool_call_dict(qname, qparams, base_index + len(calls))
+            if call:
+                calls.append(call)
     return calls
 
 
@@ -938,7 +1039,7 @@ def _parse_unicode_tool_call_block(block_text: str) -> List[Dict[str, Any]]:
 
 # Opener-only variants (no closer) let the streaming rescue find where a block
 # starts before its closing delimiter has arrived.
-_TOOL_CALL_OPEN_RE = re.compile(rf"<tool_call(?:\s+{_XML_ATTR_SPAN})?>", re.IGNORECASE)
+_TOOL_CALL_OPEN_RE = re.compile(rf"<tool_call(?:{_TOOL_NONCE_SUFFIX})?(?:\s+{_XML_ATTR_SPAN})?>", re.IGNORECASE)
 _GLM_UNICODE_TC_OPEN_RE = re.compile(
     rf"<{_GLM_PIPE}\s*tool{_GLM_JUNCTION}calls?{_GLM_JUNCTION}begin{_GLM_PIPE}\s*>",
     re.IGNORECASE,
@@ -947,7 +1048,8 @@ _GLM_UNICODE_TC_OPEN_RE = re.compile(
 # The buffered path (normalize_glm_tool_calls) already matches this via
 # _TOOL_USE_INVOKE_RE; the streaming path had no opener for it, so a
 # GLM-5.3 <tool_use><invoke> block streamed as text leaked as prose.
-_TOOL_USE_OPEN_RE = re.compile(rf"<tool_use(?:\s+{_XML_ATTR_SPAN})?>", re.IGNORECASE)
+_TOOL_USE_OPEN_RE = re.compile(rf"<(?:tool_use|minimax:tool_call)(?:\s+{_XML_ATTR_SPAN})?>", re.IGNORECASE)
+_QWEN_FUNC_OPEN_RE = re.compile(r"<function=[A-Za-z_][A-Za-z0-9_.:-]*\s*>", re.IGNORECASE)
 # 6th dialect: K2-Horizon IFM (<ifm|tool_calls>, <ifm|tool_call>, and upstream-
 # stripped-opener `fn\nk</ifm|arg_key>...</ifm|tool_call>`).
 _IFM_CALLS_OPEN_RE = re.compile(r"<ifm\|tool_calls\s*>", re.IGNORECASE)
@@ -958,15 +1060,98 @@ _IFM_STRIPPED_OPEN_RE = re.compile(
     re.IGNORECASE,
 )
 
+# 10th dialect (2026-12-20): GLM-5.3 / GLM-5.4 Qoder Antigravity direct XML-attribute
+# tool calls (`<run_command commandline="..." ...></run_command>` and stripped-`<`
+# `run_command commandline="..." ...></run_command>` with lowercase attrs & unescaped inner quotes),
+# plus `function.TOOL<|tool_call|>{...}` / `<function=TOOL<|tool_call|>{...}` and `<name=TOOL><arguments={...}>`.
+_DIRECT_XML_KNOWN_TOOLS = frozenset({
+    "run_command", "read_file", "write_file", "edit_file",
+    "call_mcp_tool", "manage_task", "invoke_subagent", "define_subagent",
+    "manage_subagents", "send_message", "schedule", "search_web",
+    "search_marketplace", "ask_question", "list_resources", "read_resource",
+    "grep_search", "find_by_name", "list_dir",
+})
+_DIRECT_XML_TOOL_ALT = "|".join(sorted(_DIRECT_XML_KNOWN_TOOLS, key=len, reverse=True))
+_DIRECT_XML_OPEN_RE = re.compile(
+    rf"(?:<|(?<![A-Za-z0-9_]))(?P<name>{_DIRECT_XML_TOOL_ALT}|mcp__[A-Za-z0-9_-]+)[ \t]+[A-Za-z_][A-Za-z0-9_.-]*[ \t]*=",
+    re.IGNORECASE,
+)
+_DIRECT_XML_PAIRED_RE = re.compile(
+    rf"(?:<|(?<![A-Za-z0-9_]))(?P<name>{_DIRECT_XML_TOOL_ALT}|mcp__[A-Za-z0-9_-]+)[ \t]+(?P<attrs>[\s\S]*?)>\s*</(?P=name)\s*>",
+    re.IGNORECASE,
+)
+_DIRECT_XML_SELF_RE = re.compile(
+    rf"<(?P<name>{_DIRECT_XML_TOOL_ALT}|mcp__[A-Za-z0-9_-]+)[ \t]+(?P<attrs>{_XML_ATTR_SPAN})/>",
+    re.IGNORECASE,
+)
+_DIRECT_XML_CLOSE_RE = re.compile(
+    rf"</(?:{_DIRECT_XML_TOOL_ALT}|mcp__[A-Za-z0-9_-]+)\s*>",
+    re.IGNORECASE,
+)
+_DIRECT_XML_HOLD_TAIL_RE = re.compile(
+    rf"(?<![A-Za-z0-9_])(?:{_DIRECT_XML_TOOL_ALT}|mcp__[A-Za-z0-9_-]+)(?:[ \t]+[A-Za-z_][A-Za-z0-9_.-]*)?[ \t]*$",
+    re.IGNORECASE,
+)
+_GLM_PIPE_FUNC_OPEN_RE = re.compile(
+    r"(?:<function=|(?<![A-Za-z0-9_])function\.)([A-Za-z_][A-Za-z0-9_.:-]*)\s*<\|tool_call\|>\s*",
+    re.IGNORECASE,
+)
+_GLM_PIPE_FUNC_HOLD_TAIL_RE = re.compile(
+    r"(?<![A-Za-z0-9_])function\.[A-Za-z_][A-Za-z0-9_.:-]*\s*(?:<[|a-z_]*)?$",
+    re.IGNORECASE,
+)
+_NAME_EQ_ARGS_EQ_OPEN_RE = re.compile(
+    rf"(?:<(?:tool_use|tool_call(?:{_TOOL_NONCE_SUFFIX})?)>\s*)?<name=([A-Za-z_][A-Za-z0-9_.:-]*)\s*>\s*<arguments=\s*",
+    re.IGNORECASE,
+)
+_BARE_FUNC_JSON_OPEN_RE = re.compile(
+    rf"(?<![A-Za-z0-9_./:-])({_DIRECT_XML_TOOL_ALT}|mcp__[A-Za-z0-9_-]+)[ \t]*(?=\{{)",
+    re.IGNORECASE,
+)
+_ORPHAN_NONCE_TOOL_CALL_RE = re.compile(
+    rf"</?tool_call{_TOOL_NONCE_SUFFIX}\s*>|</?function_use\s*>|<\|tool_call\|>|</arguments(?:\s+[^>\r\n]{{0,120}})?\s*>",
+    re.IGNORECASE,
+)
+_ORPHAN_TOOL_ARG_TAIL_LINE_RE = re.compile(
+    r"^[^\r\n{]*\",\"(?:IsDaemon|WaitMsBeforeAsync|NotificationTimeoutSeconds|toolSummary|SafeToAutoRun|ServerName|ToolName)\"\s*:[^\r\n]*\}\s*$"
+    r"|^[^\r\n]*\"(?:IsDaemon|NotificationTimeoutSeconds)\"\s*:\s*(?:true|false|\d+)[^\r\n]*\"(?:WaitMsBeforeAsync|toolSummary)\"\s*:[^\r\n]*\}\s*$",
+    re.MULTILINE,
+)
+
 # Closer-only variants.
-_TOOL_CALL_CLOSE_RE = re.compile(r"</tool_call\s*>", re.IGNORECASE)
+_TOOL_CALL_CLOSE_RE = re.compile(rf"</tool_call(?:{_TOOL_NONCE_SUFFIX})?\s*>", re.IGNORECASE)
 _GLM_UNICODE_TC_CLOSE_RE = re.compile(
     rf"<{_GLM_PIPE}\s*tool{_GLM_JUNCTION}calls?{_GLM_JUNCTION}end{_GLM_PIPE}\s*>",
     re.IGNORECASE,
 )
-_TOOL_USE_CLOSE_RE = re.compile(r"</tool_use\s*>", re.IGNORECASE)
+_TOOL_USE_CLOSE_RE = re.compile(r"</(?:tool_use|minimax:tool_call)\s*>", re.IGNORECASE)
+_QWEN_FUNC_CLOSE_RE = re.compile(r"</function\s*>", re.IGNORECASE)
 _IFM_CALLS_CLOSE_RE = re.compile(r"</ifm\|tool_calls\s*>", re.IGNORECASE)
 _IFM_CALL_CLOSE_RE = re.compile(r"</ifm\|tool_call\s*>", re.IGNORECASE)
+
+# 8th dialect: Kimi K2 / K2.5 / K3 / K3.1 native special-token tool-call format:
+#   <|tool_calls_section_begin|><|tool_call_begin|>functions.read_file:0<|tool_call_argument_begin|>{"Path":"a.rs"}<|tool_call_end|><|tool_calls_section_end|>
+# (also standalone `<|tool_call_begin|>...<|tool_call_end|>` when section tags are stripped).
+_KIMI_PIPE = r"[|｜]"
+_KIMI_SECTION_OPEN_RE = re.compile(rf"<{_KIMI_PIPE}\s*tool_calls?_section_begin\s*{_KIMI_PIPE}>", re.IGNORECASE)
+_KIMI_SECTION_CLOSE_RE = re.compile(rf"<{_KIMI_PIPE}\s*tool_calls?_section_end\s*{_KIMI_PIPE}>", re.IGNORECASE)
+_KIMI_CALL_OPEN_RE = re.compile(rf"<{_KIMI_PIPE}\s*tool_call_begin\s*{_KIMI_PIPE}>", re.IGNORECASE)
+_KIMI_CALL_CLOSE_RE = re.compile(rf"<{_KIMI_PIPE}\s*tool_call_end\s*{_KIMI_PIPE}>", re.IGNORECASE)
+_KIMI_SECTION_RE = re.compile(
+    rf"<{_KIMI_PIPE}\s*tool_calls?_section_begin\s*{_KIMI_PIPE}>([\s\S]*?)<{_KIMI_PIPE}\s*tool_calls?_section_end\s*{_KIMI_PIPE}>",
+    re.IGNORECASE,
+)
+_KIMI_CALL_RE = re.compile(
+    rf"<{_KIMI_PIPE}\s*tool_call_begin\s*{_KIMI_PIPE}>\s*(?:functions?\.)?"
+    rf"([A-Za-z_][A-Za-z0-9_.-]*(?::[A-Za-z_][A-Za-z0-9_.-]*)*)(?::\d+)?\s*"
+    rf"(?:<{_KIMI_PIPE}\s*tool_call_arguments?_begin\s*{_KIMI_PIPE}>)?\s*([\s\S]*?)<{_KIMI_PIPE}\s*tool_call_end\s*{_KIMI_PIPE}>",
+    re.IGNORECASE,
+)
+_KIMI_ORPHAN_TAG_RE = re.compile(
+    rf"<{_KIMI_PIPE}\s*tool_calls?_section_(?:begin|end)\s*{_KIMI_PIPE}>"
+    rf"|<{_KIMI_PIPE}\s*tool_call_(?:begin|arguments?_begin|end)\s*{_KIMI_PIPE}>",
+    re.IGNORECASE,
+)
 
 # 7th dialect: DeepSeek V3.1/V4 native DSML (`<｜DSML｜calls>`, `<｜DSML｜function_calls>`,
 # `<\u200b｜DSML｜ calls>` with `<\u200b/｜DSML｜ ...>` zero-width spaces before/after `/`).
@@ -1131,12 +1316,425 @@ def _extract_dsml_tool_calls(text: str, base_index: int = 0) -> Tuple[str, List[
     cleaned = _unmask_fenced_code_blocks(cleaned, fence_tokens)
     return cleaned, calls
 
+
+def _parse_kimi_args(raw_args: str) -> Any:
+    """Parse a Kimi `<|tool_call_argument_begin|>...<|tool_call_end|>` argument payload."""
+    s = (raw_args or "").strip()
+    if not s:
+        return {}
+    try:
+        parsed = json.loads(s)
+        if isinstance(parsed, dict):
+            return parsed
+    except (json.JSONDecodeError, ValueError):
+        pass
+    try:
+        from app.middleware.tool_arg_repair import repair_json_arguments
+        repaired, was_repaired = repair_json_arguments(s)
+        if was_repaired:
+            parsed_r = json.loads(repaired)
+            if isinstance(parsed_r, dict):
+                return parsed_r
+    except Exception:
+        pass
+    return s
+
+
+def _extract_kimi_tool_calls(
+    text: str,
+    base_index: int = 0,
+    *,
+    mask_fences: bool = True,
+) -> Tuple[str, List[Dict[str, Any]]]:
+    """Extract Kimi K2 / K2.5 / K3 / K3.1 special-token tool calls (`<|tool_calls_section_begin|>`
+    and standalone `<|tool_call_begin|>...<|tool_call_end|>`)."""
+    if not text or ("tool_call_begin" not in text.lower() and "tool_calls_section" not in text.lower()):
+        return text, []
+    working, fence_tokens = _mask_fenced_code_blocks(text) if mask_fences else (text, [])
+    if "tool_call_begin" not in working.lower() and "tool_calls_section" not in working.lower():
+        return text, []
+    calls: List[Dict[str, Any]] = []
+
+    def _consume_calls_blob(blob: str) -> None:
+        for km in _KIMI_CALL_RE.finditer(blob):
+            raw_name = (km.group(1) or "").strip()
+            if not raw_name or raw_name.upper() in ("TOOL_NAME", "FUNCTION_NAME", "EXAMPLE_TOOL"):
+                continue
+            raw_args = _unmask_fenced_code_blocks(km.group(2) or "", fence_tokens)
+            parsed_args = _parse_kimi_args(raw_args)
+            if parsed_args == {"arg_name": "arg_value"}:
+                continue
+            call = _tool_call_dict(raw_name, parsed_args, base_index + len(calls))
+            if call is not None:
+                calls.append(call)
+
+    def _sub_section(m: re.Match) -> str:
+        _consume_calls_blob(m.group(1) or "")
+        return ""
+
+    working = _KIMI_SECTION_RE.sub(_sub_section, working)
+
+    def _sub_standalone(m: re.Match) -> str:
+        _consume_calls_blob(m.group(0))
+        return ""
+
+    working = _KIMI_CALL_RE.sub(_sub_standalone, working)
+    if not calls:
+        return text, []
+    working = _KIMI_ORPHAN_TAG_RE.sub("", working)
+    working = _unmask_fenced_code_blocks(working, fence_tokens)
+    calls = _unmask_fences_in_calls(calls, fence_tokens)
+    return working, calls
+
+
+def _extract_qwen_standalone_tool_calls(
+    text: str,
+    base_index: int = 0,
+    *,
+    mask_fences: bool = True,
+) -> Tuple[str, List[Dict[str, Any]]]:
+    """Extract standalone Qwen3/Qwen4 `<function=NAME><parameter=KEY>...</parameter></function>`
+    calls emitted without an outer `<tool_call>` wrapper."""
+    if not text or "<function=" not in text.lower():
+        return text, []
+    working, fence_tokens = _mask_fenced_code_blocks(text) if mask_fences else (text, [])
+    if "<function=" not in working.lower():
+        return text, []
+    calls: List[Dict[str, Any]] = []
+
+    def _sub_qwen(m: re.Match) -> str:
+        unmasked = _unmask_fenced_code_blocks(m.group(0), fence_tokens)
+        extracted = _calls_from_invoke_block(unmasked, base_index=base_index + len(calls))
+        if not extracted:
+            return m.group(0)
+        calls.extend(extracted)
+        return ""
+
+    working = _QWEN_STANDALONE_FUNC_RE.sub(_sub_qwen, working)
+    if not calls:
+        return text, []
+    working = _unmask_fenced_code_blocks(working, fence_tokens)
+    calls = _unmask_fences_in_calls(calls, fence_tokens)
+    return working, calls
+
+
+_DIRECT_XML_PARAM_CANON: Dict[str, Dict[str, str]] = {
+    "run_command": {
+        "commandline": "CommandLine",
+        "command": "CommandLine",
+        "cmd": "CommandLine",
+        "command_line": "CommandLine",
+        "waitmsbeforeasync": "WaitMsBeforeAsync",
+        "wait_ms": "WaitMsBeforeAsync",
+        "wait_ms_before_async": "WaitMsBeforeAsync",
+        "timeout_ms": "WaitMsBeforeAsync",
+        "toolsummary": "toolSummary",
+        "tool_summary": "toolSummary",
+        "summary": "toolSummary",
+        "isdaemon": "IsDaemon",
+        "is_daemon": "IsDaemon",
+        "cwd": "Cwd",
+        "safetoautorun": "SafeToAutoRun",
+        "notificationtimeoutseconds": "NotificationTimeoutSeconds",
+    },
+    "read_file": {
+        "path": "Path",
+        "file_path": "Path",
+        "filepath": "Path",
+        "file": "Path",
+        "startline": "StartLine",
+        "start_line": "StartLine",
+        "endline": "EndLine",
+        "end_line": "EndLine",
+        "byteoffset": "ByteOffset",
+        "byte_offset": "ByteOffset",
+    },
+    "write_file": {
+        "path": "Path",
+        "file_path": "Path",
+        "filepath": "Path",
+        "content": "Content",
+        "overwrite": "Overwrite",
+        "append": "Append",
+        "artifactmetadata": "ArtifactMetadata",
+    },
+    "edit_file": {
+        "path": "Path",
+        "file_path": "Path",
+        "filepath": "Path",
+        "target": "Target",
+        "old_string": "Target",
+        "old_str": "Target",
+        "replacement": "Replacement",
+        "new_string": "Replacement",
+        "new_str": "Replacement",
+        "artifactmetadata": "ArtifactMetadata",
+    },
+    "call_mcp_tool": {
+        "servername": "ServerName",
+        "server_name": "ServerName",
+        "server": "ServerName",
+        "toolname": "ToolName",
+        "tool_name": "ToolName",
+        "tool": "ToolName",
+        "arguments": "Arguments",
+        "args": "Arguments",
+    },
+    "manage_task": {
+        "action": "Action",
+        "taskid": "TaskId",
+        "task_id": "TaskId",
+        "input": "Input",
+    },
+    "invoke_subagent": {
+        "typename": "TypeName",
+        "type_name": "TypeName",
+        "role": "Role",
+        "prompt": "Prompt",
+        "model": "Model",
+        "workspace": "Workspace",
+    },
+    "send_message": {
+        "recipient": "Recipient",
+        "message": "Message",
+    },
+    "grep_search": {
+        "query": "Query",
+        "searchpath": "SearchPath",
+    },
+    "find_by_name": {
+        "searchdirectory": "SearchDirectory",
+        "pattern": "Pattern",
+        "extensions": "Extensions",
+    },
+    "list_dir": {
+        "directorypath": "DirectoryPath",
+    },
+}
+_DIRECT_XML_STRING_KEYS = frozenset({
+    "CommandLine", "toolSummary", "Cwd", "Path", "Content", "Target", "Replacement",
+    "ServerName", "ToolName", "Action", "TaskId", "Input", "TypeName", "Role",
+    "Prompt", "Model", "Workspace", "Recipient", "Message", "Query", "SearchPath",
+    "SearchDirectory", "Pattern", "DirectoryPath", "query", "domain",
+})
+_DIRECT_XML_ENTITY_MAP = (
+    ("&quot;", '"'),
+    ("&apos;", "'"),
+    ("&lt;", "<"),
+    ("&gt;", ">"),
+    ("&amp;", "&"),
+)
+
+
+def _scan_balanced_json_obj(s: str, start_idx: int) -> Optional[Tuple[int, int]]:
+    n = len(s)
+    pos = start_idx
+    while pos < n and s[pos] in " \t\r\n":
+        pos += 1
+    if pos >= n or s[pos] != "{":
+        return None
+    depth = 0
+    in_str = False
+    esc = False
+    for i in range(pos, n):
+        ch = s[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            depth -= 1
+            if depth == 0:
+                return (pos, i + 1)
+    return None
+
+
+def _parse_direct_xml_attrs(tool_name: str, attrs_raw: str) -> Dict[str, Any]:
+    """Parse HTML/XML-style attributes including unescaped inner quotes (GLM-5.3/5.4 Qoder live capture)."""
+    s = (attrs_raw or "").strip()
+    if not s:
+        return {}
+    canon_map = _DIRECT_XML_PARAM_CANON.get((tool_name or "").strip().lower(), {})
+    known_keys = set(canon_map.keys())
+    args: Dict[str, Any] = {}
+    n = len(s)
+    pos = 0
+    while pos < n:
+        while pos < n and s[pos].isspace():
+            pos += 1
+        if pos >= n:
+            break
+        m_key = re.match(r"([A-Za-z_][A-Za-z0-9_.-]*)\s*=\s*", s[pos:])
+        if not m_key:
+            break
+        raw_key = m_key.group(1)
+        val_start = pos + m_key.end()
+        if val_start >= n:
+            raw_val = ""
+            pos = n
+        elif s[val_start] in ('"', "'"):
+            q = s[val_start]
+            inner_start = val_start + 1
+            end_quote = -1
+            search_i = inner_start
+            while search_i < n:
+                q_idx = s.find(q, search_i)
+                if q_idx == -1:
+                    break
+                rest = s[q_idx + 1:]
+                if not rest.strip():
+                    end_quote = q_idx
+                    break
+                m_next = re.match(r"\s+([A-Za-z_][A-Za-z0-9_.-]*)\s*=", rest)
+                if m_next:
+                    nxt_k = m_next.group(1).lower()
+                    if not known_keys or nxt_k in known_keys:
+                        end_quote = q_idx
+                        break
+                search_i = q_idx + 1
+            if end_quote == -1:
+                raw_val = s[inner_start:]
+                pos = n
+            else:
+                raw_val = s[inner_start:end_quote]
+                pos = end_quote + 1
+        else:
+            m_bare = re.match(r"([^\s]+)", s[val_start:])
+            if m_bare:
+                raw_val = m_bare.group(1)
+                pos = val_start + m_bare.end()
+            else:
+                raw_val = ""
+                pos = n
+        canon_key = canon_map.get(raw_key.lower(), raw_key)
+        unesc = raw_val
+        if "&" in unesc:
+            for ent, ch in _DIRECT_XML_ENTITY_MAP:
+                if ent in unesc:
+                    unesc = unesc.replace(ent, ch)
+        if canon_key in _DIRECT_XML_STRING_KEYS:
+            args[canon_key] = unesc
+        else:
+            args[canon_key] = _coerce_param_value(unesc.strip())
+    return args
+
+
+def _extract_direct_xml_and_chimera_tool_calls(
+    text: str,
+    base_index: int = 0,
+    *,
+    mask_fences: bool = True,
+) -> Tuple[str, List[Dict[str, Any]]]:
+    """Extract GLM-5.3/5.4 direct XML-attribute tags (`run_command commandline=...></run_command>`),
+    `function.TOOL<|tool_call|>{...}`, `<function=TOOL<|tool_call|>{...}`, and
+    `<name=TOOL><arguments={...}>` outside markdown code fences."""
+    if not text:
+        return text, []
+    working, fence_tokens = _mask_fenced_code_blocks(text) if mask_fences else (text, [])
+    matches: List[Tuple[int, int, str, Any]] = []
+
+    if "<|tool_call|>" in working:
+        for m in _GLM_PIPE_FUNC_OPEN_RE.finditer(working):
+            tname = (m.group(1) or "").strip()
+            span = _scan_balanced_json_obj(working, m.end())
+            if tname and span is not None:
+                arg_s, arg_e = span
+                tail_end = arg_e
+                tm = re.match(rf"\s*>?\s*(?:</(?:tool_use|tool_call(?:{_TOOL_NONCE_SUFFIX})?)>)?", working[tail_end:], re.IGNORECASE)
+                if tm:
+                    tail_end += tm.end()
+                if not any(not (tail_end <= ms or m.start() >= me) for ms, me, _, _ in matches):
+                    matches.append((m.start(), tail_end, "json_str", (tname, working[arg_s:arg_e])))
+
+    if "<name=" in working.lower() and "<arguments=" in working.lower():
+        for m in _NAME_EQ_ARGS_EQ_OPEN_RE.finditer(working):
+            tname = (m.group(1) or "").strip()
+            span = _scan_balanced_json_obj(working, m.end())
+            if tname and span is not None:
+                arg_s, arg_e = span
+                tail_end = arg_e
+                tm = re.match(
+                    rf"\s*>?\s*(?:</arguments>\s*)?(?:</tool_)?(?:</(?:tool_use|tool_call(?:{_TOOL_NONCE_SUFFIX})?)>|(?:</tool(?:_(?:u(?:s(?:e)?)?|c(?:a(?:l(?:l(?:s)?)?)?)?)?)?\s*\Z))?",
+                    working[tail_end:],
+                    re.IGNORECASE,
+                )
+                if tm:
+                    tail_end += tm.end()
+                if not any(not (tail_end <= ms or m.start() >= me) for ms, me, _, _ in matches):
+                    matches.append((m.start(), tail_end, "json_str", (tname, working[arg_s:arg_e])))
+
+    if "{" in working:
+        for m in _BARE_FUNC_JSON_OPEN_RE.finditer(working):
+            tname = (m.group(1) or "").strip()
+            span = _scan_balanced_json_obj(working, m.end())
+            if tname and span is not None:
+                arg_s, arg_e = span
+                tail_end = arg_e
+                if not any(not (tail_end <= ms or m.start() >= me) for ms, me, _, _ in matches):
+                    matches.append((m.start(), tail_end, "json_str", (tname, working[arg_s:arg_e])))
+
+    if "</" in working or "/>" in working:
+        for rx_d in (_DIRECT_XML_PAIRED_RE, _DIRECT_XML_SELF_RE):
+            for dm in rx_d.finditer(working):
+                if any(not (dm.end() <= ms or dm.start() >= me) for ms, me, _, _ in matches):
+                    continue
+                d_name = (dm.group("name") or "").strip()
+                d_args = _parse_direct_xml_attrs(d_name, _unmask_fenced_code_blocks(dm.group("attrs") or "", fence_tokens))
+                if d_name and d_args:
+                    matches.append((dm.start(), dm.end(), "dict_args", (d_name, d_args)))
+
+    if not matches:
+        return text, []
+
+    matches.sort(key=lambda item: item[0])
+    calls: List[Dict[str, Any]] = []
+    spans: List[Tuple[int, int]] = []
+    for start, end, kind, payload in matches:
+        tname, raw_args = payload
+        if kind == "json_str":
+            unmasked_raw = _unmask_fenced_code_blocks(raw_args, fence_tokens)
+            try:
+                parsed_obj = json.loads(unmasked_raw)
+                args_val: Any = parsed_obj if isinstance(parsed_obj, dict) else unmasked_raw
+            except Exception:
+                args_val = unmasked_raw
+        else:
+            args_val = raw_args
+        call = _tool_call_dict(tname, args_val, base_index + len(calls))
+        if call is not None:
+            calls.append(call)
+            spans.append((start, end))
+
+    if not calls:
+        return text, []
+
+    cleaned = working
+    for start, end in reversed(spans):
+        cleaned = cleaned[:start] + cleaned[end:]
+    cleaned = _ORPHAN_NONCE_TOOL_CALL_RE.sub("", cleaned)
+    cleaned = _unmask_fenced_code_blocks(cleaned, fence_tokens)
+    calls = _unmask_fences_in_calls(calls, fence_tokens)
+    return cleaned, calls
+
+
+_DIRECT_PARTIAL_IDENT_TAIL_RE = re.compile(r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)$")
+_DIRECT_HOLD_PREFIX_TARGETS = tuple(sorted(_DIRECT_XML_KNOWN_TOOLS)) + ("mcp__", "function")
+
+
 # A trailing segment that could still grow into an opener or orphan close tag:
 # a '<' or '</' followed by tag-name / delimiter chars (e.g. `<tool_call`,
 # `<wire_cognitive_ap_anchor`, `</ifm|think`, `</ap_cognitive_graph`,
 # `<｜tool▁call`). Held back until the next delta proves whether it is markup.
 _PARTIAL_OPEN_TAIL_RE = re.compile(
-    r"(?:</?(?:[A-Za-z_][A-Za-z0-9_|｜-]*)?|<\s*(?:[|｜][\s|｜_▁A-Za-z]*)?)$",
+    r"(?:</?(?:[A-Za-z_][A-Za-z0-9_|｜:-]*)?|<\s*(?:[|｜][\s|｜_▁A-Za-z]*)?)$",
     re.IGNORECASE,
 )
 # Holds an unclosed known tag header that already has trailing whitespace or
@@ -1147,7 +1745,7 @@ _PARTIAL_PROTO_ATTR_TAIL_RE = re.compile(
     re.IGNORECASE,
 )
 _PARTIAL_TC_ATTR_TAIL_RE = re.compile(
-    rf"</?(?:tool_call|tool_use)(?:\s+{_XML_PARTIAL_ATTR_SPAN})?/?$",
+    rf"(?:</?(?:tool_call(?:{_TOOL_NONCE_SUFFIX})?|tool_use|minimax:tool_call|function)(?:\s+{_XML_PARTIAL_ATTR_SPAN})?|</arguments(?:\s+[^>\r\n]{{0,120}})?|<(?:function|parameter|name|arguments)=[A-Za-z0-9_.:-]*)/?$",
     re.IGNORECASE,
 )
 # Trailing bare 1-or-2-line identifier prefix (e.g. `read_file\nPath</if`) that
@@ -1172,6 +1770,15 @@ def strip_orphan_ifm_close(text: str) -> str:
     return _unmask_fenced_code_blocks(cleaned, fence_tokens)
 
 
+_EOF_TRUNCATED_ORPHAN_TOOL_TAG_RE = re.compile(
+    r"(?:</(?:tool(?:_(?:u(?:s(?:e)?)?|c(?:a(?:l(?:l(?:s)?)?)?)?)?)?|function(?:_(?:calls?|use))?|invoke|arguments|parameter|minimax:tool_call)"
+    r"|<(?:"
+    r"tool_(?:u(?:s(?:e)?)?|c(?:a(?:l(?:l(?:s)?)?)?)?)?|minimax:tool_call"
+    r"))\s*\Z",
+    re.IGNORECASE,
+)
+
+
 def strip_leaked_protocol_markup(text: str, *, strip_unclosed_wire_tail: bool = True) -> str:
     """Strip leaked IFM think/orphan tags and injected BSL Studio wire-protocol
     XML blocks (`<wire_cognitive_ap_anchor>`, `<wire_model_execution_profile>`,
@@ -1190,7 +1797,15 @@ def strip_leaked_protocol_markup(text: str, *, strip_unclosed_wire_tail: bool = 
     has_dsml = "dsml" in low
     has_header = "phase execution header:" in low or "call class:" in low
     has_angle = "<" in text
-    if not has_ifm and not has_dsml and not has_header and not has_angle:
+    has_orphan_tool_tail = (
+        "}" in text
+        and (
+            '"waitmsbeforeasync"' in low
+            or '"toolsummary"' in low
+            or '"notificationtimeoutseconds"' in low
+        )
+    )
+    if not has_ifm and not has_dsml and not has_header and not has_angle and not has_orphan_tool_tail:
         return text
 
     masked, fence_tokens = _mask_fenced_code_blocks(text)
@@ -1203,8 +1818,13 @@ def strip_leaked_protocol_markup(text: str, *, strip_unclosed_wire_tail: bool = 
     if has_angle and "<" in cleaned:
         cleaned = _strip_wire_blocks_linear(cleaned, strip_unclosed_tail=strip_unclosed_wire_tail)
         cleaned = _WIRE_PROTOCOL_ORPHAN_TAG_RE.sub("", cleaned)
+        cleaned = _ORPHAN_NONCE_TOOL_CALL_RE.sub("", cleaned)
+        if strip_unclosed_wire_tail:
+            cleaned = _EOF_TRUNCATED_ORPHAN_TOOL_TAG_RE.sub("", cleaned)
     if has_header:
         cleaned = _WIRE_PROTOCOL_HEADER_LINE_RE.sub("", cleaned)
+    if has_orphan_tool_tail:
+        cleaned = _ORPHAN_TOOL_ARG_TAIL_LINE_RE.sub("", cleaned)
     if cleaned != masked:
         cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)
     return _unmask_fenced_code_blocks(cleaned, fence_tokens)
@@ -1312,6 +1932,10 @@ def find_earliest_opener(text: str) -> Optional[Tuple[int, int, str]]:
         (_IFM_STRIPPED_OPEN_RE, "ifm_stripped", True),
         (_DSML_CALLS_OPEN_RE, "dsml_calls", False),
         (_DSML_INVOKE_OPEN_RE, "dsml_invoke", True),
+        (_DIRECT_XML_OPEN_RE, "direct_xml", True),
+        (_GLM_PIPE_FUNC_OPEN_RE, "glm_pipe_fn", True),
+        (_NAME_EQ_ARGS_EQ_OPEN_RE, "name_eq_args", True),
+        (_BARE_FUNC_JSON_OPEN_RE, "bare_fn_json", True),
     ):
         for m in rx.finditer(text):
             if mode == "ifm_stripped":
@@ -1345,6 +1969,35 @@ def find_block_closer(text: str, mode: str, pos: int = 0) -> Optional[Tuple[int,
         rx = _DSML_INVOKE_CLOSE_RE
     elif mode == "ifm_think":
         rx = _IFM_THINK_CLOSE_RE
+    elif mode == "direct_xml":
+        m_close = _DIRECT_XML_CLOSE_RE.search(text, pos)
+        m_self = _DIRECT_XML_SELF_RE.search(text, pos)
+        cands: List[Tuple[int, int]] = []
+        if m_close is not None:
+            cands.append((m_close.start(), m_close.end()))
+        if m_self is not None:
+            cands.append((m_self.end(), m_self.end()))
+        if not cands:
+            return None
+        cands.sort(key=lambda item: item[1])
+        return cands[0]
+    elif mode in ("glm_pipe_fn", "name_eq_args", "bare_fn_json"):
+        if mode == "glm_pipe_fn":
+            open_rx = _GLM_PIPE_FUNC_OPEN_RE
+        elif mode == "name_eq_args":
+            open_rx = _NAME_EQ_ARGS_EQ_OPEN_RE
+        else:
+            open_rx = _BARE_FUNC_JSON_OPEN_RE
+        m_open = open_rx.search(text, pos)
+        if m_open is None:
+            return None
+        span = _scan_balanced_json_obj(text, m_open.end())
+        if span is None:
+            return None
+        end_pos = span[1]
+        if mode == "name_eq_args" and end_pos < len(text) and text[end_pos] == ">":
+            end_pos += 1
+        return (end_pos, end_pos)
     else:
         rx = _TOOL_CALL_CLOSE_RE
     m = rx.search(text, pos)
@@ -1390,10 +2043,32 @@ def parse_streamed_tool_block(inner_text: str, mode: str, base_index: int = 0) -
                 base_index=base_index,
             )
             return calls
+        elif mode == "direct_xml":
+            _, calls = _extract_direct_xml_and_chimera_tool_calls(
+                inner_text,
+                base_index=base_index,
+                mask_fences=False,
+            )
+            return calls
+        elif mode in ("glm_pipe_fn", "name_eq_args", "bare_fn_json"):
+            _, calls = _extract_direct_xml_and_chimera_tool_calls(
+                inner_text,
+                base_index=base_index,
+                mask_fences=False,
+            )
+            return calls
         else:
             # tool_call and tool_use both land in the batch-aware multi parser;
             # tool_use blocks are handled by the invoke scanner inside it.
             calls = _parse_tool_call_block_multi(inner_text)
+            if not calls and inner_text:
+                _, calls = _extract_direct_xml_and_chimera_tool_calls(
+                    inner_text,
+                    base_index=base_index,
+                    mask_fences=False,
+                )
+                if calls:
+                    return calls
         if base_index > 0 and calls:
             for offset, c in enumerate(calls):
                 fn = c.get("function") if isinstance(c, dict) else None
@@ -1440,6 +2115,17 @@ def find_hold_tail(text: str, *, rescue_tool_calls: bool = True) -> int:
                 start = m_ifm.start() + 1 if span.startswith("\n") else m_ifm.start()
                 if start < hold:
                     hold = start
+        m_dx = _DIRECT_XML_HOLD_TAIL_RE.search(text)
+        if m_dx and m_dx.start() < hold:
+            hold = m_dx.start()
+        m_dp = _DIRECT_PARTIAL_IDENT_TAIL_RE.search(text)
+        if m_dp and m_dp.start() < hold:
+            tok_low = m_dp.group(1).lower()
+            if any(t.startswith(tok_low) for t in _DIRECT_HOLD_PREFIX_TARGETS):
+                hold = m_dp.start()
+        m_gpf = _GLM_PIPE_FUNC_HOLD_TAIL_RE.search(text)
+        if m_gpf and m_gpf.start() < hold:
+            hold = m_gpf.start()
     m = _PARTIAL_OPEN_TAIL_RE.search(text)
     if m and m.start() < hold:
         hold = m.start()
@@ -1669,7 +2355,7 @@ class StreamTextToolRescue:
                     self.in_block = False
                 break
             cs, ce = closer
-            body = self.hold[self.body_start : cs]
+            body = self.hold[self.body_start : ce] if self.mode in ("direct_xml", "glm_pipe_fn", "name_eq_args", "bare_fn_json") else self.hold[self.body_start : cs]
             calls = parse_streamed_tool_block(body, self.mode, base_index=self.call_seq)
             if calls:
                 self.call_seq += len(calls)
@@ -1678,6 +2364,8 @@ class StreamTextToolRescue:
                     f"[StreamToolRescue] extracted {len(calls)} tool_call(s) from streaming text",
                     flush=True,
                 )
+            elif self.mode == "tool_call" and not body.strip() and _ORPHAN_NONCE_TOOL_CALL_RE.search(self.hold[:ce]):
+                pass  # Drop empty nonce-suffixed `<tool_call_HEX>\n\n</tool_call_HEX>` wrappers silently.
             else:
                 out_text.append(self.hold[:ce])
             self.hold = self.hold[ce:]
@@ -1724,6 +2412,25 @@ class StreamTextToolRescue:
             if eof_calls:
                 self.call_seq += len(eof_calls)
             return "", eof_calls
+        if was_in_block and self.rescue_tool_calls and prev_mode in (
+            "tool_use",
+            "tool_call",
+            "name_eq_args",
+            "glm_pipe_fn",
+            "bare_fn_json",
+            "direct_xml",
+        ):
+            eof_src = (
+                pending
+                if prev_mode in ("direct_xml", "glm_pipe_fn", "name_eq_args", "bare_fn_json")
+                else pending[prev_body_start:]
+            )
+            eof_calls = parse_streamed_tool_block(
+                eof_src, prev_mode, base_index=self.call_seq
+            )
+            if eof_calls:
+                self.call_seq += len(eof_calls)
+                return "", eof_calls
         return strip_leaked_protocol_markup(pending), []
 
 
@@ -1781,6 +2488,23 @@ def normalize_glm_tool_calls(openai_json: Dict[str, Any], model: str = "") -> Tu
             # `write_file` markdown content survive byte-for-byte.
             masked_content, fence_tokens = _mask_fenced_code_blocks(content)
 
+            # Kimi K2/K3/K3.1 check MUST run before `_GLM_UNICODE_TC_RE` because Kimi's
+            # inner `<|tool_call_begin|>...<|tool_call_end|>` shares the outer token shape
+            # of `_GLM_UNICODE_TC_RE` while carrying `functions.NAME:0<|tool_call_argument_begin|>{...}`.
+            if "tool_call_argument_begin" in masked_content.lower() or "tool_calls_section" in masked_content.lower():
+                cleaned_kimi_early, kimi_calls_early = _extract_kimi_tool_calls(content)
+                if kimi_calls_early:
+                    cleaned_kimi_early = strip_leaked_protocol_markup(cleaned_kimi_early)
+                    message["tool_calls"] = kimi_calls_early
+                    message["content"] = cleaned_kimi_early if cleaned_kimi_early.strip() else None
+                    modified = True
+                    print(
+                        f"[GLM-Normalize] Extracted {len(kimi_calls_early)} Kimi tool_call(s) from "
+                        f"content for {model}",
+                        flush=True,
+                    )
+                    continue
+
             # Find all <tool_call> blocks (try standard then unicode-delimiter)
             blocks = _TOOL_CALL_RE.findall(masked_content)
             unicode_path = False
@@ -1815,6 +2539,45 @@ def normalize_glm_tool_calls(openai_json: Dict[str, Any], model: str = "") -> Tu
                     modified = True
                     print(
                         f"[GLM-Normalize] Extracted {len(dsml_calls)} DSML tool_call(s) from "
+                        f"content for {model}",
+                        flush=True,
+                    )
+                    continue
+                # 8th dialect: Kimi K2/K3 native (<|tool_calls_section_begin|><|tool_call_begin|>...)
+                cleaned_kimi, kimi_calls = _extract_kimi_tool_calls(content)
+                if kimi_calls:
+                    cleaned_kimi = strip_leaked_protocol_markup(cleaned_kimi)
+                    message["tool_calls"] = kimi_calls
+                    message["content"] = cleaned_kimi if cleaned_kimi.strip() else None
+                    modified = True
+                    print(
+                        f"[GLM-Normalize] Extracted {len(kimi_calls)} Kimi tool_call(s) from "
+                        f"content for {model}",
+                        flush=True,
+                    )
+                    continue
+                # 9th dialect: Qwen3/Qwen4 standalone <function=NAME><parameter=K>V</parameter></function>
+                cleaned_qwen_fn, qwen_fn_calls = _extract_qwen_standalone_tool_calls(content)
+                if qwen_fn_calls:
+                    cleaned_qwen_fn = strip_leaked_protocol_markup(cleaned_qwen_fn)
+                    message["tool_calls"] = qwen_fn_calls
+                    message["content"] = cleaned_qwen_fn if cleaned_qwen_fn.strip() else None
+                    modified = True
+                    print(
+                        f"[GLM-Normalize] Extracted {len(qwen_fn_calls)} Qwen standalone tool_call(s) from "
+                        f"content for {model}",
+                        flush=True,
+                    )
+                    continue
+                # 10th dialect: GLM-5.3/5.4 direct XML-attribute tool tags + pipe/eq chimeras
+                cleaned_dxml, dxml_calls = _extract_direct_xml_and_chimera_tool_calls(content)
+                if dxml_calls:
+                    cleaned_dxml = strip_leaked_protocol_markup(cleaned_dxml)
+                    message["tool_calls"] = dxml_calls
+                    message["content"] = cleaned_dxml if cleaned_dxml.strip() else None
+                    modified = True
+                    print(
+                        f"[GLM-Normalize] Extracted {len(dxml_calls)} direct-XML/chimera tool_call(s) from "
                         f"content for {model}",
                         flush=True,
                     )

@@ -93,6 +93,18 @@ SERVER_ERROR_MARKERS = (
     "524", "cloudflare",
 )
 
+TUNNEL_DOWN_STATUS_CODES = frozenset({521, 522, 523, 525, 526, 530})
+
+TUNNEL_DOWN_MARKERS = (
+    "cloudflare tunnel error",
+    "argo tunnel error",
+    "error 1033",
+    "error 1016",
+    "origin dns error",
+    "web server is down",
+    "origin is unreachable",
+)
+
 TIMEOUT_MARKERS = (
     "timeout", "timed out", "time out",
 )
@@ -102,12 +114,13 @@ def _classify_for_breaker(status_code: int, error_msg: Optional[str]) -> str:
     """Classify an outcome for breaker accounting.
 
     Returns one of: 'success', 'non_penalizing', 'client_error',
-    'rate_limit', 'auth', 'server_error', 'timeout', 'network',
-    'unknown_error'.
+    'rate_limit', 'auth', 'tunnel_down', 'server_error', 'timeout',
+    'network', 'unknown_error'.
 
     Precedence (highest first):
       1. Hard status codes — 429->rate_limit, 401/402/403->auth
       2. client_disconnected — non-penalizing
+      2a. Cloudflare Tunnel / origin-down (521/522/523/525/526/530, Error 1033/1016)
       3. Token-rate co-occurrence — rate signal + token/quota/request words
       4. Generic rate-limit and auth text markers
       5. Client-error markers — oversized prompt, malformed body (non-penalizing)
@@ -126,9 +139,20 @@ def _classify_for_breaker(status_code: int, error_msg: Optional[str]) -> str:
         return "auth"
 
     # 2. Non-penalizing: client disconnects are never the upstream's fault.
+    if status_code == 499:
+        return "non_penalizing"
     for marker in NON_PENALIZING_MARKERS:
         if marker in msg:
             return "non_penalizing"
+
+    # 2a. Origin / Cloudflare Tunnel outage (e.g. HTTP 530 / Error 1033):
+    #     the origin cloudflared daemon or host is offline, so waiting 3 strikes
+    #     only burns duplicate roundtrips before failing over.
+    if status_code in TUNNEL_DOWN_STATUS_CODES:
+        return "tunnel_down"
+    for marker in TUNNEL_DOWN_MARKERS:
+        if marker in msg:
+            return "tunnel_down"
 
     # 2b. Stream stall: upstream accepted connection (200) but sent no data
     #     within the stall timeout. Classified as server_error — the
@@ -252,6 +276,10 @@ class CircuitBreaker:
         # {"open_until": epoch, "reason": str, "status_code": int, "since": epoch}.
         # Ensures a ToS-banned account is skipped across ALL models, not just one.
         self.banned_connections: Dict[str, Dict[str, Any]] = {}
+        # Deduplicated in-flight out-of-band tunnel health probes (key -> Task).
+        self._inflight_tunnel_probes: Dict[str, Any] = {}
+        # Optional async probe override `(base_url) -> (alive: bool, detail: str)` for hermetic tests.
+        self._tunnel_probe_fn: Any = None
 
     @property
     def settings(self) -> Dict[str, Any]:
@@ -292,6 +320,32 @@ class CircuitBreaker:
         return int(self.settings.get("recovery_timeout", 30))
 
     @property
+    def max_recovery_timeout(self) -> int:
+        """Upper bound (seconds) for exponential HALF_OPEN re-open backoff."""
+        base = self.recovery_timeout
+        if base <= 0:
+            return 0
+        return max(base, int(self.settings.get("max_recovery_timeout", 300)))
+
+    @property
+    def tunnel_down_cooldown(self) -> int:
+        """Initial OPEN cooldown (seconds) for dead Cloudflare/origin tunnels (530/1033)."""
+        if "tunnel_down_cooldown_seconds" in self.settings:
+            return int(self.settings.get("tunnel_down_cooldown_seconds", 60))
+        base = self.recovery_timeout
+        if base <= 0:
+            return 0
+        return max(base, 60)
+
+    def _compute_reopen_cooldown(self, base_cooldown: float, half_open_failures: int) -> float:
+        if base_cooldown <= 0:
+            return 0.0
+        if half_open_failures <= 0:
+            return float(base_cooldown)
+        cap = max(float(base_cooldown), float(self.max_recovery_timeout))
+        return min(float(base_cooldown) * (2 ** min(int(half_open_failures), 4)), cap)
+
+    @property
     def stream_stall_timeout(self) -> int:
         """Seconds without TTFT before a stream is declared stalled."""
         return int(self.settings.get("stream_stall_timeout", 30))
@@ -308,6 +362,7 @@ class CircuitBreaker:
             self.state[key] = {
                 "state": "CLOSED",
                 "consecutive_failures": 0,
+                "half_open_failures": 0,
                 "last_failure_time": 0.0,
                 "opened_at": 0.0,
                 "open_until": 0.0,
@@ -413,6 +468,190 @@ class CircuitBreaker:
         )
         return sorted(non_banned, key=_sort_key)
 
+    def are_all_eligible_connections_open(
+        self,
+        config: Optional[Dict[str, Any]],
+        provider: str,
+        model: str,
+    ) -> Tuple[bool, Optional[float]]:
+        """Return (True, min_remaining_s) when EVERY eligible enabled connection
+        for (provider, model) is currently OPEN or quarantined.
+
+        Used by combo resolution (`resolve_combo` / `advance_combo_retry`) so a
+        multi-provider combo skips a single-key (or all-keys-open) dead leaf
+        during its OPEN cooldown instead of falling into intra-provider deadlock
+        avoidance and hammering an offline Cloudflare tunnel on every turn.
+        Calling `is_open()` here also naturally transitions expired OPEN keys to
+        `HALF_OPEN` (`returns False`), automatically re-admitting a single probe
+        once the cooldown expires. Fail-open on missing/malformed config.
+        """
+        if not self.enabled:
+            return False, None
+        try:
+            if not isinstance(config, dict):
+                return False, None
+            cb_cfg = config.get("circuit_breaker")
+            if isinstance(cb_cfg, dict) and cb_cfg.get("enabled") is False:
+                return False, None
+            providers = config.get("providers")
+            if not isinstance(providers, dict):
+                return False, None
+            prov_cfg = providers.get(provider)
+            if not isinstance(prov_cfg, dict):
+                return False, None
+            connections = prov_cfg.get("connections")
+            if not isinstance(connections, list) or not connections:
+                return False, None
+
+            enabled = [
+                (i, c)
+                for i, c in enumerate(connections)
+                if isinstance(c, dict) and c.get("enabled", True)
+            ]
+            if not enabled:
+                return False, None
+
+            allowed_indexes = None
+            models_list = prov_cfg.get("models")
+            if isinstance(models_list, list):
+                for m in models_list:
+                    if isinstance(m, dict) and (m.get("id") == model or m.get("name") == model):
+                        raw_idxs = m.get("connection_indexes")
+                        if (
+                            isinstance(raw_idxs, list)
+                            and raw_idxs
+                            and all(isinstance(x, int) for x in raw_idxs)
+                        ):
+                            allowed_indexes = set(raw_idxs)
+                        break
+
+            eligible = (
+                [(i, c) for i, c in enabled if i in allowed_indexes]
+                if allowed_indexes is not None
+                else enabled
+            )
+            if not eligible:
+                return False, None
+
+            min_remaining: Optional[float] = None
+            now = time.time()
+            for idx, conn in eligible:
+                if self._is_conn_banned(provider, idx, conn):
+                    ban_info = self.banned_connections.get(self._dim_key(provider, idx)) or {}
+                    rem = max(0.0, float(ban_info.get("open_until", 0.0) or 0.0) - now)
+                    min_remaining = rem if min_remaining is None else min(min_remaining, rem)
+                    continue
+                key = self._key(provider, model, idx)
+                entry = self.state.get(key)
+                base_url = str((conn or {}).get("base_url") or "").strip()
+                if (
+                    isinstance(entry, dict)
+                    and entry.get("state") == "OPEN"
+                    and entry.get("last_error_type") == "tunnel_down"
+                    and now >= float(entry.get("open_until", 0.0) or 0.0)
+                    and base_url.startswith(("http://", "https://"))
+                ):
+                    bg_rem = self._try_schedule_background_tunnel_probe(key, entry, base_url, now)
+                    if bg_rem is not None:
+                        min_remaining = bg_rem if min_remaining is None else min(min_remaining, bg_rem)
+                        continue
+                open_flag, rem = self.is_open(provider, model, idx)
+                if not open_flag:
+                    return False, None
+                if rem is not None:
+                    min_remaining = rem if min_remaining is None else min(min_remaining, rem)
+            return True, min_remaining
+        except Exception:
+            return False, None
+
+    async def _default_tunnel_http_probe(self, base_url: str) -> Tuple[bool, str]:
+        """Lightweight 0-token origin reachability probe (`GET {base_url}/v1/models`).
+
+        Returns `(True, status_label)` as soon as Cloudflare reaches a live origin
+        (`status < 500`, including `200`, `401`, `403`, `404`), and `(False, reason)`
+        while the tunnel/origin remains offline (`530`, `521-526`, `5xx`, or network error).
+        """
+        import httpx
+        probe_url = base_url.rstrip("/") + "/v1/models"
+        try:
+            async with httpx.AsyncClient(timeout=4.0, follow_redirects=True) as client:
+                resp = await client.get(probe_url, headers={"User-Agent": "BSL-Router-HealthProbe/1.0"})
+                sc = int(resp.status_code)
+                if sc in TUNNEL_DOWN_STATUS_CODES or sc >= 500:
+                    return False, f"status={sc}"
+                body_head = (resp.text or "")[:300].lower()
+                if any(m in body_head for m in TUNNEL_DOWN_MARKERS):
+                    return False, f"status={sc}:tunnel_marker"
+                return True, f"status={sc}"
+        except Exception as exc:
+            return False, type(exc).__name__
+
+    def _try_schedule_background_tunnel_probe(
+        self,
+        key: str,
+        entry: Dict[str, Any],
+        base_url: str,
+        now: float,
+    ) -> Optional[float]:
+        """When an OPEN `tunnel_down` cooldown expires inside an active asyncio loop,
+        keep the breaker OPEN for foreground combo traffic (zero `[530]` console spam
+        and zero wasted TTFT on user turns) while verifying origin recovery out-of-band.
+        Returns the extended cooldown seconds if scheduled, or None when no loop is running.
+        """
+        import asyncio
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return None
+
+        next_failures = int(entry.get("half_open_failures", 0)) + 1
+        next_cd = self._compute_reopen_cooldown(float(self.tunnel_down_cooldown), next_failures)
+        if next_cd <= 0:
+            return None
+        entry["open_until"] = max(float(entry.get("open_until", 0.0) or 0.0), now + next_cd)
+
+        existing = self._inflight_tunnel_probes.get(key)
+        if existing is not None and not existing.done():
+            return max(0.0, float(entry["open_until"]) - now)
+
+        probe_fn = self._tunnel_probe_fn or self._default_tunnel_http_probe
+
+        async def _runner() -> None:
+            try:
+                alive, detail = await probe_fn(base_url)
+                ts = time.time()
+                cur = self.state.get(key)
+                if not isinstance(cur, dict):
+                    return
+                if alive:
+                    cur["state"] = "CLOSED"
+                    cur["consecutive_failures"] = 0
+                    cur["half_open_failures"] = 0
+                    cur["open_until"] = 0.0
+                    print(
+                        f"[CircuitBreaker] Background tunnel probe RECOVERED ({detail}) "
+                        f"for {key} -> CLOSED",
+                        flush=True,
+                    )
+                else:
+                    cur["half_open_failures"] = next_failures
+                    cur["state"] = "OPEN"
+                    cur["opened_at"] = ts
+                    cur["open_until"] = max(float(cur.get("open_until", 0.0) or 0.0), ts + next_cd)
+                    print(
+                        f"[CircuitBreaker] Background tunnel probe still DOWN ({detail}) "
+                        f"for {key} — keeping OPEN for {next_cd:.0f}s",
+                        flush=True,
+                    )
+            except Exception as exc:
+                print(f"[CircuitBreaker] Background tunnel probe error (non-blocking): {exc}", flush=True)
+            finally:
+                self._inflight_tunnel_probes.pop(key, None)
+
+        task = loop.create_task(_runner())
+        self._inflight_tunnel_probes[key] = task
+        return next_cd
+
     def record_outcome(
         self,
         provider: str,
@@ -454,12 +693,14 @@ class CircuitBreaker:
 
             key = self._key(provider, model, conn_index)
             entry = self._get_or_init(key)
+            prev_state = entry.get("state", "CLOSED")
             now = time.time()
 
             # Success (or partial success with tokens): reset to CLOSED.
             if classification == "success":
                 entry["state"] = "CLOSED"
                 entry["consecutive_failures"] = 0
+                entry["half_open_failures"] = 0
                 entry["last_success_time"] = now
                 entry["total_successes"] += 1
                 # A live success un-dims the key: the account demonstrably
@@ -468,6 +709,31 @@ class CircuitBreaker:
                 self.banned_connections.pop(self._dim_key(provider, conn_index), None)
                 # If this was a HALF_OPEN probe and it succeeded, the CLOSED
                 # transition above already handles recovery.
+                return
+
+            # Origin / Cloudflare Tunnel down (e.g. HTTP 530 / Error 1033):
+            # Immediate OPEN on strike 1 (with bounded exponential backoff on
+            # failed HALF_OPEN probes) without dimming the API key as auth/quota.
+            if classification == "tunnel_down":
+                entry["consecutive_failures"] += 1
+                entry["total_failures"] += 1
+                entry["last_failure_time"] = now
+                entry["last_error_type"] = classification
+                if prev_state == "HALF_OPEN":
+                    entry["half_open_failures"] = int(entry.get("half_open_failures", 0)) + 1
+                _cooldown = self._compute_reopen_cooldown(
+                    float(self.tunnel_down_cooldown),
+                    int(entry.get("half_open_failures", 0)),
+                )
+                entry["state"] = "OPEN"
+                entry["opened_at"] = now
+                entry["open_until"] = max(float(entry.get("open_until", 0.0) or 0.0), now + _cooldown)
+                _verb = "RE-OPEN" if prev_state == "HALF_OPEN" else "OPEN"
+                print(
+                    f"[CircuitBreaker] {_verb} (tunnel_down, status={status_code}) {key} for "
+                    f"{_cooldown:.0f}s",
+                    flush=True,
+                )
                 return
 
             # Rate limit OR auth: immediate OPEN (account is dead/unusable).
@@ -479,9 +745,14 @@ class CircuitBreaker:
                 entry["total_failures"] += 1
                 entry["last_failure_time"] = now
                 entry["last_error_type"] = classification
+                if prev_state == "HALF_OPEN":
+                    entry["half_open_failures"] = int(entry.get("half_open_failures", 0)) + 1
                 entry["state"] = "OPEN"
                 entry["opened_at"] = now
-                _cooldown = float(self.recovery_timeout)
+                _cooldown = self._compute_reopen_cooldown(
+                    float(self.recovery_timeout),
+                    int(entry.get("half_open_failures", 0)),
+                )
                 _explicit_reset = False
                 if classification == "rate_limit" and error_msg:
                     _m_sec = re.search(
@@ -555,7 +826,7 @@ class CircuitBreaker:
                         "status_code": 403,
                         "reason": str(error_msg or "google_403_quarantine")[:300] or "google_403_quarantine",
                     }
-                entry["open_until"] = now + _cooldown
+                entry["open_until"] = max(float(entry.get("open_until", 0.0) or 0.0), now + _cooldown)
                 if classification == "rate_limit" and (
                     _explicit_reset or "usage_limit_reached" in str(error_msg or "").lower()
                 ):
@@ -595,14 +866,19 @@ class CircuitBreaker:
             entry["last_failure_time"] = now
             entry["last_error_type"] = classification
 
-            # HALF_OPEN probe failed: re-OPEN.
-            if entry.get("state") == "HALF_OPEN":
+            # HALF_OPEN probe failed: re-OPEN with bounded exponential backoff.
+            if prev_state == "HALF_OPEN":
+                entry["half_open_failures"] = int(entry.get("half_open_failures", 0)) + 1
+                _reopen_cd = self._compute_reopen_cooldown(
+                    float(self.recovery_timeout),
+                    int(entry.get("half_open_failures", 0)),
+                )
                 entry["state"] = "OPEN"
                 entry["opened_at"] = now
-                entry["open_until"] = now + self.recovery_timeout
+                entry["open_until"] = max(float(entry.get("open_until", 0.0) or 0.0), now + _reopen_cd)
                 print(
                     f"[CircuitBreaker] RE-OPEN (HALF_OPEN probe failed, "
-                    f"{classification}) {key} for {self.recovery_timeout}s",
+                    f"{classification}) {key} for {_reopen_cd:.0f}s",
                     flush=True,
                 )
                 return
@@ -665,6 +941,7 @@ class CircuitBreaker:
         for entry in self.state.values():
             entry["state"] = "CLOSED"
             entry["consecutive_failures"] = 0
+            entry["half_open_failures"] = 0
             entry["open_until"] = 0.0
         self.dim.clear()
         self.banned_connections.clear()

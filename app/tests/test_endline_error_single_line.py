@@ -102,3 +102,21 @@ def test_single_line_error_helper_direct():
     # max_len truncates the flattened text, never adds newlines.
     out = obs._single_line_error("y" * 300, max_len=100)
     assert len(out) == 100 and "\n" not in out
+
+
+def test_cloudflare_html_tunnel_error_summarized_cleanly():
+    cf_html = (
+        "<!doctype html>\n"
+        '<!--[if lt IE 7]> <html class="no-js ie6 oldie" lang="en-US"> <![endif]-->\n'
+        "<head>\n"
+        "  <title>Cloudflare Tunnel error | kiro.pix4k.com | Cloudflare</title>\n"
+        "</head><body><h2>Cloudflare Tunnel error</h2>"
+        '<span class="cf-error-code">1033</span></body></html>'
+    )
+    out = obs._single_line_error(cf_html)
+    assert "\n" not in out
+    assert "ie6 oldie" not in out
+    assert "[HTML Gateway Error]" in out
+    assert "Cloudflare Tunnel error | kiro.pix4k.com | Cloudflare" in out
+    assert "Error 1033" in out
+

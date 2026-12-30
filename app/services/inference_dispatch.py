@@ -95,7 +95,11 @@ from app.middleware.glm_tools import (
     inject_glm_language_forcing,
     normalize_glm_tool_calls,
 )
-from app.middleware.kiro_filter_guard import apply_kiro_egress_guards
+from app.middleware.kiro_filter_guard import (
+    apply_kiro_egress_guards,
+    is_kiro_target,
+    observe_upstream_backend_signal,
+)
 from app.middleware.model_policy import apply_model_policy
 from app.middleware.quality import (
     StreamTruncationDetector,
@@ -226,6 +230,7 @@ from app.services.stream_pipeline import (
     _fel_observe_stream,
     _fel_v7_guard_sse_refusal,
     _flag_post_content_explicit_sse_failure,
+    _split_post_content_explicit_error_chunk,
     _fold_top_level_system_into_messages,
     _gemini_frame_commits_transcript,
     _get_kiro_single_key_lock,
@@ -271,6 +276,7 @@ from app.services.stream_pipeline import (
     _strip_bsl_internal_metadata,
     _tee_codex_response_source,
     _try_build_fel_v7_same_model_retry,
+    _try_build_kiro_auto_waf_retry_state,
     _usage_from_sse_data,
     _wrap_egress_stream,
 )
@@ -1516,6 +1522,9 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
     _skip_kiro_guard = bool(
         request is not None
         and (request.headers.get("x-bsl-skip-kiro-guard") or "").strip() == "1"
+    )
+    _was_kiro_before_dispatch = bool(
+        not _skip_kiro_guard and is_kiro_target(provider_name, target_model, config)
     )
     if not _skip_kiro_guard:
         upstream_payload = apply_kiro_egress_guards(upstream_payload, provider_name, target_model, config)
@@ -3269,6 +3278,33 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     _probe_sc, provider_name, target_model,
                     active_conn, _active_conn_index, _err_text_short,
                 )
+                if _is_anthropic_fmt and _chain_budget_remaining() > 0:
+                    _kwaf_pr_st = _try_build_kiro_auto_waf_retry_state(
+                        provider_name=provider_name,
+                        target_model=target_model,
+                        config=config,
+                        retry_state=_retry_state,
+                        active_chain=active_chain,
+                        combo_thinking_override=combo_thinking_override,
+                        cache_bp=_cache_breakpoints,
+                        original_model=original_model,
+                        chain_deadline=_chain_deadline,
+                        was_kiro_before=_was_kiro_before_dispatch,
+                        skip_kiro_guard=_skip_kiro_guard,
+                        status_code=_probe_sc,
+                        err_text=_err_text,
+                    )
+                    if _kwaf_pr_st is not None:
+                        if await _is_request_disconnected(request):
+                            return Response(status_code=499)
+                        return await _hook("_process_chat_completion", _process_chat_completion)(
+                            body,
+                            client_wants_anthropic,
+                            client_wants_gemini,
+                            _retry_state=_kwaf_pr_st,
+                            request=request,
+                            _stream_guard=_stream_guard,
+                        )
                 if is_http_or_sse_classifier_refusal(_probe_sc, _err_text):
                     if _chain_budget_remaining() > 0:
                         _cf_pr_state = _build_consumer_web_content_filter_failover_state(
@@ -4323,6 +4359,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
 
                     _utf8_dec = codecs.getincrementaldecoder("utf-8")(errors="replace")
                     buffer = ""
+                    _held_post_content_errors: list[bytes] = []
                     _anth_lifecycle = (
                         AnthropicStreamLifecycleTracker()
                         if (client_wants_anthropic and _is_anthropic_fmt)
@@ -4344,6 +4381,9 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                     _anth_blk_types: dict[int, str] = {}
                     _anth_deliverable_closed_at = None
                     _anth_ping_tail_done = False
+                    _anth_obs_msg_id = ""
+                    _anth_obs_sig_chars = 0
+                    _anth_obs_stop_reason = ""
 
                     def _eff_anth_post_idle() -> float:
                         if _anth_ping_idle_s <= 0.0:
@@ -4464,6 +4504,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
 
                             # Extract usage from chunk
                             _codex_chunk_has_output = False
+                            _chunk_had_post_content_expl_err = False
                             try:
                                 text_chunk = _utf8_dec.decode(chunk)
                                 if stats["ttft"] == 0.0 and provider_name != "codex":
@@ -4495,11 +4536,26 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
 
                                 for line in lines:
                                     if line.strip() == "data: [DONE]":
-                                        stats["stream_completed"] = True
+                                        if not stats.get("error"):
+                                            stats["stream_completed"] = True
                                     elif line.startswith("data:"):
                                         data_str = line[5:].lstrip()
                                         try:
                                             data_json = json.loads(data_str)
+                                            if _is_anthropic_fmt and isinstance(data_json, dict):
+                                                _obs_et = str(data_json.get("type") or "")
+                                                if _obs_et == "message_start":
+                                                    _obs_m = data_json.get("message")
+                                                    if isinstance(_obs_m, dict) and _obs_m.get("id"):
+                                                        _anth_obs_msg_id = str(_obs_m["id"])
+                                                elif _obs_et == "content_block_delta":
+                                                    _obs_d = data_json.get("delta")
+                                                    if isinstance(_obs_d, dict) and _obs_d.get("type") == "signature_delta" and isinstance(_obs_d.get("signature"), str):
+                                                        _anth_obs_sig_chars += len(_obs_d["signature"])
+                                                elif _obs_et == "message_delta":
+                                                    _obs_md = data_json.get("delta")
+                                                    if isinstance(_obs_md, dict) and _obs_md.get("stop_reason"):
+                                                        _anth_obs_stop_reason = str(_obs_md["stop_reason"])
                                             if _anth_lifecycle is not None and isinstance(data_json, dict):
                                                 _anth_lifecycle.observe_event(data_json)
                                                 if _anth_ping_idle_s > 0.0:
@@ -4597,13 +4653,17 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                                             original_model, _cache_breakpoints, _rf_sc,
                                                             _rf_msg, reason="explicit_sse_failure_exhausted",
                                                         )
+                                                    if (_detector.partial_text or "").strip() or getattr(_detector, "reasoning_chars", 0) > 0:
+                                                        _flag_post_content_explicit_sse_failure(stats, _emit)
+                                                        _chunk_had_post_content_expl_err = True
                                                 else:
                                                     # REQ-1 (P0, 2026-10-30): content already emitted —
                                                     # never splice a different provider into the live
-                                                    # answer; feed the explicit failure through the
-                                                    # existing same-provider delivered-partial
-                                                    # continuation instead.
+                                                    # answer; withhold the premature error frame from
+                                                    # the client wire and feed the explicit failure
+                                                    # through same-provider AntiStop continuation.
                                                     _flag_post_content_explicit_sse_failure(stats, _emit)
+                                                    _chunk_had_post_content_expl_err = True
                                             _inl_raw = _detect_inline_upstream_error_from_sse_event(data_json) if not _emit.emitted else None
                                             if _inl_raw is not None:
                                                 _inl_sc, _inl_msg = _inl_raw
@@ -4660,6 +4720,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
 
                             if _codex_retry_overload or _anth_ping_tail_done:
                                 break
+
+                            if _chunk_had_post_content_expl_err:
+                                chunk, _withheld_errs = _split_post_content_explicit_error_chunk(chunk)
+                                _held_post_content_errors.extend(_withheld_errs)
+                                if not chunk:
+                                    continue
 
                             if _is_responses_provider(provider_name, provider_config):
                                 if _codex_chunk_has_output or stats.get("stream_completed") or stats.get("error"):
@@ -4741,6 +4807,41 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         for _go in _gate_raw_chunk(_pb):
                             yield _go
                     _codex_pre_buf.clear()
+                    if _is_anthropic_fmt:
+                        if (
+                            _anth_obs_stop_reason == "content_filter"
+                            and not _emit.emitted
+                            and _emit.may_fallback("kiro_auto_waf_retry")
+                            and _chain_budget_remaining() > 0
+                        ):
+                            _kwaf_ar_st = _try_build_kiro_auto_waf_retry_state(
+                                provider_name=provider_name,
+                                target_model=target_model,
+                                config=config,
+                                retry_state=_retry_state,
+                                active_chain=active_chain,
+                                combo_thinking_override=combo_thinking_override,
+                                cache_bp=_cache_breakpoints,
+                                original_model=original_model,
+                                chain_deadline=_chain_deadline,
+                                was_kiro_before=_was_kiro_before_dispatch,
+                                skip_kiro_guard=_skip_kiro_guard,
+                                stop_reason="content_filter",
+                                message_id=_anth_obs_msg_id,
+                                saw_signature_delta=(_anth_obs_sig_chars > 0),
+                                signature_len=_anth_obs_sig_chars,
+                            )
+                            if _kwaf_ar_st is not None:
+                                raise _ComboFallbackNeeded(400, "kiro_auto_waf_retry", _kwaf_ar_st, skip_mark_failed=True)
+                        observe_upstream_backend_signal(
+                            provider_name,
+                            target_model,
+                            message_id=_anth_obs_msg_id,
+                            saw_signature_delta=(_anth_obs_sig_chars > 0),
+                            signature_len=_anth_obs_sig_chars,
+                            stop_reason=_anth_obs_stop_reason,
+                            was_sanitized=_was_kiro_before_dispatch,
+                        )
                     if _raw_ref_buf is not None and not _raw_ref_buf.committed:
                         _eof_ready = _raw_ref_buf.finalize()
                         if _raw_ref_buf.refused:
@@ -4826,6 +4927,11 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             _cont_iter = _pump(_cont_resp.aiter_raw(), _emit, _attempt, "openai-cont")
                             try:
                                 async for _cc in _cont_iter:
+                                    _cc_clean, _cc_errs = _split_post_content_explicit_error_chunk(_cc)
+                                    if _cc_errs:
+                                        _held_post_content_errors.extend(_cc_errs)
+                                    if not _cc_clean:
+                                        continue
                                     # Feed the continuation through the detector (2026-10-09):
                                     # this lane never fed it, so partial_text did not grow
                                     # (useless as a success signal here), _backfill_missing_usage
@@ -4834,11 +4940,13 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                     # AFTER a restored 200. Feeding is safe:
                                     # build_continuation_stream_payload already consumed the
                                     # pre-splice text above.
-                                    _detector.feed(_cc)
+                                    _detector.feed(_cc_clean)
                                     _cont_chunks += 1
-                                    _cont_bytes += len(_cc) if _cc else 0
-                                    _emit.mark_emitted(_cc)
-                                    yield _cc
+                                    _cont_bytes += len(_cc_clean)
+                                    for _cc_out in _filter_done_frames([_cc_clean]):
+                                        if not is_scaffolding_only(_cc_out):
+                                            _emit.mark_emitted(_cc_out)
+                                        yield _cc_out
                             finally:
                                 await _close_agen_shielded(_cont_iter)
                                 await _close_agen_shielded(_cont_resp)
@@ -4846,6 +4954,11 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         # finally-log and the 4xx terminal-frame guard report the
                         # truth (DEFECT B2). A failed splice keeps 502 truthfully.
                         _cont_commit(_cont_chunks, _cont_bytes)
+                        if not stats.get("error") and stats.get("status") == 200:
+                            _held_post_content_errors.clear()
+                            stats["stream_completed"] = True
+                            if _hold_openai_done and not _held_raw_done:
+                                _held_raw_done.append(b"data: [DONE]\n\n")
                     except Exception as _ce:
                         # No _cont_commit here: a failed splice must keep reporting
                         # the 502 the transport death wrote (stats stay untouched).
@@ -5027,9 +5140,20 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             _emit.mark_emitted(_df)
                         yield _df
                     _deferred_thought_eof.clear()
+                _is_post_thought_transport_death = (
+                    bool(stats.get(TRANSPORT_DIED_PARTIAL_FLAG))
+                    and _combo_infinite_retry_enabled(config)
+                    and _emit.emitted
+                    and not _delivered_terminal_refusal
+                    and not _detector_has_visible_body(_detector)
+                    and getattr(_detector, "tool_call_chars", 0) == 0
+                    and not _is_empty_output_exempt(target_model)
+                )
                 _needs_thought_only_recovery = (
-                    stats.get("status") == 200
-                    and not stats.get("error")
+                    (
+                        (stats.get("status") == 200 and not stats.get("error"))
+                        or _is_post_thought_transport_death
+                    )
                     and not _delivered_terminal_refusal
                     and not _detector_has_visible_body(_detector)
                     and getattr(_detector, "tool_call_chars", 0) == 0
@@ -5047,6 +5171,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                 getattr(_detector, "reasoning_chars", 0) > 0
                                 or stats.get("out", 0) > 0
                                 or stats.get("ttft", 0.0) > 0.0
+                                or _is_post_thought_transport_death
                             )
                         ):
                             _cont_state["used"] = True
@@ -5080,27 +5205,44 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                     _send_stream_with_thinking_fallback, _build_req, _th_cont_payload, "openai-thought-cont"
                                 )
                                 _th_iter = _pump(_th_resp.aiter_raw(), _emit, _attempt, "openai-thought-cont")
+                                _th_delivered_chunks = 0
                                 try:
                                     async for _tc_b in _th_iter:
-                                        _detector.feed(_tc_b)
+                                        _tc_clean_err, _tc_errs = _split_post_content_explicit_error_chunk(bytes(_tc_b))
+                                        if _tc_errs:
+                                            _held_post_content_errors.extend(_tc_errs)
+                                        if not _tc_clean_err:
+                                            continue
+                                        _detector.feed(_tc_clean_err)
                                         _tc_lines = [
-                                            _ln for _ln in bytes(_tc_b).splitlines(keepends=True)
+                                            _ln for _ln in bytes(_tc_clean_err).splitlines(keepends=True)
                                             if _ln.strip() != b"data: [DONE]"
                                         ]
                                         _tc_clean = b"".join(_tc_lines)
                                         if _tc_clean.strip():
                                             _tc_out = _tc_clean if _tc_clean.endswith(b"\n\n") else (_tc_clean.rstrip(b"\r\n") + b"\n\n")
+                                            _th_delivered_chunks += 1
                                             _emit.mark_emitted(_tc_out)
                                             yield _tc_out
                                 finally:
                                     await _close_agen_shielded(_th_iter)
                                     await _close_agen_shielded(_th_resp)
+                                if _is_post_thought_transport_death and (
+                                    _detector_has_visible_body(_detector)
+                                    or getattr(_detector, "tool_call_chars", 0) > 0
+                                    or _th_delivered_chunks > 0
+                                ):
+                                    stats["status"] = 200
+                                    stats["error"] = None
+                                    stats["stream_completed"] = True
+                                    stats.pop(TRANSPORT_DIED_PARTIAL_FLAG, None)
+                                    _held_post_content_errors.clear()
                                 _backfill_missing_usage(
                                     stats, internal_request.messages, _detector.partial_text,
                                     provider_name=provider_name, target_model=target_model,
                                     delivered_chars=getattr(_detector, "tool_call_chars", 0),
                                 )
-                                if not _held_raw_done:
+                                if not _held_raw_done and not stats.get("error"):
                                     _held_raw_done.append(b"data: [DONE]\n\n")
                             except Exception as _th_ce:
                                 print(f"[SameLeafThoughtSplice] continuation failed (fail-open): {_th_ce}", flush=True)
@@ -5136,9 +5278,23 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             _emit.mark_emitted(_hef)
                             yield _hef
                         _held_raw_empty_finish.clear()
-                    for _hd in _held_raw_done:
-                        yield _hd
+                    if not stats.get("error"):
+                        for _hd in _held_raw_done:
+                            yield _hd
+                        _held_raw_done.clear()
+                if stats.get("error") and _held_post_content_errors:
                     _held_raw_done.clear()
+                    try:
+                        if client_wants_anthropic:
+                            for _tf in _anthropic_terminal_error_frames(str(stats["error"]), target_model):
+                                yield _tf
+                        else:
+                            yield _held_post_content_errors[-1]
+                            yield b"data: [DONE]\n\n"
+                    except Exception:
+                        pass
+                    _held_post_content_errors.clear()
+                    return
                 # Deadline-ladder terminal: pump returned after post-emission
                 # expiry or after ladder exhaustion. Emit error+[DONE].
                 if isinstance(stats.get("error"), str) and (
@@ -5687,6 +5843,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         yield b"event: message_stop\ndata: {\"type\": \"message_stop\"}\n\n"
                         return
 
+                    _held_ae_post_errors: list[bytes] = []
+
                     async def _raw_ok():
                         nonlocal buffer, resp
                         _codex_overload_attempt = 0
@@ -5860,6 +6018,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                             stats["status"] = 499
                                         break
                                     _codex_chunk_has_output = False
+                                    _ae_chunk_had_post_err = False
                                     try:
                                         text_chunk = _utf8_dec.decode(chunk)
                                         if stats["ttft"] == 0.0 and provider_name != "codex":
@@ -5929,10 +6088,15 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                                                         {"chain": active_chain, "idx": (_retry_state["idx"] + 1) if _retry_state else 1, "cache_bp": _cache_breakpoints, "original_model": original_model, "deadline": _chain_deadline},
                                                                     ),
                                                                 )
+                                                            if (_detector.partial_text or "").strip():
+                                                                _flag_post_content_explicit_sse_failure(stats, _emit)
+                                                                _ae_chunk_had_post_err = True
                                                         else:
                                                             # REQ-1 (P0, 2026-10-30): post-content explicit
-                                                            # failure — same-provider continuation only.
+                                                            # failure — withhold raw error frame until
+                                                            # same-provider continuation attempts recovery.
                                                             _flag_post_content_explicit_sse_failure(stats, _emit)
+                                                            _ae_chunk_had_post_err = True
                                                     _inl_ae = _detect_inline_upstream_error_from_sse_event(dj) if not _emit.emitted else None
                                                     if _inl_ae is not None:
                                                         _inl_sc, _inl_msg = _inl_ae
@@ -5981,6 +6145,11 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                         pass
                                     if _codex_retry_overload:
                                         break
+                                    if _ae_chunk_had_post_err:
+                                        chunk, _ae_errs = _split_post_content_explicit_error_chunk(chunk)
+                                        _held_ae_post_errors.extend(_ae_errs)
+                                        if not chunk:
+                                            continue
                                     if _is_responses_provider(provider_name, provider_config):
                                         if _codex_chunk_has_output or stats.get("stream_completed") or stats.get("error"):
                                             for _pb in _codex_pre_buf:
@@ -6197,9 +6366,14 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                         # feeding raw OpenAI SSE into a lane whose client output
                                         # is Anthropic SSE would double-count.
                                         async for _cc in _cont_iter:
+                                            _cc_clean, _cc_errs = _split_post_content_explicit_error_chunk(_cc)
+                                            if _cc_errs:
+                                                _held_ae_post_errors.extend(_cc_errs)
+                                            if not _cc_clean:
+                                                continue
                                             _cont_chunks += 1
-                                            _cont_bytes += len(_cc) if _cc else 0
-                                            yield _cc
+                                            _cont_bytes += len(_cc_clean)
+                                            yield _cc_clean
                                     finally:
                                         await _close_agen_shielded(_cont_iter)
                                         await _close_agen_shielded(_cont_resp)
@@ -6207,8 +6381,13 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                     # B2) so the finally-log and the 4xx terminal-frame guard
                                     # report the truth. A failed splice keeps 502 truthfully.
                                     _cont_commit(_cont_chunks, _cont_bytes)
+                                    if not stats.get("error") and stats.get("status") == 200:
+                                        _held_ae_post_errors.clear()
                             except Exception as _ce:
                                 print(f"[AntiStop] continuation failed (fail-open): {_ce}", flush=True)
+                        if stats.get("error") and _held_ae_post_errors:
+                            yield _held_ae_post_errors[-1]
+                            _held_ae_post_errors.clear()
 
                     # BUG A gate: rescue text-form tool calls only when the
                     # request declared tools. Fail-open: any doubt -> False.
@@ -6943,6 +7122,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                             stats["error"] = stats["error"] or "client_disconnected"
                                             stats["status"] = 499
                                         break
+                                    _gem_chunk_had_post_err = False
                                     try:
                                         _c = _raw_utf8_dec.decode(chunk)
                                         if stats["ttft"] == 0.0 and provider_name != "codex":
@@ -7021,8 +7201,10 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                                     _raise_gemini_combo_fallback(_rf_sc, _rf_msg, _emit)
                                                 else:
                                                     # REQ-1 (P0, 2026-10-30): post-content explicit
-                                                    # failure — same-provider continuation only.
+                                                    # failure — withhold raw error frame from the
+                                                    # Gemini drain queue until continuation runs.
                                                     _flag_post_content_explicit_sse_failure(stats, _emit)
+                                                    _gem_chunk_had_post_err = True
                                             _inl_gem = _detect_inline_upstream_error_from_sse_event(dj) if not _emit.emitted else None
                                             if _inl_gem is not None:
                                                 _inl_sc, _inl_msg = _inl_gem
@@ -7059,6 +7241,10 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                         pass
                                     if _codex_retry_overload:
                                         break
+                                    if _gem_chunk_had_post_err:
+                                        chunk, _ = _split_post_content_explicit_error_chunk(chunk)
+                                        if not chunk:
+                                            continue
                                     if (
                                         isinstance(stats.get("error"), str)
                                         and stats["error"].startswith("inline_upstream_error:")
@@ -7091,6 +7277,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                             _codex_pre_buf.clear()
                             break
 
+                    _normalizer = None
                     if _is_responses_provider(provider_name, provider_config):
                         # Codex upstream speaks Responses SSE (event:/data: pairs, no [DONE]).
                         # Convert to OpenAI chat.completion.chunk SSE before the drain loop's
@@ -7165,9 +7352,12 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                         # the outer pump (the asyncio.Queue drain ~L12593), so
                                         # feeding raw upstream frames here would double-count.
                                         async for _cc in _cont_src:
+                                            _cc_clean, _ = _split_post_content_explicit_error_chunk(_cc)
+                                            if not _cc_clean:
+                                                continue
                                             _cont_chunks += 1
-                                            _cont_bytes += len(_cc) if _cc else 0
-                                            yield _cc
+                                            _cont_bytes += len(_cc_clean)
+                                            yield _cc_clean
                                     finally:
                                         await _close_agen_shielded(_cont_src)
                                         if _cont_raw is not _cont_src:
@@ -7715,6 +7905,45 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         return
 
                     # FEL v7.0: final pre-commit refusal / content_filter check for buffered output (zero leaf benching).
+                    if _is_anthropic_fmt:
+                        _gem_cf = bool(
+                            state.get("sawContentFilter")
+                            or (_normalizer is not None and _normalizer.last_finish_reason == "content_filter")
+                        )
+                        if (
+                            _gem_cf
+                            and not emitted_model_data
+                            and _chain_budget_remaining() > 0
+                        ):
+                            _kwaf_gm_st = _try_build_kiro_auto_waf_retry_state(
+                                provider_name=provider_name,
+                                target_model=target_model,
+                                config=config,
+                                retry_state=_retry_state,
+                                active_chain=active_chain,
+                                combo_thinking_override=combo_thinking_override,
+                                cache_bp=_cache_breakpoints,
+                                original_model=original_model,
+                                chain_deadline=_chain_deadline,
+                                was_kiro_before=_was_kiro_before_dispatch,
+                                skip_kiro_guard=_skip_kiro_guard,
+                                stop_reason="content_filter",
+                                message_id=(_normalizer.upstream_message_id if _normalizer is not None else ""),
+                                saw_signature_delta=bool(_normalizer is not None and _normalizer.saw_signature_delta),
+                                signature_len=(_normalizer.signature_chars if _normalizer is not None else 0),
+                            )
+                            if _kwaf_gm_st is not None:
+                                raise _ComboFallbackNeeded(400, "kiro_auto_waf_retry", _kwaf_gm_st, skip_mark_failed=True)
+                        if _normalizer is not None:
+                            observe_upstream_backend_signal(
+                                provider_name,
+                                target_model,
+                                message_id=_normalizer.upstream_message_id,
+                                saw_signature_delta=_normalizer.saw_signature_delta,
+                                signature_len=_normalizer.signature_chars,
+                                stop_reason=("content_filter" if _gem_cf else _normalizer.last_finish_reason),
+                                was_sanitized=_was_kiro_before_dispatch,
+                            )
                     if not emitted_model_data:
                         _g_eof_ref, _g_eof_rsn = detect_upstream_refusal(
                             _precommit_vis_text_acc,
@@ -8456,6 +8685,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         yield b"data: [DONE]\n\n"
                         return
 
+                    _held_a2o_post_errors: list[bytes] = []
+
                     async def _raw_anthropic_ok():
                         nonlocal buffer, resp
                         # 2026-10-02 idle-parity mirror (BUG A class, Gemini
@@ -8660,6 +8891,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                         stats["error"] = stats["error"] or "client_disconnected"
                                         stats["status"] = 499
                                     break
+                                _a2o_chunk_had_post_err = False
                                 try:
                                     text_chunk = _utf8_dec.decode(chunk)
                                     if stats["ttft"] == 0.0:
@@ -8695,6 +8927,7 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                                     stats["status"] = _exp_a2o_sc
                                                     stats["error"] = _exp_a2o_msg
                                                     _flag_post_content_explicit_sse_failure(stats, _emit)
+                                                    _a2o_chunk_had_post_err = True
                                                 elif _exp_a2o is not None and not _emit.emitted:
                                                     _exp_a2o_sc, _exp_a2o_msg = _exp_a2o
                                                     stats["status"] = _exp_a2o_sc
@@ -8770,6 +9003,11 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                     raise
                                 except Exception:
                                     pass
+                                if _a2o_chunk_had_post_err:
+                                    chunk, _a2o_errs = _split_post_content_explicit_error_chunk(chunk)
+                                    _held_a2o_post_errors.extend(_a2o_errs)
+                                    if not chunk:
+                                        continue
                                 # BUG M (2026-09-27): keepalive/comment-only chunk
                                 # (": PING\n\n") must not commit the transcript.
                                 for _go in _gate_a2o_chunk(chunk):
@@ -8946,10 +9184,84 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         tools_in_request=_a2o_has_tools,
                         post_block_ping_idle_s=_kiro_ping_idle_seconds(config, provider_name, target_model),
                         tool_choice_required=_a2o_req_tc,
+                        passthrough_keepalives=True,
                     )
+
+                    def _is_empty_delta_finish_chunk(raw_chunk: Any) -> bool:
+                        if not isinstance(raw_chunk, (bytes, bytearray)):
+                            return False
+                        s = bytes(raw_chunk).strip()
+                        if not s.startswith(b"data:") or b"\ndata:" in s:
+                            return False
+                        payload_b = s[5:].lstrip()
+                        if not payload_b or payload_b == b"[DONE]":
+                            return False
+                        try:
+                            obj = json.loads(payload_b.decode("utf-8", errors="replace"))
+                        except Exception:
+                            return False
+                        if not isinstance(obj, dict) or obj.get("error"):
+                            return False
+                        choices = obj.get("choices")
+                        if not isinstance(choices, list) or len(choices) != 1 or not isinstance(choices[0], dict):
+                            return False
+                        ch0 = choices[0]
+                        if not ch0.get("finish_reason"):
+                            return False
+                        d0 = ch0.get("delta")
+                        if not isinstance(d0, dict):
+                            return True
+                        return not (
+                            d0.get("content")
+                            or d0.get("reasoning_content")
+                            or d0.get("reasoning")
+                            or d0.get("tool_calls")
+                            or d0.get("function_call")
+                        )
+
+                    def _build_a2o_thought_recovery_payload(orig_payload: Any, thought_digest: str) -> Optional[dict]:
+                        if not isinstance(orig_payload, dict):
+                            return None
+                        raw_msgs = orig_payload.get("messages")
+                        if not isinstance(raw_msgs, list) or not raw_msgs:
+                            return None
+                        rec_payload = dict(orig_payload)
+                        rec_msgs = list(raw_msgs)
+                        if thought_digest:
+                            nudge_txt = (
+                                f"[Prior reasoning completed: {thought_digest} "
+                                "— proceed directly with the concrete tool call or visible response without repeating prior reasoning.]"
+                            )
+                        else:
+                            nudge_txt = (
+                                "[Prior reasoning stream ended before emitting output — "
+                                "proceed directly with the concrete tool call or visible response now.]"
+                            )
+                        last_msg = rec_msgs[-1]
+                        if isinstance(last_msg, dict) and last_msg.get("role") == "user":
+                            # Append after existing user blocks so strict Anthropic user/assistant
+                            # alternation AND upstream prefix cache_control breakpoints stay 100% intact.
+                            patched_last = dict(last_msg)
+                            last_content = patched_last.get("content")
+                            if isinstance(last_content, list):
+                                patched_blocks = list(last_content)
+                                patched_blocks.append({"type": "text", "text": f"\n\n{nudge_txt}"})
+                                patched_last["content"] = patched_blocks
+                            elif isinstance(last_content, str):
+                                patched_last["content"] = f"{last_content}\n\n{nudge_txt}"
+                            else:
+                                patched_last["content"] = [{"type": "text", "text": nudge_txt}]
+                            rec_msgs[-1] = patched_last
+                        else:
+                            rec_msgs.append({"role": "user", "content": nudge_txt})
+                        rec_payload["messages"] = rec_msgs
+                        rec_payload["stream"] = True
+                        return rec_payload
+
                     async def _a2o_openai_chain():
                         _saw_done_a2o = False
                         _held_done_a2o = None
+                        _held_finish_a2o = None
                         _a2o_raw_gen = _raw_anthropic_ok()
                         _a2o_norm_gen = normalizer.convert_anthropic_to_openai(_a2o_raw_gen)
                         try:
@@ -8958,11 +9270,58 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                     _saw_done_a2o = True
                                     _held_done_a2o = _c
                                     continue
+                                if _is_empty_delta_finish_chunk(_c):
+                                    _held_finish_a2o = _c
+                                    continue
                                 yield _c
                         finally:
                             await _close_agen_shielded(_a2o_norm_gen)
                             await _close_agen_shielded(_a2o_raw_gen)
-                        if should_splice_continuation(
+
+                        _has_deliverable_a2o = bool(
+                            normalizer.saw_visible_text
+                            or normalizer.saw_tool_use
+                            or _detector_has_visible_body(_detector)
+                            or getattr(_detector, "tool_call_chars", 0) > 0
+                        )
+
+                        if (
+                            not _has_deliverable_a2o
+                            and normalizer.last_finish_reason == "content_filter"
+                            and not emitted_model_data
+                            and _chain_budget_remaining() > 0
+                        ):
+                            _kwaf_a2o_st = _try_build_kiro_auto_waf_retry_state(
+                                provider_name=provider_name,
+                                target_model=target_model,
+                                config=config,
+                                retry_state=_retry_state,
+                                active_chain=active_chain,
+                                combo_thinking_override=combo_thinking_override,
+                                cache_bp=_cache_breakpoints,
+                                original_model=original_model,
+                                chain_deadline=_chain_deadline,
+                                was_kiro_before=_was_kiro_before_dispatch,
+                                skip_kiro_guard=_skip_kiro_guard,
+                                stop_reason="content_filter",
+                                message_id=normalizer.upstream_message_id,
+                                saw_signature_delta=normalizer.saw_signature_delta,
+                                signature_len=normalizer.signature_chars,
+                            )
+                            if _kwaf_a2o_st is not None:
+                                raise _ComboFallbackNeeded(400, "kiro_auto_waf_retry", _kwaf_a2o_st, skip_mark_failed=True)
+
+                        observe_upstream_backend_signal(
+                            provider_name,
+                            target_model,
+                            message_id=normalizer.upstream_message_id,
+                            saw_signature_delta=normalizer.saw_signature_delta,
+                            signature_len=normalizer.signature_chars,
+                            stop_reason=normalizer.last_finish_reason,
+                            was_sanitized=_was_kiro_before_dispatch,
+                        )
+
+                        if _has_deliverable_a2o and should_splice_continuation(
                             truncated=_detector.truncated,
                             transport_died_partial=stats.get(TRANSPORT_DIED_PARTIAL_FLAG),
                             partial_text=_detector.partial_text,
@@ -8994,26 +9353,35 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                             tools_in_request=_a2o_has_tools,
                                             post_block_ping_idle_s=_kiro_ping_idle_seconds(config, provider_name, target_model),
                                             tool_choice_required=_a2o_req_tc,
+                                            passthrough_keepalives=True,
                                         )
                                         _cont_src = _cont_norm.convert_anthropic_to_openai(_cont_raw)
                                         async for _cc in _cont_src:
-                                            _detector.feed(_cc)
+                                            _cc_clean, _cc_errs = _split_post_content_explicit_error_chunk(_cc)
+                                            if _cc_errs:
+                                                _held_a2o_post_errors.extend(_cc_errs)
+                                            if not _cc_clean:
+                                                continue
+                                            _detector.feed(_cc_clean)
                                             _cont_chunks += 1
-                                            _cont_bytes += len(_cc) if _cc else 0
-                                            yield _cc
+                                            _cont_bytes += len(_cc_clean)
+                                            yield _cc_clean
                                         _saw_done_a2o = False
+                                        _held_finish_a2o = None
                                     finally:
                                         await _close_agen_shielded(_cont_src)
                                         await _close_agen_shielded(_cont_raw)
                                         await _close_agen_shielded(_cont_resp)
                                     _cont_commit(_cont_chunks, _cont_bytes)
+                                    if not stats.get("error") and stats.get("status") == 200:
+                                        _held_a2o_post_errors.clear()
                             except Exception as _ce:
                                 print(f"[AntiStop] a2o continuation failed (fail-open): {_ce}", flush=True)
+
                         if (
-                            stats.get("status") == 200
-                            and not stats.get("error")
-                            and not _detector_has_visible_body(_detector)
-                            and getattr(_detector, "tool_call_chars", 0) == 0
+                            not _has_deliverable_a2o
+                            and stats.get("status") != 499
+                            and stats.get("error") != "client_disconnected"
                             and not _is_empty_output_exempt(target_model)
                         ):
                             _a2o_zero_next = (_retry_state["idx"] + 1) if _retry_state else 1
@@ -9033,7 +9401,162 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                         "deadline": _chain_deadline,
                                     },
                                 )
-                                raise _ComboFallbackNeeded(504, "thought_only_or_zero_body_output", _a2o_zero_st)
+                                raise _ComboFallbackNeeded(
+                                    int(stats.get("status") if int(stats.get("status") or 200) >= 400 else 504),
+                                    str(stats.get("error") or "thought_only_or_zero_body_output"),
+                                    _a2o_zero_st,
+                                )
+
+                            # Post-thought-flush 1-shot in-stream recovery: ONLY reasoning_content
+                            # (thinking) was streamed so far (zero visible text, zero tool_calls,
+                            # and finish_reason was held). Recover seamlessly inside the open stream
+                            # unless Upstream emitted an explicit 4xx SSE refusal/policy error or
+                            # transport-death retry is opted out via combo_infinite_retry=false.
+                            _had_err_before_rec = bool(stats.get("error")) or normalizer.error_seen
+                            _err_status_before_rec = int(stats.get("status") or 200)
+                            _allow_thought_rec = (
+                                not _cont_state.get("thought_rec_used")
+                                and _chain_budget_remaining() > 5.0
+                                and not normalizer.error_seen
+                                and (
+                                    not _had_err_before_rec
+                                    or (
+                                        _combo_infinite_retry_enabled(config)
+                                        and (_err_status_before_rec >= 500 or _err_status_before_rec in (200, 408, 429))
+                                    )
+                                )
+                            )
+                            if _allow_thought_rec:
+                                _cont_state["thought_rec_used"] = True
+                                _rec_payload = _build_a2o_thought_recovery_payload(
+                                    upstream_payload, normalizer.thinking_digest
+                                )
+                                if _rec_payload is not None:
+                                    _pre_rec_err = stats.get("error")
+                                    _pre_rec_status = stats.get("status", 200)
+                                    print(
+                                        f"[A2OThoughtRecovery] '{model}' {provider_name}/{target_model} "
+                                        f"ended after thinking-only (status={_pre_rec_status}, err={_pre_rec_err or '-'}) "
+                                        f"— splicing 1-shot deliverable recovery",
+                                        flush=True,
+                                    )
+                                    yield b": keepalive\n\n"
+                                    if _pre_rec_err and _should_serialize_kiro_single_key(config, provider_name, target_model):
+                                        # Let upstream Kiro release its 1-stream-per-account lock before re-dialing.
+                                        await asyncio.sleep(2.0)
+                                        yield b": keepalive\n\n"
+                                    stats["status"] = 200
+                                    stats["error"] = None
+                                    stats.pop(TRANSPORT_DIED_PARTIAL_FLAG, None)
+                                    _rec_open_task = None
+                                    _rec_resp = None
+                                    _rec_raw = None
+                                    _rec_src = None
+                                    try:
+                                        _rec_open_task = asyncio.create_task(
+                                            _open_continuation_with_retry(
+                                                _send_stream_with_thinking_fallback,
+                                                _build_req,
+                                                _rec_payload,
+                                                "a2o-thought-rec",
+                                            )
+                                        )
+                                        while True:
+                                            _r_done, _ = await asyncio.wait(
+                                                {_rec_open_task},
+                                                timeout=GEMINI_EGRESS_KEEPALIVE_INTERVAL,
+                                            )
+                                            if _rec_open_task in _r_done:
+                                                break
+                                            yield b": keepalive\n\n"
+                                        _rec_resp = _rec_open_task.result()
+                                        _rec_open_task = None
+                                        _rec_raw = _transport_guarded(
+                                            _pump(_rec_resp.aiter_raw(), _emit, _attempt, "a2o-thought-rec"),
+                                            stats,
+                                            _emit,
+                                        )
+                                        _rec_norm = StreamNormalizer(
+                                            "anthropic_sse",
+                                            "openai_sse",
+                                            model_name=target_model or "bsl-routed",
+                                            tools_in_request=_a2o_has_tools,
+                                            post_block_ping_idle_s=_kiro_ping_idle_seconds(config, provider_name, target_model),
+                                            tool_choice_required=_a2o_req_tc,
+                                            passthrough_keepalives=True,
+                                        )
+                                        _rec_src = _rec_norm.convert_anthropic_to_openai(_rec_raw)
+                                        _rec_held_finish = None
+                                        async for _rc in _rec_src:
+                                            if isinstance(_rc, (bytes, bytearray)) and _rc.strip() == b"data: [DONE]":
+                                                _saw_done_a2o = True
+                                                _held_done_a2o = _rc
+                                                continue
+                                            if _is_empty_delta_finish_chunk(_rc):
+                                                _rec_held_finish = _rc
+                                                continue
+                                            _rc_clean, _rc_errs = _split_post_content_explicit_error_chunk(_rc)
+                                            if _rc_errs:
+                                                _held_a2o_post_errors.extend(_rc_errs)
+                                            if not _rc_clean:
+                                                continue
+                                            _detector.feed(_rc_clean)
+                                            yield _rc_clean
+                                        _has_deliverable_a2o = bool(
+                                            _rec_norm.saw_visible_text
+                                            or _rec_norm.saw_tool_use
+                                            or _detector_has_visible_body(_detector)
+                                            or getattr(_detector, "tool_call_chars", 0) > 0
+                                        )
+                                        if _has_deliverable_a2o and not stats.get("error"):
+                                            stats["status"] = 200
+                                            stats["error"] = None
+                                            stats.pop(TRANSPORT_DIED_PARTIAL_FLAG, None)
+                                            stats["stream_completed"] = True
+                                            _held_a2o_post_errors.clear()
+                                            _held_finish_a2o = _rec_held_finish
+                                        elif not stats.get("error") and _pre_rec_err:
+                                            stats["status"] = _pre_rec_status
+                                            stats["error"] = _pre_rec_err
+                                    except Exception as _rec_exc:
+                                        print(f"[A2OThoughtRecovery] recovery failed (fail-open): {_rec_exc}", flush=True)
+                                        if not stats.get("error"):
+                                            stats["status"] = _pre_rec_status if _pre_rec_err else 502
+                                            stats["error"] = _pre_rec_err or f"thought_recovery_failed: {_rec_exc}"
+                                    finally:
+                                        if _rec_open_task is not None and not _rec_open_task.done():
+                                            _rec_open_task.cancel()
+                                            try:
+                                                await _rec_open_task
+                                            except BaseException:
+                                                pass
+                                        await _close_agen_shielded(_rec_src)
+                                        await _close_agen_shielded(_rec_raw)
+                                        await _close_agen_shielded(_rec_resp)
+
+                        if stats.get("error") and not normalizer.error_seen:
+                            _held_finish_a2o = None
+                            for _tf in _openai_terminal_error_frames(
+                                str(stats["error"]), target_model, int(stats.get("status") or 502)
+                            ):
+                                yield _tf
+                            _held_a2o_post_errors.clear()
+                            _saw_done_a2o = False
+                        elif (
+                            stats.get("status") == 200
+                            and not stats.get("error")
+                            and not normalizer.error_seen
+                            and not _has_deliverable_a2o
+                            and not _is_empty_output_exempt(target_model)
+                        ):
+                            _held_finish_a2o = None
+                            try:
+                                bench_leaf(
+                                    config, provider_name, target_model, 504,
+                                    "thought_only_or_zero_body_output", 0,
+                                )
+                            except Exception:
+                                pass
                             from app.compat.adapters.gemini import BSL_NO_OUTPUT_NOTICE as _A2O_NO_OUT_NOTICE
                             _a2o_notice_chunk = {
                                 "id": f"chatcmpl-bsl-notice-{int(time.time() * 1000)}",
@@ -9049,6 +9572,8 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                                 ],
                             }
                             yield f"data: {json.dumps(_a2o_notice_chunk)}\n\n".encode("utf-8")
+                        if _held_finish_a2o is not None:
+                            yield _held_finish_a2o
                         if _saw_done_a2o and _held_done_a2o is not None:
                             yield _held_done_a2o
 
@@ -10217,6 +10742,54 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                 except Exception:
                     _response_json = {}
 
+                if _is_anthropic_fmt and isinstance(_response_json, dict):
+                    _ns_mid = str(_response_json.get("id") or "")
+                    _ns_sr = str(_response_json.get("stop_reason") or "")
+                    if not _ns_sr and isinstance(_response_json.get("choices"), list) and _response_json["choices"]:
+                        _c0_ns = _response_json["choices"][0]
+                        if isinstance(_c0_ns, dict):
+                            _ns_sr = str(_c0_ns.get("finish_reason") or "")
+                    _ns_sig_len = 0
+                    for _blk_ns in (_response_json.get("content") if isinstance(_response_json.get("content"), list) else []):
+                        if isinstance(_blk_ns, dict) and isinstance(_blk_ns.get("signature"), str):
+                            _ns_sig_len += len(_blk_ns["signature"])
+                    if _ns_sr.lower() == "content_filter" and _chain_budget_remaining() > 0:
+                        _kwaf_ns200_st = _try_build_kiro_auto_waf_retry_state(
+                            provider_name=provider_name,
+                            target_model=target_model,
+                            config=config,
+                            retry_state=_retry_state,
+                            active_chain=active_chain,
+                            combo_thinking_override=combo_thinking_override,
+                            cache_bp=_cache_breakpoints,
+                            original_model=original_model,
+                            chain_deadline=_chain_deadline,
+                            was_kiro_before=_was_kiro_before_dispatch,
+                            skip_kiro_guard=_skip_kiro_guard,
+                            stop_reason="content_filter",
+                            message_id=_ns_mid,
+                            saw_signature_delta=(_ns_sig_len > 0),
+                            signature_len=_ns_sig_len,
+                        )
+                        if _kwaf_ns200_st is not None:
+                            _release_kiro_ns_lock()
+                            return await _hook("_process_chat_completion", _process_chat_completion)(
+                                body,
+                                client_wants_anthropic,
+                                client_wants_gemini,
+                                _retry_state=_kwaf_ns200_st,
+                                request=request,
+                            )
+                    observe_upstream_backend_signal(
+                        provider_name,
+                        target_model,
+                        message_id=_ns_mid,
+                        saw_signature_delta=(_ns_sig_len > 0),
+                        signature_len=_ns_sig_len,
+                        stop_reason=_ns_sr,
+                        was_sanitized=_was_kiro_before_dispatch,
+                    )
+
                 # ── Response Guard (default-OFF via tools.response_guard) ──
                 # Provider-injection scan on the assembled non-stream response.
                 # log_only: READ-ONLY telemetry, emits ONE guard_event, never
@@ -10396,6 +10969,33 @@ async def _process_chat_completion_pass(body: dict, client_wants_anthropic: bool
                         {"error": error_msg or "upstream_499"},
                         error_msg or "upstream_499",
                     )
+                if _is_anthropic_fmt and _chain_budget_remaining() > 0:
+                    _kwaf_ns_st = _try_build_kiro_auto_waf_retry_state(
+                        provider_name=provider_name,
+                        target_model=target_model,
+                        config=config,
+                        retry_state=_retry_state,
+                        active_chain=active_chain,
+                        combo_thinking_override=combo_thinking_override,
+                        cache_bp=_cache_breakpoints,
+                        original_model=original_model,
+                        chain_deadline=_chain_deadline,
+                        was_kiro_before=_was_kiro_before_dispatch,
+                        skip_kiro_guard=_skip_kiro_guard,
+                        status_code=resp.status_code,
+                        err_text=resp.text[:1000],
+                    )
+                    if _kwaf_ns_st is not None:
+                        if await _is_request_disconnected(request):
+                            return Response(status_code=499)
+                        _release_kiro_ns_lock()
+                        return await _hook("_process_chat_completion", _process_chat_completion)(
+                            body,
+                            client_wants_anthropic,
+                            client_wants_gemini,
+                            _retry_state=_kwaf_ns_st,
+                            request=request,
+                        )
                 if is_http_or_sse_classifier_refusal(resp.status_code, resp.text[:1000]):
                     _log_upstream_http_error_forensics(
                         resp.status_code, provider_name, target_model,

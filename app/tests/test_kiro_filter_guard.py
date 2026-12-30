@@ -100,7 +100,8 @@ def test_scope_only_listed_providers():
     kg.apply_kiro_egress_guards(p_pix4k, "pix4k", "claude-opus-5.5", CFG)
     kg.apply_kiro_egress_guards(p_other, "openai", "gpt-4o", CFG)
     assert not BAD.search(p_kiro["messages"][0]["content"])
-    assert not BAD.search(p_pix4k["messages"][0]["content"])
+    # pix4k migrated from Kiro/AWS to direct Anthropic Claude API -> tags preserved verbatim
+    assert BAD.search(p_pix4k["messages"][0]["content"])
     assert BAD.search(p_other["messages"][0]["content"])
 
 
@@ -242,3 +243,97 @@ def test_contract_tag_and_thinking_header_rewritten():
 def test_source_file_has_no_literal_trigger():
     import inspect
     assert not BAD.search(inspect.getsource(kg))
+
+
+def test_auto_upstream_backend_detects_claude_api_and_kiro_transitions(monkeypatch):
+    kg.reset_auto_backend_cache()
+    try:
+        cfg_auto = {
+            "providers": {
+                "pix4k": {
+                    "type": "custom",
+                    "format": "anthropic",
+                    "upstream_backend": "auto",
+                    "connections": [{"base_url": "https://kiro.pix4k.com", "enabled": True}],
+                    "models": [{"id": "claude-opus-5.6", "enabled": True}],
+                }
+            },
+            "tools": {},
+        }
+        # 1. Cold-start in `auto` mode defaults optimistically to Claude API (ignores legacy kiro.pix4k.com URL)
+        assert kg.resolve_backend_mode("pix4k", "claude-opus-5.6", cfg_auto) == "auto"
+        assert kg.is_kiro_target("pix4k", "claude-opus-5.6", cfg_auto) is False
+        assert kg.max_input_tokens_for("pix4k", cfg_auto, target_model="claude-opus-5.6") is None
+
+        # 2. Observing official Anthropic msg_01 ULID + native signature_delta confirms `claude_api`
+        verdict = kg.observe_upstream_backend_signal(
+            "pix4k",
+            "claude-opus-5.6",
+            message_id="msg_019xyzAbCdEfGhIjKlMnOpQr",
+            saw_signature_delta=True,
+            signature_len=256,
+            stop_reason="end_turn",
+        )
+        assert verdict == "claude_api"
+        assert kg.is_kiro_target("pix4k", "claude-opus-5.6", cfg_auto) is False
+        p_claude = {"messages": [{"role": "user", "content": "In " + tag() + " plan"}]}
+        kg.apply_kiro_egress_guards(p_claude, "pix4k", "claude-opus-5.6", cfg_auto)
+        assert BAD.search(p_claude["messages"][0]["content"])  # untouched
+
+        # 3. Relay switches upstream back to Kiro -> WAF content_filter hit flips immediately to `kiro`
+        verdict_kiro = kg.observe_upstream_backend_signal(
+            "pix4k",
+            "claude-opus-5.6",
+            stop_reason="content_filter",
+        )
+        assert verdict_kiro == "kiro"
+        assert kg.is_kiro_target("pix4k", "claude-opus-5.6", cfg_auto) is True
+        assert kg.is_kiro_target("pix4k", "claude-opus-5.5", cfg_auto) is True  # provider-wide fallback
+        assert kg.max_input_tokens_for("pix4k", cfg_auto, target_model="claude-opus-5.6") == kg.DEFAULT_KIRO_MAX_INPUT_TOKENS
+
+        p_kiro_now = {"messages": [{"role": "user", "content": "In " + tag() + " plan"}]}
+        kg.apply_kiro_egress_guards(p_kiro_now, "pix4k", "claude-opus-5.6", cfg_auto)
+        assert not BAD.search(p_kiro_now["messages"][0]["content"])
+
+        # 4. Anti-ping-pong: a sanitized request succeeding WITHOUT cryptographic signature_delta
+        # MUST NOT prematurely clear `kiro` while still on Kiro!
+        verdict_still_kiro = kg.observe_upstream_backend_signal(
+            "pix4k",
+            "claude-opus-5.6",
+            message_id="msg_01FakeProxySynthesizedId",
+            saw_signature_delta=False,
+            stop_reason="end_turn",
+            was_sanitized=True,
+        )
+        assert verdict_still_kiro == "kiro"
+        assert kg.is_kiro_target("pix4k", "claude-opus-5.6", cfg_auto) is True
+
+        # 5. Relay switches from Kiro back to genuine Claude API -> native cryptographic signature_delta
+        # immediately flips back to `claude_api` ahead of TTL!
+        verdict_back_to_claude = kg.observe_upstream_backend_signal(
+            "pix4k",
+            "claude-opus-5.6",
+            message_id="msg_01GenuineAnthropicUlid999",
+            saw_signature_delta=True,
+            signature_len=312,
+            stop_reason="tool_use",
+            was_sanitized=True,
+        )
+        assert verdict_back_to_claude == "claude_api"
+        assert kg.is_kiro_target("pix4k", "claude-opus-5.6", cfg_auto) is False
+
+        # 6. TTL expiry also clears a stale `kiro` latch when thinking/signatures are disabled
+        kg.observe_upstream_backend_signal("pix4k", "claude-opus-5.6", status_code=400, error_text="Output blocked by content filtering policy")
+        assert kg.is_kiro_target("pix4k", "claude-opus-5.6", cfg_auto) is True
+        base_now = kg.time.monotonic()
+        monkeypatch.setattr(kg.time, "monotonic", lambda: base_now + kg.AUTO_KIRO_DETECTION_TTL_S + 5.0)
+        assert kg.is_kiro_target("pix4k", "claude-opus-5.6", cfg_auto) is False
+
+        # 7. Explicit mode overrides (`upstream_backend: kiro` and `upstream_backend: claude_api`)
+        cfg_forced_kiro = {"providers": {"pix4k": {"upstream_backend": "kiro"}}, "tools": {}}
+        cfg_forced_claude = {"providers": {"pix4k": {"upstream_backend": "claude_api"}}, "tools": {}}
+        assert kg.is_kiro_target("pix4k", "claude-opus-5.6", cfg_forced_kiro) is True
+        kg.observe_upstream_backend_signal("pix4k", "claude-opus-5.6", stop_reason="content_filter")
+        assert kg.is_kiro_target("pix4k", "claude-opus-5.6", cfg_forced_claude) is False
+    finally:
+        kg.reset_auto_backend_cache()

@@ -32,10 +32,17 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspa
 
 from app.compat.families import resolve_thinking
 
-# Values Alibaba publishes for qwen3.8-max. Anything else is out-of-contract.
+# Values Alibaba publishes for qwen3.8-max and qwen4-max. Anything else is out-of-contract.
 V38_VALID = {"low", "medium", "xhigh"}
+V4_VALID = {"low", "high", "xhigh"}
 
 # Real ids drawn from config.yaml so these tests track shipped routes.
+V4_ROUTES = [
+    "qwen-free/qwen4-max",
+    "anyrouter-dev/qwen/qwen4-max",
+    "aihubmix/coding-qwen4-max-preview",
+    "qwen/qwen-4-max",
+]
 V38_ROUTES = [
     "qwencoder/qwen3.8-max",
     "vsllm-gpt/qwen3.8-max",
@@ -388,3 +395,58 @@ def test_provenance_recorded_for_every_setting():
         _out, prov = resolve_thinking(_payload(), "qwencoder/qwen3.8-max", effort)
         assert prov.records, f"effort={effort!r}: no provenance recorded"
         assert all(r.source == "families/qwen.py" for r in prov.records)
+
+
+# ─────────────────────────────────────────────────────────────────────
+# Qwen4-Max — enable_thinking + reasoning_effort {low, high, xhigh} (default high)
+# ─────────────────────────────────────────────────────────────────────
+
+@pytest.mark.parametrize("f_val", V4_ROUTES)
+@pytest.mark.parametrize("effort", ["low", "high", "xhigh"])
+def test_v4_published_values_pass_through(f_val, effort):
+    """Every value in Qwen4-Max's published enum survives verbatim."""
+    out, _ = resolve_thinking(_payload(), f_val, effort)
+    assert out["enable_thinking"] is True
+    assert out["reasoning_effort"] == effort
+
+
+@pytest.mark.parametrize("f_val", V4_ROUTES)
+@pytest.mark.parametrize("effort", ["high", "max", "minimal", "medium", "low", "xhigh", "enable", "adaptive"])
+def test_v4_never_emits_an_unpublished_value(f_val, effort):
+    out, _ = resolve_thinking(_payload(), f_val, effort)
+    sent = out.get("reasoning_effort")
+    assert sent is None or sent in V4_VALID, (
+        f"{f_val} effort={effort!r}: sent reasoning_effort={sent!r}, not in {sorted(V4_VALID)}"
+    )
+
+
+@pytest.mark.parametrize("f_val", V4_ROUTES)
+@pytest.mark.parametrize("effort,expected", [
+    ("minimal", "low"),
+    ("medium", "high"),
+    ("max", "xhigh"),
+])
+def test_v4_out_of_enum_clamping(f_val, effort, expected):
+    out, _ = resolve_thinking(_payload(), f_val, effort)
+    assert out["enable_thinking"] is True
+    assert out["reasoning_effort"] == expected
+
+
+@pytest.mark.parametrize("f_val", V4_ROUTES)
+def test_v4_off_disables_thinking(f_val):
+    out, _ = resolve_thinking(_payload(), f_val, "off")
+    assert out.get("enable_thinking") is False
+    assert "reasoning_effort" not in out
+
+
+@pytest.mark.parametrize("f_val", V4_ROUTES)
+def test_v4_client_medium_clamped_to_high_when_auto(f_val):
+    out, _ = resolve_thinking(_payload(reasoning_effort="medium"), f_val, "auto")
+    assert out["reasoning_effort"] == "high"
+
+
+def test_v4_max_tokens_cap_contract_lookup():
+    from app.compat.families import matches_contract
+
+    for f_val in V4_ROUTES:
+        assert matches_contract(f_val, "qwen")

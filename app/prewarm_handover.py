@@ -219,8 +219,10 @@ def main() -> None:
         child_env["BSL_SUPERVISED"] = "1"
         child_env["PYTHONIOENCODING"] = "utf-8"
         child_env["PYTHONUNBUFFERED"] = "1"
+        _venv_py = os.path.join(ROUTER_DIR, ".venv", "Scripts", "python.exe")
+        _py_exe = _venv_py if os.path.isfile(_venv_py) else sys.executable
         child_cmd = [
-            sys.executable,
+            _py_exe,
             os.path.abspath(__file__),
             "--old-pid",
             str(args.old_pid),

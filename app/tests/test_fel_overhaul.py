@@ -326,7 +326,7 @@ def test_observability_note_fel_context_backfills_committed_row(tmp_path):
         matching = [e for e in page["entries"] if e.get("model") == "glm-5.1"]
         assert matching
         row = matching[0]
-        assert row["refusal_class"] == "recovered"
+        assert row["refusal_class"] == "1"
         assert row["fel"] == "cn"
         summary = obs.query_usage_summary()
         assert summary["fel"]["recovered"] >= 1

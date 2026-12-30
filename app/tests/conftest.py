@@ -82,6 +82,7 @@ os.environ["BSL_CONFIG_PATH"] = _TEST_CONFIG_PATH
 # isolated tmp_path get their own sibling bsl_state.db automatically.
 os.environ.pop("BSL_STATE_DB_PATH", None)
 os.environ["BSL_TEST_ISOLATION"] = "1"
+os.environ.setdefault("BSL_AUTH_BUCKET_INTERVAL", "0")
 
 import app.error_prevention as ep  # noqa: E402
 import app.main as main  # noqa: E402

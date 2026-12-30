@@ -390,7 +390,16 @@ class BSLRouterMitm:
             if selector.startswith(prefix):
                 selector = selector[len(prefix):]
                 break
-        for entry in self.config.get("antigravity_integration", {}).get("custom_models", []):
+        # Guard: antigravity_integration / custom_models may hold a malformed
+        # shape (bare string, None). Iterating a string yields characters with
+        # no .get(); skip non-dict sections/entries instead of crashing MITM.
+        _integration = self.config.get("antigravity_integration", {}) or {}
+        if not isinstance(_integration, dict):
+            _integration = {}
+        _custom_models = _integration.get("custom_models", []) or []
+        for entry in (_custom_models if isinstance(_custom_models, list) else []):
+            if not isinstance(entry, dict):
+                continue
             if not entry.get("enabled", True):
                 continue
             keys = {str(entry.get(k, "")) for k in ("target", "slug", "display_name")}
@@ -398,12 +407,21 @@ class BSLRouterMitm:
             if type(index) is int:
                 keys.update((f"MODEL_PLACEHOLDER_M{index}", str(1000 + index)))
             if selector and selector in keys:
-                return entry["target"]
+                _target = entry.get("target")
+                if _target:
+                    return _target
         model_id = str(model_id)
+        # Guard: antigravity_integration / mappings may be malformed (bare
+        # string, None, list, non-string keys). Normalise to a dict with str
+        # keys so the case-fold and suffix-strip passes below cannot raise.
+        _integration = self.config.get("antigravity_integration", {}) or {}
+        if not isinstance(_integration, dict):
+            _integration = {}
+        _mappings = _integration.get("mappings", {}) or {}
         mappings = (
-            self.config
-            .get("antigravity_integration", {})
-            .get("mappings", {})
+            {str(k): v for k, v in _mappings.items() if v}
+            if isinstance(_mappings, dict)
+            else {}
         )
         if not mappings:
             return None

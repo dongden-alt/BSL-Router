@@ -575,10 +575,15 @@ class ErrorPreventionManager:
             self.state[key]['streak'] = 0
             self.state[key]['ban_escalation_count'] = 0
         # Flip the model back on in the config copy we were handed.
-        prov_data = self.config.get('providers', {}).get(provider, {})
-        for m in prov_data.get('models', []):
-            if m.get('id') == model:
-                m['enabled'] = True
+        # Guard: malformed config sections (providers/models holding a bare
+        # string or None) have no .get(); skip them instead of raising
+        # AttributeError inside the manual re-enable path.
+        _providers = self.config.get('providers', {})
+        prov_data = _providers.get(provider, {}) if isinstance(_providers, dict) else {}
+        if isinstance(prov_data, dict):
+            for m in (prov_data.get('models', []) or []):
+                if isinstance(m, dict) and m.get('id') == model:
+                    m['enabled'] = True
         # P0 fix: commit the enable to the LIVE master. self.config.providers is a
         # deep-copied clone (decrypt-on-read), so without this the flip never reaches
         # the running router — it only would have hit disk on a later persist, i.e.
@@ -866,10 +871,14 @@ def record_outcome(
     mgr = ErrorPreventionManager(config)
     if not mgr.enabled:
         return
-    # Treat any token-producing request as a success for ban accounting, even if
-    # a tail read-timeout attached an error_msg while status stayed 200.
-    if (status_code == 200 and not error_msg) or (out_tokens and out_tokens > 0):
+    # Clean 200 (or 200 with delivered tokens) clears prior error streaks.
+    # If upstream crashed mid-stream with an explicit non-200 error (e.g. 502/503
+    # ReadError after emitting partial tokens), do NOT penalize a token-producing
+    # call, AND do NOT call record_success() (which would wipe consecutive 5xx streaks).
+    if status_code == 200 and (not error_msg or (out_tokens and out_tokens > 0)):
         mgr.record_success(provider, model)
+        return
+    if out_tokens and out_tokens > 0:
         return
     action = mgr.record_error(provider, model, status_code, error_msg)
     _already_persisted = bool(_handle_action(action, config))

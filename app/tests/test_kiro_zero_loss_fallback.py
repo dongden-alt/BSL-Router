@@ -254,13 +254,20 @@ def test_stream_normalizer_does_not_close_after_thinking_only_stop():
 def test_should_serialize_kiro_single_key_only_for_1_key_kiro_targets():
     cfg_1k = {
         "providers": {
+            "nguyenha": {
+                "format": "anthropic",
+                "connections": [
+                    {"name": "500cr", "base_url": "https://kiro.nguyenha.example", "api_key": "k1", "enabled": True},
+                    {"name": "Free", "base_url": "https://kiro.nguyenha.example", "api_key": "k2", "enabled": False},
+                ],
+                "models": [{"id": "claude-opus-5.5", "enabled": True}],
+            },
             "pix4k": {
                 "format": "anthropic",
                 "connections": [
                     {"name": "500cr", "base_url": "https://kiro.pix4k.com", "api_key": "k1", "enabled": True},
-                    {"name": "Free", "base_url": "https://kiro.pix4k.com", "api_key": "k2", "enabled": False},
                 ],
-                "models": [{"id": "claude-opus-5.5", "enabled": True}],
+                "models": [{"id": "claude-opus-5.6", "enabled": True}],
             },
             "openai": {
                 "format": "openai",
@@ -270,13 +277,15 @@ def test_should_serialize_kiro_single_key_only_for_1_key_kiro_targets():
         },
         "tools": {},
     }
-    assert main_mod._should_serialize_kiro_single_key(cfg_1k, "pix4k", "claude-opus-5.5") is True
+    assert main_mod._should_serialize_kiro_single_key(cfg_1k, "nguyenha", "claude-opus-5.5") is True
+    # pix4k migrated from Kiro/AWS to Claude API -> never serialized behind 1-stream Kiro lock by default
+    assert main_mod._should_serialize_kiro_single_key(cfg_1k, "pix4k", "claude-opus-5.6") is False
     assert main_mod._should_serialize_kiro_single_key(cfg_1k, "openai", "gpt-4o") is False
     assert main_mod._should_serialize_kiro_single_key(cfg_1k, "bslforge", "kiro-free/glm-5.3-free") is False
 
     # Enabling a second key disables single-key serialization
-    cfg_1k["providers"]["pix4k"]["connections"][1]["enabled"] = True
-    assert main_mod._should_serialize_kiro_single_key(cfg_1k, "pix4k", "claude-opus-5.5") is False
+    cfg_1k["providers"]["nguyenha"]["connections"][1]["enabled"] = True
+    assert main_mod._should_serialize_kiro_single_key(cfg_1k, "nguyenha", "claude-opus-5.5") is False
 
 
 # ---------------------------------------------------------------------------
@@ -382,6 +391,7 @@ def _kiro_config(num_keys: int = 1) -> dict:
             "pix4k": {
                 "type": "custom",
                 "format": "anthropic",
+                "backend": "kiro",
                 "connections": [
                     {
                         "name": f"key-{i}",
@@ -971,4 +981,367 @@ def test_crucible_nonstream_outage_wraps_to_16384_without_swallowing_sentinel(mo
         asyncio.run(_run())
     finally:
         cs.replace_config(orig_cfg)
+
+
+# ---------------------------------------------------------------------------
+# 10. pix4k/claude-opus-5.6 thinking-only & 190s keepalive blackout regressions
+# ---------------------------------------------------------------------------
+
+def test_stream_normalizer_passthrough_keepalives_and_whitespace_text_block_never_cuts_early():
+    async def thinking_whitespace_pings_then_tool():
+        yield _sse("message_start", {"type": "message_start", "message": {"id": "m_op56"}})
+        yield _sse("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}})
+        yield _sse("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "Planning large HTML edit."}})
+        yield _sse("content_block_stop", {"type": "content_block_stop", "index": 0})
+        # Empty/whitespace transition text block MUST NOT arm deliverable_block_closed_at!
+        yield _sse("content_block_start", {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}})
+        yield _sse("content_block_delta", {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "\n\n"}})
+        yield _sse("content_block_stop", {"type": "content_block_stop", "index": 1})
+        # Upstream emits pings & router emits `: keepalive` longer than post_block_ping_idle_s (0.04s)
+        yield b": keepalive\n\n"
+        for _ in range(4):
+            await asyncio.sleep(0.025)
+            yield _sse("ping", {"type": "ping"})
+        yield _sse("content_block_start", {"type": "content_block_start", "index": 2, "content_block": {"type": "tool_use", "id": "toolu_56", "name": "write_file", "input": {}}})
+        yield _sse("content_block_delta", {"type": "content_block_delta", "index": 2, "delta": {"type": "input_json_delta", "partial_json": '{"path":"index.html","content":"ok"}'}})
+        yield _sse("content_block_stop", {"type": "content_block_stop", "index": 2})
+        yield _sse("message_delta", {"type": "message_delta", "delta": {"stop_reason": "tool_use"}, "usage": {"output_tokens": 42}})
+        yield _sse("message_stop", {"type": "message_stop"})
+
+    norm = StreamNormalizer(
+        "anthropic_sse",
+        "openai_sse",
+        model_name="claude-opus-5.6",
+        tools_in_request=False,  # Even without tools_in_request, whitespace text block must never arm cutoff!
+        post_block_ping_idle_s=0.04,
+        passthrough_keepalives=True,
+    )
+    assert norm.KIRO_TOOL_BUFFER_PING_IDLE_S >= 240.0
+    norm_with_tools = StreamNormalizer(
+        "anthropic_sse",
+        "openai_sse",
+        model_name="claude-opus-5.6",
+        tools_in_request=True,
+        post_block_ping_idle_s=15.0,
+    )
+    assert norm_with_tools._effective_post_block_idle_s(saw_tool_use=False) >= 240.0
+
+    chunks = asyncio.run(_collect(norm.convert_anthropic_to_openai(thinking_whitespace_pings_then_tool())))
+    keepalive_count = sum(1 for c in chunks if c == b": keepalive\n\n")
+    assert keepalive_count >= 5, f"expected passthrough keepalives for comments+pings, got {keepalive_count}"
+    joined = b"".join(chunks).decode("utf-8")
+    assert "write_file" in joined
+    assert '"finish_reason": "tool_calls"' in joined or '"finish_reason":"tool_calls"' in joined
+    assert norm.saw_thinking is True
+    assert norm.saw_tool_use is True
+    assert norm.saw_visible_text is False
+
+
+def test_a2o_thinking_only_200_splices_cache_preserving_recovery_without_premature_stop(monkeypatch):
+    import httpx
+    import app.config_state as cs
+    import app.main as main_mod
+
+    cfg = _kiro_config(num_keys=1)
+    cfg["providers"]["pix4k"]["models"].append(
+        {"id": "claude-opus-5.6", "name": "claude-opus-5.6", "thinking": "high", "enabled": True}
+    )
+    cfg["settings"] = {"combo_infinite_retry": True}
+    captured_payloads = []
+
+    class _StreamSeq(httpx.AsyncByteStream):
+        def __init__(self, frames):
+            self._frames = list(frames)
+
+        async def __aiter__(self):
+            for f in self._frames:
+                yield f
+
+        async def aclose(self):
+            pass
+
+    class _ThinkingOnlyThenValidClient:
+        def build_request(self, method, url, **kwargs):
+            return httpx.Request(method, url, **kwargs)
+
+        async def send(self, req, stream=False):
+            p = json.loads(req.content.decode("utf-8"))
+            captured_payloads.append(p)
+            if len(captured_payloads) == 1:
+                # Attempt 1: upstream closes 200 after thinking only (zero visible text or tool_use)
+                return httpx.Response(
+                    200,
+                    request=req,
+                    headers={"content-type": "text/event-stream"},
+                    stream=_StreamSeq([
+                        _sse("message_start", {"type": "message_start", "message": {"id": "m_thk1", "usage": {"input_tokens": 100, "output_tokens": 1}}}),
+                        _sse("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}}),
+                        _sse("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "I should write main.ts now."}}),
+                        _sse("content_block_stop", {"type": "content_block_stop", "index": 0}),
+                        _sse("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 12}}),
+                        _sse("message_stop", {"type": "message_stop"}),
+                    ]),
+                )
+            # Attempt 2 (in-stream recovery): returns concrete answer
+            return httpx.Response(
+                200,
+                request=req,
+                headers={"content-type": "text/event-stream"},
+                stream=_StreamSeq([
+                    _sse("message_start", {"type": "message_start", "message": {"id": "m_thk2", "usage": {"input_tokens": 110, "output_tokens": 1}}}),
+                    _sse("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}}),
+                    _sse("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "RECOVERED_DELIVERABLE_TEXT"}}),
+                    _sse("content_block_stop", {"type": "content_block_stop", "index": 0}),
+                    _sse("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 8}}),
+                    _sse("message_stop", {"type": "message_stop"}),
+                ]),
+            )
+
+    orig_cfg = cs.get_config()
+    try:
+        cs.replace_config(cfg)
+        monkeypatch.setattr(main_mod, "_get_client_for_proxy", lambda *_a, **_kw: _ThinkingOnlyThenValidClient())
+        monkeypatch.setattr(main_mod, "get_breaker", lambda: None)
+        monkeypatch.setattr(main_mod, "bench_leaf", lambda *a, **kw: None)
+        monkeypatch.setattr(main_mod.obs, "log_request_start", lambda **kw: "req-op56-thk")
+        monkeypatch.setattr(main_mod.obs, "log_request", lambda **kw: None)
+
+        async def _run():
+            body = {
+                "model": "pix4k/claude-opus-5.6",
+                "messages": [{"role": "user", "content": "Implement main.ts"}],
+                "max_tokens": 65535,
+                "stream": True,
+            }
+            resp = await main_mod._process_chat_completion(body, client_wants_anthropic=False, client_wants_gemini=False)
+            raw = b"".join([c async for c in resp.body_iterator]).decode("utf-8")
+            return raw
+
+        wire = asyncio.run(_run())
+        assert len(captured_payloads) == 2
+        # Recovery payload must preserve strict Anthropic role alternation (no duplicate trailing user role)
+        rec_msgs = captured_payloads[1]["messages"]
+        assert len(rec_msgs) == 1 and rec_msgs[0]["role"] == "user"
+        assert "I should write main.ts now." in json.dumps(rec_msgs[0])
+        assert "RECOVERED_DELIVERABLE_TEXT" in wire
+        # Must emit finish_reason="stop" ONLY ONCE (after RECOVERED_DELIVERABLE_TEXT, never before!)
+        data_objs = [
+            json.loads(ln[6:])
+            for ln in wire.splitlines()
+            if ln.startswith("data: ") and ln[6:].strip() != "[DONE]"
+        ]
+        finish_indices = [
+            idx for idx, obj in enumerate(data_objs)
+            if (obj.get("choices") or [{}])[0].get("finish_reason")
+        ]
+        text_indices = [
+            idx for idx, obj in enumerate(data_objs)
+            if "RECOVERED_DELIVERABLE_TEXT" in str(((obj.get("choices") or [{}])[0].get("delta") or {}).get("content") or "")
+        ]
+        assert len(finish_indices) == 1, f"expected single terminal finish_reason, got {finish_indices}"
+        assert text_indices and finish_indices[0] > text_indices[0]
+    finally:
+        cs.replace_config(orig_cfg)
+
+
+def test_a2o_mid_thinking_transport_drop_recovers_or_emits_honest_error_never_fake_stop(monkeypatch):
+    import httpx
+    import app.config_state as cs
+    import app.main as main_mod
+
+    cfg = _kiro_config(num_keys=1)
+    cfg["providers"]["pix4k"]["models"].append(
+        {"id": "claude-opus-5.6", "name": "claude-opus-5.6", "thinking": "high", "enabled": True}
+    )
+
+    class _DyingMidThinkingStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield _sse("message_start", {"type": "message_start", "message": {"id": "m_drop"}})
+            yield _sse("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}})
+            # Exceed 64KB PRECOMMIT_THOUGHT_ONLY_MAX_HOLD_BYTES (or commit immediately) so _emit.emitted is True!
+            yield _sse("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "T" * 70_000}})
+            raise httpx.RemoteProtocolError("peer closed connection without sending complete message body")
+
+        async def aclose(self):
+            pass
+
+    class _AlwaysDyingClient:
+        def build_request(self, method, url, **kwargs):
+            return httpx.Request(method, url, **kwargs)
+
+        async def send(self, req, stream=False):
+            return httpx.Response(
+                200,
+                request=req,
+                headers={"content-type": "text/event-stream"},
+                stream=_DyingMidThinkingStream(),
+            )
+
+    orig_cfg = cs.get_config()
+    try:
+        # With combo_infinite_retry=False, a post-thought-flush midstream drop MUST emit
+        # an explicit OpenAI error frame (never a silent fake finish_reason="stop"!).
+        cfg["settings"] = {"combo_infinite_retry": False}
+        cs.replace_config(cfg)
+        monkeypatch.setattr(main_mod, "_get_client_for_proxy", lambda *_a, **_kw: _AlwaysDyingClient())
+        monkeypatch.setattr(main_mod, "get_breaker", lambda: None)
+        monkeypatch.setattr(main_mod, "bench_leaf", lambda *a, **kw: None)
+        monkeypatch.setattr(main_mod.obs, "log_request_start", lambda **kw: "req-op56-drop")
+        monkeypatch.setattr(main_mod.obs, "log_request", lambda **kw: None)
+
+        async def _run_no_retry():
+            body = {
+                "model": "pix4k/claude-opus-5.6",
+                "messages": [{"role": "user", "content": "Build app"}],
+                "max_tokens": 65535,
+                "stream": True,
+            }
+            resp = await main_mod._process_chat_completion(body, client_wants_anthropic=False, client_wants_gemini=False)
+            return b"".join([c async for c in resp.body_iterator]).decode("utf-8")
+
+        wire_err = asyncio.run(_run_no_retry())
+        assert '"error"' in wire_err
+        assert "[BSL Router]" in wire_err
+    finally:
+        cs.replace_config(orig_cfg)
+
+
+def test_auto_upstream_backend_end_to_end_waf_switch_and_studio_bridge(monkeypatch):
+    import os
+    import httpx
+    import app.config_state as cs
+    import app.main as main_mod
+    from app.middleware import kiro_filter_guard as kg
+
+    kg.reset_auto_backend_cache()
+    cfg = _kiro_config(num_keys=1)
+    cfg["providers"]["pix4k"].pop("backend", None)
+    cfg["providers"]["pix4k"]["upstream_backend"] = "auto"
+    cfg["providers"]["pix4k"]["models"].append(
+        {"id": "claude-opus-5.6", "name": "claude-opus-5.6", "thinking": "high", "enabled": True}
+    )
+
+    lt, gt = chr(60), chr(62)
+    raw_tag = f"{lt}thinking{gt}"
+    sent_payloads: list[dict] = []
+    upstream_mode = {"backend": "claude_api"}
+
+    class _ClaudeApiStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield _sse("message_start", {"type": "message_start", "message": {"id": "msg_01ClaudeApiNativeUlid0001"}})
+            yield _sse("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "thinking", "thinking": ""}})
+            yield _sse("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "thinking_delta", "thinking": "native thought"}})
+            yield _sse("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "signature_delta", "signature": "S" * 128}})
+            yield _sse("content_block_stop", {"type": "content_block_stop", "index": 0})
+            yield _sse("content_block_start", {"type": "content_block_start", "index": 1, "content_block": {"type": "text", "text": ""}})
+            yield _sse("content_block_delta", {"type": "content_block_delta", "index": 1, "delta": {"type": "text_delta", "text": "CLAUDE_API_DIRECT_OK"}})
+            yield _sse("content_block_stop", {"type": "content_block_stop", "index": 1})
+            yield _sse("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 18}})
+            yield _sse("message_stop", {"type": "message_stop"})
+
+        async def aclose(self):
+            pass
+
+    class _KiroWafBlockStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield _sse("message_start", {"type": "message_start", "message": {"id": "msg_kiro_waf_0"}})
+            yield _sse("message_delta", {"type": "message_delta", "delta": {"stop_reason": "content_filter"}, "usage": {"output_tokens": 0}})
+            yield _sse("message_stop", {"type": "message_stop"})
+
+        async def aclose(self):
+            pass
+
+    class _KiroAcceptedStream(httpx.AsyncByteStream):
+        async def __aiter__(self):
+            yield _sse("message_start", {"type": "message_start", "message": {"id": "msg_01FakeProxyIdNoSig"}})
+            yield _sse("content_block_start", {"type": "content_block_start", "index": 0, "content_block": {"type": "text", "text": ""}})
+            yield _sse("content_block_delta", {"type": "content_block_delta", "index": 0, "delta": {"type": "text_delta", "text": "AUTO_SWITCHED_KIRO_SUCCESS"}})
+            yield _sse("content_block_stop", {"type": "content_block_stop", "index": 0})
+            yield _sse("message_delta", {"type": "message_delta", "delta": {"stop_reason": "end_turn"}, "usage": {"output_tokens": 12}})
+            yield _sse("message_stop", {"type": "message_stop"})
+
+        async def aclose(self):
+            pass
+
+    class _SwitchingRelayClient:
+        def build_request(self, method, url, **kwargs):
+            return httpx.Request(method, url, **kwargs)
+
+        async def send(self, req, stream=False):
+            payload = json.loads(req.content.decode("utf-8"))
+            sent_payloads.append(payload)
+            wire_txt = json.dumps(payload)
+            if upstream_mode["backend"] == "claude_api":
+                s = _ClaudeApiStream()
+            else:
+                # Kiro WAF blocks raw bracketed tag, passes once rewritten
+                s = _KiroWafBlockStream() if raw_tag in wire_txt else _KiroAcceptedStream()
+            return httpx.Response(200, request=req, headers={"content-type": "text/event-stream"}, stream=s)
+
+    orig_cfg = cs.get_config()
+    try:
+        cs.replace_config(cfg)
+        monkeypatch.setattr(main_mod, "_get_client_for_proxy", lambda *_a, **_kw: _SwitchingRelayClient())
+        monkeypatch.setattr(main_mod, "get_breaker", lambda: None)
+        monkeypatch.setattr(main_mod, "bench_leaf", lambda *a, **kw: None)
+        monkeypatch.setattr(main_mod.obs, "log_request_start", lambda **kw: "req-auto-bk")
+        monkeypatch.setattr(main_mod.obs, "log_request", lambda **kw: None)
+
+        studio_root = Path(os.environ.get("BSL_STUDIO_SETUP_ROOT") or (Path(__file__).resolve().parents[3] / "Studio Setup"))
+        bridge_path = studio_root / "packages" / "skills-hub" / "hooks" / "bsl-studio-runtime-bridge.py"
+        bridge = None
+        if bridge_path.is_file():
+            spec = importlib.util.spec_from_file_location("bsl_studio_bridge_auto_test", bridge_path)
+            bridge = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(bridge)
+
+        async def _call_stream():
+            body = {
+                "model": "pix4k/claude-opus-5.6",
+                "messages": [{"role": "user", "content": f"Use {raw_tag} first, then answer."}],
+                "max_tokens": 16384,
+                "stream": True,
+            }
+            resp = await main_mod._process_chat_completion(body, client_wants_anthropic=False, client_wants_gemini=False)
+            return b"".join([c async for c in resp.body_iterator]).decode("utf-8")
+
+        # Phase 1: Upstream is Claude API -> raw tag sent untouched, detected=claude_api, no 1-key Kiro lock
+        out1 = asyncio.run(_call_stream())
+        assert "CLAUDE_API_DIRECT_OK" in out1
+        assert len(sent_payloads) == 1
+        assert raw_tag in json.dumps(sent_payloads[0])
+        assert kg.is_kiro_target("pix4k", "claude-opus-5.6", cfg) is False
+        assert main_mod._should_serialize_kiro_single_key(cfg, "pix4k", "claude-opus-5.6") is False
+        if bridge is not None:
+            assert bridge._is_single_key_kiro_opus_model("pix4k/claude-opus-5.6", cfg) is False
+
+        # Phase 2: Relay flips upstream to Kiro -> first attempt hits WAF, auto-switches to `kiro`,
+        # transparently retries with sanitized prompt, and succeeds on the SAME user call!
+        sent_payloads.clear()
+        upstream_mode["backend"] = "kiro"
+        out2 = asyncio.run(_call_stream())
+        assert "AUTO_SWITCHED_KIRO_SUCCESS" in out2
+        assert len(sent_payloads) == 2  # Pass 1 unsanitized -> WAF -> Pass 2 sanitized -> 200 OK
+        assert raw_tag in json.dumps(sent_payloads[0])
+        assert raw_tag not in json.dumps(sent_payloads[1])
+        assert "internal-analysis-start" in json.dumps(sent_payloads[1])
+        assert kg.is_kiro_target("pix4k", "claude-opus-5.6", cfg) is True
+        assert main_mod._should_serialize_kiro_single_key(cfg, "pix4k", "claude-opus-5.6") is True
+        if bridge is not None:
+            assert bridge._is_single_key_kiro_opus_model("pix4k/claude-opus-5.6", cfg) is True
+
+        # Phase 3: Relay switches back to Claude API -> native msg_01 + signature_delta restores `claude_api`
+        sent_payloads.clear()
+        upstream_mode["backend"] = "claude_api"
+        out3 = asyncio.run(_call_stream())
+        assert "CLAUDE_API_DIRECT_OK" in out3
+        assert kg.is_kiro_target("pix4k", "claude-opus-5.6", cfg) is False
+        assert main_mod._should_serialize_kiro_single_key(cfg, "pix4k", "claude-opus-5.6") is False
+        if bridge is not None:
+            assert bridge._is_single_key_kiro_opus_model("pix4k/claude-opus-5.6", cfg) is False
+    finally:
+        kg.reset_auto_backend_cache()
+        cs.replace_config(orig_cfg)
+
+
 

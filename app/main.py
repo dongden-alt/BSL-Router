@@ -748,6 +748,7 @@ from app.services.stream_pipeline import (  # noqa: E402
     _fel_observe_stream,
     _fel_v7_guard_sse_refusal,
     _flag_post_content_explicit_sse_failure,
+    _split_post_content_explicit_error_chunk,
     _fold_top_level_system_into_messages,
     _format_conn_account_id,
     _gemini_frame_commits_transcript,
@@ -806,6 +807,7 @@ from app.services.stream_pipeline import (  # noqa: E402
     _strip_bsl_internal_metadata,
     _tee_codex_response_source,
     _try_build_fel_v7_same_model_retry,
+    _try_build_kiro_auto_waf_retry_state,
     _usage_from_sse_data,
     _wrap_egress_stream,
 )

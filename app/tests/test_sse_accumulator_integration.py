@@ -359,6 +359,22 @@ class TestOpenAISSEIntegration:
         assert result["in_tokens"] == 12
         assert result["out_tokens"] == 1
 
+    def test_openai_midstream_error_frame_raises_instead_of_zombie(self):
+        """Regression: OpenAI-shaped mid-stream SSE error frames emitted after
+        leading `: keepalive` comments (e.g. BSL Forge `_logged_sse` surfacing
+        a transport drop) must raise HTTPStatusError with the real upstream
+        error instead of silently assembling empty into 504 zombie_empty_response.
+        """
+        chunks = [
+            b": keepalive\n\n",
+            b'data: {"error":{"message":"Upstream upstream (transport): RemoteProtocolError: Server disconnected","type":"upstream_error","code":502}}\n\n',
+            _done(),
+        ]
+        resp = MockSSEResponse(chunks)
+        with pytest.raises(httpx.HTTPStatusError, match="RemoteProtocolError: Server disconnected"):
+            self._run(resp)
+        assert resp.is_closed
+
 
 # ── Anthropic SSE Integration Tests ───────────────────────────
 

@@ -30,9 +30,20 @@ Fail-open: any exception returns the payload unchanged.
 from __future__ import annotations
 
 import re
+import time
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-DEFAULT_FILTER_PROVIDERS: Tuple[str, ...] = ("nguyenha", "kiro", "pix4k")
+BACKEND_AUTO = "auto"
+BACKEND_CLAUDE_API = "claude_api"
+BACKEND_KIRO = "kiro"
+
+DEFAULT_FILTER_PROVIDERS: Tuple[str, ...] = ("nguyenha", "kiro")
+DEFAULT_AUTO_BACKEND_PROVIDERS: Tuple[str, ...] = ("pix4k",)
+# Latch auto-detected Kiro state for 30 minutes before passive re-probe,
+# unless a native Anthropic cryptographic signature_delta proves an earlier
+# switch back to Claude API.
+AUTO_KIRO_DETECTION_TTL_S: float = 1800.0
+
 # Live NIAH probes (2026-11-02) against nguyenha/claude-opus-5-5 verified a true 1M context window
 # (502,437 tokens in 28.4s TTFT on Pass 1; 900,207 tokens in 55s on Pass 2 after Cloudflare 100s timeout).
 # Default safety budget is set to 550,000 input tokens so single-pass TTFT stays ~30s under Cloudflare's 100s cap.
@@ -40,11 +51,27 @@ DEFAULT_KIRO_MAX_INPUT_TOKENS = 550000
 DEFAULT_MAX_INPUT_TOKENS_BY_PROVIDER: Dict[str, int] = {
     "nguyenha": DEFAULT_KIRO_MAX_INPUT_TOKENS,
     "kiro": DEFAULT_KIRO_MAX_INPUT_TOKENS,
-    "pix4k": 160000,
 }
 BUDGET_MARKER = "[BSL CONTEXT BUDGET GUARD]"
-_KIRO_HOST_MARKERS = ("kiro.", "kiro.dev", "pix4k", "codewhisperer.", "q.us-east-1.amazonaws.com")
+_KIRO_HOST_MARKERS = ("kiro.", "kiro.dev", "codewhisperer.", "q.us-east-1.amazonaws.com")
+_KIRO_WAF_TEXT_MARKERS = (
+    "content_filter",
+    "content filtering policy",
+    "output blocked by content filtering",
+    "improperly formed request",
+    "codewhisperer",
+)
+_CLEAN_STOP_REASONS = frozenset({
+    "end_turn",
+    "tool_use",
+    "max_tokens",
+    "stop_sequence",
+    "stop",
+    "tool_calls",
+    "length",
+})
 _LEARNED_KIRO_TARGETS: Set[Tuple[str, str]] = set()
+_AUTO_BACKEND_CACHE: Dict[Tuple[str, str], Dict[str, Any]] = {}
 
 # Built from escapes so this file never contains a literal trigger tag.
 # open-bracket, optional '/', optional inner '[', word, optional inner ']', close-bracket
@@ -90,11 +117,277 @@ def register_kiro_content_filter_hit(provider_name: Any, target_model: Any) -> N
     mdl = str(target_model or "").strip().lower()
     if prov and mdl:
         _LEARNED_KIRO_TARGETS.add((prov, mdl))
+        now = time.monotonic()
+        entry = {
+            "backend": BACKEND_KIRO,
+            "reason": "content_filter_hit",
+            "updated_at": now,
+            "message_id": "",
+            "saw_signature": False,
+        }
+        _AUTO_BACKEND_CACHE[(prov, mdl)] = dict(entry)
+        _AUTO_BACKEND_CACHE[(prov, "*")] = dict(entry)
+
+
+def normalize_backend_mode(raw: Any) -> Optional[str]:
+    """Normalize an explicit backend mode string to `auto`, `claude_api`, `kiro`, or None."""
+    if not isinstance(raw, str):
+        return None
+    val = raw.strip().lower()
+    if not val:
+        return None
+    if val in ("auto", "dynamic", "detect"):
+        return BACKEND_AUTO
+    if val in ("kiro", "aws_kiro", "aws-kiro", "codewhisperer"):
+        return BACKEND_KIRO
+    if val in (
+        "claude_api",
+        "claude-api",
+        "claude",
+        "anthropic",
+        "anthropic_api",
+        "anthropic-api",
+        "claude_max",
+        "claude-max",
+        "bedrock",
+        "aws_bedrock",
+        "aws-bedrock",
+        "vertex",
+        "vertex-partner",
+        "antigravity",
+    ):
+        return BACKEND_CLAUDE_API
+    return None
+
+
+def reset_auto_backend_cache(provider_name: Any = None) -> None:
+    """Clear auto-detected backend state (globally or for a specific provider)."""
+    if provider_name is None:
+        _AUTO_BACKEND_CACHE.clear()
+        _LEARNED_KIRO_TARGETS.clear()
+        return
+    prov = str(provider_name or "").strip().lower()
+    for key in [k for k in _AUTO_BACKEND_CACHE if k[0] == prov]:
+        _AUTO_BACKEND_CACHE.pop(key, None)
+    for key in [k for k in _LEARNED_KIRO_TARGETS if k[0] == prov]:
+        _LEARNED_KIRO_TARGETS.discard(key)
+
+
+def get_auto_backend_snapshot(provider_name: Any = None) -> Dict[str, Dict[str, Any]]:
+    """Return a copy of active auto-detected backend entries for diagnostics/tests."""
+    prov_filter = str(provider_name or "").strip().lower() if provider_name is not None else None
+    out: Dict[str, Dict[str, Any]] = {}
+    now = time.monotonic()
+    for (prov, mdl), entry in list(_AUTO_BACKEND_CACHE.items()):
+        if prov_filter and prov != prov_filter:
+            continue
+        age_s = max(0.0, now - float(entry.get("updated_at") or now))
+        if entry.get("backend") == BACKEND_KIRO and age_s > AUTO_KIRO_DETECTION_TTL_S:
+            continue
+        out[f"{prov}/{mdl}"] = {**entry, "age_seconds": round(age_s, 2)}
+    return out
+
+
+def is_kiro_waf_error(
+    status_code: Any = None,
+    err_text: Any = None,
+    *,
+    stop_reason: Any = None,
+    headers: Any = None,
+) -> bool:
+    """Return True when an upstream response carries a Kiro / CodeWhisperer WAF block."""
+    sr = str(stop_reason or "").strip().lower()
+    if sr == "content_filter":
+        return True
+    try:
+        sc = int(status_code or 0)
+    except (TypeError, ValueError):
+        sc = 0
+    low = str(err_text or "").strip().lower()
+    if sc in (400, 403) and low and any(m in low for m in _KIRO_WAF_TEXT_MARKERS):
+        return True
+    if sc in (400, 403) and headers is not None:
+        try:
+            amz_err = str(headers.get("x-amzn-errortype") or "").lower()
+            if amz_err and ("codewhisperer" in amz_err or "accessdenied" in amz_err) and "improperly" in low:
+                return True
+        except Exception:
+            pass
+    return False
+
+
+def _get_cached_auto_backend(prov: str, model_l: str) -> Optional[str]:
+    now = time.monotonic()
+    for key in ((prov, model_l), (prov, "*")):
+        entry = _AUTO_BACKEND_CACHE.get(key)
+        if not isinstance(entry, dict):
+            continue
+        backend = entry.get("backend")
+        updated_at = float(entry.get("updated_at") or 0.0)
+        if backend == BACKEND_KIRO and (now - updated_at) > AUTO_KIRO_DETECTION_TTL_S:
+            _AUTO_BACKEND_CACHE.pop(key, None)
+            if key[1] != "*":
+                _LEARNED_KIRO_TARGETS.discard(key)
+            continue
+        if backend in (BACKEND_KIRO, BACKEND_CLAUDE_API):
+            return backend
+    return None
+
+
+def observe_upstream_backend_signal(
+    provider_name: Any,
+    target_model: Any = None,
+    *,
+    message_id: Any = None,
+    saw_signature_delta: bool = False,
+    signature_len: int = 0,
+    stop_reason: Any = None,
+    status_code: Any = None,
+    error_text: Any = None,
+    headers: Any = None,
+    was_sanitized: bool = False,
+) -> Optional[str]:
+    """Passively classify live upstream traffic as `kiro` vs `claude_api` with zero extra probes.
+
+    - Any Kiro WAF signal (`stop_reason == content_filter` or 400/403 WAF body) immediately
+      latches `(provider, model)` to `kiro`.
+    - While latched in `kiro` (so outgoing prompts are sanitized), only a genuine cryptographic
+      Anthropic `signature_delta` (`len >= 48`) with an official `msg_01...` / `msg_bdrk_...` /
+      `msg_vrtx_...` message ID flips back to `claude_api` ahead of TTL expiry, preventing
+      sanitized-prompt ping-pong oscillation.
+    - When unsanitized traffic completes cleanly with `msg_01...` / `msg_bdrk_...` / `msg_vrtx_...`
+      or native `signature_delta`, records `claude_api`.
+    """
+    prov = str(provider_name or "").strip().lower()
+    if not prov:
+        return None
+    mdl = str(target_model or "").strip().lower() or "*"
+    now = time.monotonic()
+    mid = str(message_id or "").strip()
+    sr = str(stop_reason or "").strip().lower()
+    prev = _get_cached_auto_backend(prov, mdl)
+
+    if is_kiro_waf_error(status_code, error_text, stop_reason=sr, headers=headers):
+        reason = f"waf:{sr or status_code}"
+        entry = {
+            "backend": BACKEND_KIRO,
+            "reason": reason,
+            "updated_at": now,
+            "message_id": mid[:64],
+            "saw_signature": False,
+        }
+        _AUTO_BACKEND_CACHE[(prov, mdl)] = dict(entry)
+        _AUTO_BACKEND_CACHE[(prov, "*")] = dict(entry)
+        if mdl != "*":
+            _LEARNED_KIRO_TARGETS.add((prov, mdl))
+        if prev != BACKEND_KIRO:
+            print(f"[BackendAutoDetect] {prov}/{mdl} -> kiro ({reason})", flush=True)
+        return BACKEND_KIRO
+
+    has_crypto_sig = bool(saw_signature_delta and (signature_len <= 0 or signature_len >= 48))
+    is_official_msg_id = (
+        mid.startswith("msg_01")
+        or mid.startswith("msg_bdrk_")
+        or mid.startswith("msg_vrtx_")
+    )
+    is_clean_stop = (not sr) or (sr in _CLEAN_STOP_REASONS)
+
+    if prev == BACKEND_KIRO:
+        # Early Kiro -> Claude API recovery requires cryptographic signature_delta or Vertex ID
+        # so a Kiro relay that succeeded only because tags were sanitized never ping-pongs.
+        if is_clean_stop and (mid.startswith("msg_vrtx_") or (has_crypto_sig and is_official_msg_id)):
+            reason = f"native_signature:{mid[:20]}"
+            entry = {
+                "backend": BACKEND_CLAUDE_API,
+                "reason": reason,
+                "updated_at": now,
+                "message_id": mid[:64],
+                "saw_signature": has_crypto_sig,
+            }
+            _AUTO_BACKEND_CACHE[(prov, mdl)] = dict(entry)
+            _AUTO_BACKEND_CACHE[(prov, "*")] = dict(entry)
+            _LEARNED_KIRO_TARGETS.discard((prov, mdl))
+            print(f"[BackendAutoDetect] {prov}/{mdl} -> claude_api ({reason})", flush=True)
+            return BACKEND_CLAUDE_API
+        return BACKEND_KIRO
+
+    if not was_sanitized and is_clean_stop and (is_official_msg_id or has_crypto_sig):
+        reason = "signature_delta" if has_crypto_sig else f"msg_id:{mid[:16]}"
+        entry = {
+            "backend": BACKEND_CLAUDE_API,
+            "reason": reason,
+            "updated_at": now,
+            "message_id": mid[:64],
+            "saw_signature": has_crypto_sig,
+        }
+        _AUTO_BACKEND_CACHE[(prov, mdl)] = dict(entry)
+        _AUTO_BACKEND_CACHE[(prov, "*")] = dict(entry)
+        _LEARNED_KIRO_TARGETS.discard((prov, mdl))
+        if prev != BACKEND_CLAUDE_API:
+            print(f"[BackendAutoDetect] {prov}/{mdl} -> claude_api ({reason})", flush=True)
+        return BACKEND_CLAUDE_API
+
+    return prev
+
+
+def resolve_backend_mode(provider_name: Any, target_model: Any, config: Any) -> Optional[str]:
+    """Resolve configured `upstream_backend` mode (`auto`, `claude_api`, `kiro`, or None)."""
+    prov = str(provider_name or "").strip().lower()
+    model_l = str(target_model or "").strip().lower()
+    if not prov:
+        return None
+
+    providers_map = (config.get("providers") or {}) if isinstance(config, dict) else {}
+    provider_cfg = providers_map.get(prov) if isinstance(providers_map, dict) else None
+    if not isinstance(provider_cfg, dict):
+        provider_cfg = {}
+
+    # 1. Explicit per-model config in config.yaml (`upstream_backend`, `backend`, `owned_by`)
+    _owned_models = provider_cfg.get("models") or []
+    for m in (_owned_models if isinstance(_owned_models, list) else []):
+        if not isinstance(m, dict):
+            continue
+        mid = str(m.get("id") or m.get("name") or "").strip().lower()
+        if mid and mid == model_l:
+            for key in ("upstream_backend", "backend", "upstream_owned_by", "owned_by"):
+                mode = normalize_backend_mode(m.get(key))
+                if mode is not None:
+                    return mode
+                raw_v = str(m.get(key) or "").strip().lower()
+                if raw_v and "kiro" in raw_v:
+                    return BACKEND_KIRO
+
+    # 2. Explicit per-provider `upstream_backend` or `backend`
+    for pkey in ("upstream_backend", "backend"):
+        pmode = normalize_backend_mode(provider_cfg.get(pkey))
+        if pmode is not None:
+            return pmode
+
+    # 3. `tools.kiro_filter_guard.backend_mode_by_provider.<prov>`
+    by_prov = _guard_cfg(config).get("backend_mode_by_provider")
+    if isinstance(by_prov, dict):
+        for k, v in by_prov.items():
+            if str(k).strip().lower() == prov:
+                tmode = normalize_backend_mode(v)
+                if tmode is not None:
+                    return tmode
+
+    # 4. Built-in default `auto` providers (e.g. `pix4k`, unless explicitly listed in `tools.kiro_filter_guard.providers`)
+    raw_listed = _guard_cfg(config).get("providers")
+    if isinstance(raw_listed, list) and prov in {str(p).strip().lower() for p in raw_listed if str(p).strip()}:
+        return BACKEND_KIRO
+    if prov in DEFAULT_AUTO_BACKEND_PROVIDERS:
+        return BACKEND_AUTO
+
+    return None
 
 
 def _lookup_model_owned_by(prov: str, model_l: str, provider_cfg: Dict[str, Any]) -> Optional[str]:
     """Return explicit upstream `owned_by` / `upstream_owned_by` / `backend` for (prov, model_l) if known."""
-    for m in provider_cfg.get("models") or []:
+    if not isinstance(provider_cfg, dict):
+        provider_cfg = {}
+    _owned_models = provider_cfg.get("models") or []
+    for m in (_owned_models if isinstance(_owned_models, list) else []):
         if not isinstance(m, dict):
             continue
         mid = str(m.get("id") or m.get("name") or "").strip().lower()
@@ -119,9 +412,13 @@ def _lookup_model_owned_by(prov: str, model_l: str, provider_cfg: Dict[str, Any]
 
 
 def is_kiro_target(provider_name: Any, target_model: Any, config: Any) -> bool:
-    """Determine whether `(provider_name, target_model)` is backed by Kiro / CodeWhisperer.
+    """Determine whether `(provider_name, target_model)` should receive Kiro / AWS shields.
 
-    5-signal priority chain:
+    Priority chain:
+      0. Configured `upstream_backend` (`auto` | `claude_api` | `kiro`):
+         - `kiro` -> True
+         - `claude_api` -> False
+         - `auto` -> live passive backend detector cache (`kiro` on WAF hit, `claude_api` by default / on `msg_01` + `signature_delta`)
       1. Explicit per-model `owned_by` / `upstream_owned_by` / `backend` (from `config.yaml` or `/v1/models` discovery cache):
          - `"kiro"` -> True
          - any other explicit backend (e.g. `"antigravity"` on `nguyenha/claude-opus-4-6`) -> False
@@ -132,6 +429,21 @@ def is_kiro_target(provider_name: Any, target_model: Any, config: Any) -> bool:
     prov = str(provider_name or "").strip().lower()
     model_l = str(target_model or "").strip().lower()
     if not prov and not model_l:
+        return False
+
+    mode = resolve_backend_mode(prov, model_l, config)
+    if mode == BACKEND_KIRO:
+        return True
+    if mode == BACKEND_CLAUDE_API:
+        return False
+    if mode == BACKEND_AUTO:
+        cached_backend = _get_cached_auto_backend(prov, model_l or "*")
+        if cached_backend == BACKEND_KIRO:
+            return True
+        if cached_backend == BACKEND_CLAUDE_API:
+            return False
+        if (prov, model_l) in _LEARNED_KIRO_TARGETS:
+            return True
         return False
 
     providers_map = (config.get("providers") or {}) if isinstance(config, dict) else {}
@@ -155,7 +467,8 @@ def is_kiro_target(provider_name: Any, target_model: Any, config: Any) -> bool:
     if str(provider_cfg.get("auth_type") or "").strip().lower() == "kiro":
         return True
     urls = [str(provider_cfg.get("base_url") or "")]
-    for conn in provider_cfg.get("connections") or []:
+    _conns = provider_cfg.get("connections") or []
+    for conn in (_conns if isinstance(_conns, list) else []):
         if isinstance(conn, dict) and conn.get("base_url"):
             urls.append(str(conn["base_url"]))
     for u in urls:
@@ -164,7 +477,7 @@ def is_kiro_target(provider_name: Any, target_model: Any, config: Any) -> bool:
             return True
 
     # Signal 3: Runtime auto-learned from content_filter response
-    if (prov, model_l) in _LEARNED_KIRO_TARGETS:
+    if (prov, model_l) in _LEARNED_KIRO_TARGETS or _get_cached_auto_backend(prov, model_l or "*") == BACKEND_KIRO:
         return True
 
     # Signal 4: Provider fallback list

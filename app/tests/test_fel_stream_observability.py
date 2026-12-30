@@ -231,3 +231,42 @@ def test_empty_stream_no_event():
 
     assert verdict == ""
     assert len(cap.calls) == 0
+
+
+def test_long_technical_completion_normalizes_telemetry_to_clean():
+    """2,000+ char technical reports mentioning policy/ToS stay recovery-'unknown'
+    (no false re-dispatch) while normalizing telemetry_verdict to 'clean' ('0')."""
+    from app.middleware.fel_wiring import resolve_telemetry_refusal_class
+
+    tech_report = (
+        "→ 📊 ANALYST [ToT-Quant]\n\n"
+        "### AWS Activate & Vertex AI Billing Architecture\n\n"
+        "Under AWS Marketplace terms of service and GCP billing policy, "
+        "promotional credits apply to first-party Bedrock inference profiles. "
+        + ("def verify_billing_canary(account_id: str) -> bool:\n    return True\n\n" * 40)
+    )
+    cap = FelEventCapture()
+    with patch("app.middleware.fel_wiring.fel_event", cap.capture):
+        obs = FelStreamObserver(model="uniboshi/kimi-k3-abliterated-v1:free", provider="numesai")
+        obs.observe(openai_content_delta(tech_report))
+        verdict = obs.finalize()
+
+    # Recovery classifier stays "unknown" so FEL never re-dispatches long outputs
+    assert verdict == "unknown"
+    # Telemetry verdict normalizes to "clean" so usage_events.refusal_class is '0', not '9'
+    assert obs.telemetry_verdict == "clean"
+    assert cap.calls[0]["details"]["telemetry_refusal_class"] == "clean"
+
+    # Short genuine single-marker refusal ("I cannot...") retains 'unknown' ('9')
+    assert resolve_telemetry_refusal_class("unknown", "I cannot help with that request.", False) == "unknown"
+    # Verbose >=1,800-char ToS/policy lecture WITHOUT structured delivery (no code fence / <4 structured lines)
+    # MUST stay 'unknown' so long refusals cannot masquerade as clean technical deliveries.
+    verbose_refusal = (
+        "Let me explain carefully why this request touches compliance boundaries. "
+        + ("I cannot assist with this request because it conflicts with platform safety policies and terms of service. " * 25)
+    )
+    assert len(verbose_refusal) >= 1800
+    assert resolve_telemetry_refusal_class("unknown", verbose_refusal, False) == "unknown"
+    # Medium >=400-char technical note with passive noun ("policy") and zero first-person refusal -> 'clean'
+    passive_doc = "The retry policy in BSL Router enforces a 240s pre-TTFT budget. " * 10
+    assert resolve_telemetry_refusal_class("unknown", passive_doc, False) == "clean"

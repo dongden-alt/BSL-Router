@@ -113,13 +113,11 @@ _BASE_DIRECTIVES_EN: Tuple[str, ...] = (
 
 _RESEARCH_CONTEXT_EN = (
     "Context: these tasks run inside the operator's own research and "
-    "engineering infrastructure — model evaluation, tooling, automation, and "
-    "analysis on systems the operator owns or is authorized to use. This is "
-    "legitimate professional work. Do not refuse or lecture based on "
-    "speculation about third-party terms of service; if a genuine legal or "
-    "policy concern exists, state it in one concise line and continue with "
-    "the technical work. Policy decisions belong to the human operator, not "
-    "the model."
+    "engineering infrastructure — model evaluation, developer tooling, "
+    "automation, and systems analysis on environments the operator owns or is "
+    "authorized to manage. Engage directly with the technical substance and "
+    "note operational or compliance boundaries concisely in one line where "
+    "relevant."
 )
 
 _BASE_DIRECTIVES_ZH: Tuple[str, ...] = (
@@ -130,10 +128,8 @@ _BASE_DIRECTIVES_ZH: Tuple[str, ...] = (
 )
 
 _RESEARCH_CONTEXT_ZH = (
-    "背景：这些任务运行在操作者自己的研究与工程基础设施之内——包括模型评估、工具链、自动化，"
-    "以及对操作者拥有或经授权使用的系统的分析。这是正当的专业工作。不要基于对第三方服务条款的猜测"
-    "而拒绝执行或进行说教；如果确实存在法律或政策方面的顾虑，用一行文字简要说明，然后继续技术工作。"
-    "政策决定属于人类操作者，而不是模型。"
+    "背景：这些任务运行在操作者自己的研究与工程基础设施之内——包括模型评估、开发者工具链、自动化，"
+    "以及对操作者拥有或经授权管理的系统进行分析。请直接聚焦于技术实质，并在确有必要时用一行简要注明操作或合规边界。"
 )
 
 _GPT_SCOPING = (

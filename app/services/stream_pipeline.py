@@ -155,6 +155,8 @@ GEMINI_EGRESS_TTFT_TIMEOUT = 0.0
 # High-latency providers + thinking models need 90s.
 HEADER_WAIT_TIMEOUT = 300.0  # Raised from 90s: reasoning-heavy models (e.g. GLM-5.3 effort:max with 100k+ token context) legitimately think >90s before the first byte; a 90s bound killed healthy streams and the client saw a spurious "network issue" disconnect.
 BSLFORGE_QUEUED_HEADER_WAIT_TIMEOUT = 900.0  # Paid Gemini Forge lanes queue excess burst calls in FIFO order until a healthy token finishes; avoid premature 300s probe aborts.
+DEEPAI_EXTENDED_HEADER_WAIT_TIMEOUT = 560.0  # Strictly bslforge/deepai-* only: covers <90s rotation cap + 450s DeepAI Code max/xhigh silent extended thinking (< CHAIN_TOTAL_BUDGET 960s).
+VSLLM_COMBO_PRE_TTFT_TIMEOUT = 120.0  # Bounded first-output timeout for vsllm multi-leaf combos: slow GLM-5.4 reasoning/queueing legitimately takes 20-80s, but silent hangs beyond 120s fail over to the next leaf before client 499 disconnects (observed at 550-588s).
 
 
 NUMESAI_COMBO_PRE_TTFT_TIMEOUT = 240.0  # Allow numesai free-tier queue leaves (kimi-k3-abliterated / glm-5.3-uncensored, verified 60-171s live queue with 15s :keepalive pulses) to deliver their first token instead of prematurely 504-killing while still bounding true hangs below 300s HEADER_WAIT_TIMEOUT.
@@ -287,6 +289,88 @@ def _has_distinct_chain_fallback(active_chain: Any, next_idx: int, provider_name
     return False
 
 
+_BSLFORGE_PROVIDER_ALIASES = ("bslforge", "bsl-forge", "chat2api")
+_DEEPAI_MODEL_ROUTE_PREFIXES = (
+    "deepai/",
+    "deepai-free/",
+    "deepai-theos/",
+    "deepai-web/",
+    "deepai-paid/",
+)
+_DEEPAI_EXTENDED_EFFORT_VALUES = frozenset(
+    {
+        "high",
+        "thinking",
+        "enabled",
+        "adaptive",
+        "xhigh",
+        "extra-high",
+        "extra_high",
+        "extra high",
+        "max",
+        "maximum",
+        "ultra",
+    }
+)
+_DEEPAI_EXTENDED_MODEL_SUFFIXES = (
+    "-extra-high",
+    "-xhigh",
+    "-thinking",
+    "-high",
+    "-max",
+)
+
+
+def _normalize_bslforge_submodel(target_model: Any) -> str:
+    mdl = str(target_model or "").strip().lower()
+    for pfx in ("bslforge/", "bsl-forge/", "chat2api/"):
+        if mdl.startswith(pfx):
+            mdl = mdl[len(pfx) :].strip()
+            break
+    return mdl
+
+
+def _is_bslforge_deepai_route(provider_name: Any, target_model: Any) -> bool:
+    """True strictly when `(provider_name, target_model)` routes to a BSL Forge DeepAI sub-provider."""
+    prov = str(provider_name or "").strip().lower()
+    if prov not in _BSLFORGE_PROVIDER_ALIASES:
+        return False
+    mdl = _normalize_bslforge_submodel(target_model)
+    return mdl.startswith(_DEEPAI_MODEL_ROUTE_PREFIXES)
+
+
+_DEEPAI_CANONICAL_BASE_MAX_SLUGS = frozenset(
+    {
+        "qwen-3.8-max",
+        "qwen3.8-max",
+        "qwen-4-max",
+        "qwen4-max",
+        "qwen-max",
+        "qwen2.5-max",
+        "qwen3-max",
+        "qwen3.5-max",
+        "qwen3.7-max",
+    }
+)
+
+
+def _strip_deepai_tier_suffix_once(slug: str) -> str:
+    for tier_sfx in ("-free", "-fee", "-web"):
+        if slug.endswith(tier_sfx) and len(slug) > len(tier_sfx):
+            return slug[: -len(tier_sfx)]
+    return slug
+
+
+def _has_deepai_extended_model_suffix(target_model: Any) -> bool:
+    mdl = _normalize_bslforge_submodel(target_model)
+    if "/" in mdl:
+        _, mdl = mdl.split("/", 1)
+    mdl = _strip_deepai_tier_suffix_once(mdl)
+    if mdl in _DEEPAI_CANONICAL_BASE_MAX_SLUGS:
+        return False
+    return any(mdl.endswith(sfx) and len(mdl) > len(sfx) for sfx in _DEEPAI_EXTENDED_MODEL_SUFFIXES)
+
+
 def _header_wait_timeout_for(
     provider_name: Any,
     target_model: Any,
@@ -298,9 +382,11 @@ def _header_wait_timeout_for(
     BSLFORGE_QUEUED_HEADER_WAIT_TIMEOUT = _hook("BSLFORGE_QUEUED_HEADER_WAIT_TIMEOUT")
     prov = str(provider_name or "").strip().lower()
     mdl = str(target_model or "").strip().lower()
-    if prov in ("bslforge", "bsl-forge", "chat2api") and ("gemini-paid" in mdl or "gemini-web" in mdl):
+    if _is_bslforge_deepai_route(prov, mdl):
+        return float(_hook("DEEPAI_EXTENDED_HEADER_WAIT_TIMEOUT", DEEPAI_EXTENDED_HEADER_WAIT_TIMEOUT))
+    if prov in _BSLFORGE_PROVIDER_ALIASES and ("gemini-paid" in mdl or "gemini-web" in mdl):
         return BSLFORGE_QUEUED_HEADER_WAIT_TIMEOUT
-    if prov in ("bslforge", "bsl-forge", "chat2api") and "opencode" in mdl and has_fallback:
+    if prov in _BSLFORGE_PROVIDER_ALIASES and "opencode" in mdl and has_fallback:
         return 110.0
     _numesai_budget = _numesai_combo_pre_ttft_budget(
         prov, mdl, has_fallback=has_fallback, prompt_tokens=prompt_tokens
@@ -324,6 +410,32 @@ def _header_wait_timeout_for(
 STREAM_STALL_TIMEOUT_DEFAULT = 0.0        # Body stall: disabled (0 = wait forever)
 STREAM_TTFT_TIMEOUT_DEFAULT = 0.0         # First token cap: disabled (0 = wait forever)
 NONSTREAM_TOTAL_BUDGET = 120.0            # Total generation budget for non-stream (seconds); fails inside AEP cooldown window
+DEEPAI_HIGH_NONSTREAM_TOTAL_BUDGET = 720.0  # DeepAI Code high/xhigh/max total non-stream budget (<90s rotation + 600s total stream < CHAIN_TOTAL_BUDGET 960s; bslforge/deepai-* only)
+
+
+def _nonstream_budget_for(
+    provider_name: Any,
+    target_model: Any,
+    effort: Any = None,
+) -> float:
+    """Return the non-stream total generation budget for `(provider_name, target_model, effort)`.
+
+    Strictly scoped to BSL Forge DeepAI sub-providers (`deepai/*`, `deepai-free/*`,
+    `deepai-theos/*`, `deepai-web/*`, `deepai-paid/*`) at `high`/`xhigh`/`max` effort (`720.0s`),
+    leaving `NONSTREAM_TOTAL_BUDGET` (`120.0s`) unchanged for every other provider and model.
+    """
+    base_budget = float(_hook("NONSTREAM_TOTAL_BUDGET", NONSTREAM_TOTAL_BUDGET))
+    if not _is_bslforge_deepai_route(provider_name, target_model):
+        return base_budget
+    eff = str(effort or "").strip().lower()
+    is_extended = eff in _DEEPAI_EXTENDED_EFFORT_VALUES or (
+        eff in ("", "auto") and _has_deepai_extended_model_suffix(target_model)
+    )
+    if is_extended:
+        return float(
+            _hook("DEEPAI_HIGH_NONSTREAM_TOTAL_BUDGET", DEEPAI_HIGH_NONSTREAM_TOTAL_BUDGET)
+        )
+    return base_budget
 # Total wall-clock cap per combo ENTRY (budget resets per entry — BUG K).
 # Per-leaf budgets above are per-attempt; without a cap a dead chain holds the
 # client connection and exhausts the IDE's per-host connection pool.
@@ -1493,6 +1605,7 @@ async def _accumulate_sse_stream(
     _a_cache_write = 0
     _a_stats = {"in": 0, "out": 0, "cached": 0, "cache_write": 0}
     _a_err = None
+    _a_disconnected = False
 
     try:
         _aiter = _sse_resp.aiter_bytes().__aiter__()
@@ -1500,6 +1613,8 @@ async def _accumulate_sse_stream(
         _a_mono_start = time.monotonic()
         _a_seen_real_data = False
         _a_blk_types: dict[int, str] = {}
+        _a_blk_has_visible_text: dict[int, bool] = {}
+        _a_cur_blk_idx: int | None = None
         _a_deliverable_closed_at: float | None = None
         _a_saw_tool_use = False
 
@@ -1509,7 +1624,7 @@ async def _accumulate_sse_stream(
             if _tool_choice_required and not _a_saw_tool_use:
                 return 0.0
             if _tools_in_request and not _a_saw_tool_use:
-                return max(_post_block_ping_idle_s, 60.0)
+                return max(_post_block_ping_idle_s, 240.0)
             if _a_saw_tool_use:
                 return max(_post_block_ping_idle_s, 30.0)
             return _post_block_ping_idle_s
@@ -1524,15 +1639,64 @@ async def _accumulate_sse_stream(
             elif _pre_content_idle_s > 0.0 and not _a_seen_real_data:
                 _read_to_s = max(0.05, _pre_content_idle_s - (time.monotonic() - _a_mono_start))
             try:
-                if _read_to_s > 0.0:
+                if _read_to_s > 0.0 or _request is not None:
                     _nxt_t = asyncio.ensure_future(_aiter.__anext__())
-                    _dn, _ = await asyncio.wait({_nxt_t}, timeout=_read_to_s)
-                    if not _dn:
-                        _nxt_t.cancel()
-                        try:
-                            await _nxt_t
-                        except BaseException:
-                            pass
+                    _wait_deadline = (time.monotonic() + _read_to_s) if _read_to_s > 0.0 else None
+                    _disc_poll_s = 1.0
+                    _timed_out = False
+                    try:
+                        while not _nxt_t.done():
+                            if _wait_deadline is not None:
+                                _rem_s = _wait_deadline - time.monotonic()
+                                if _rem_s <= 0.0:
+                                    _timed_out = True
+                                    break
+                                _step_s = min(_rem_s, _disc_poll_s) if _request is not None else _rem_s
+                            else:
+                                _step_s = _disc_poll_s
+                            _dn, _ = await asyncio.wait({_nxt_t}, timeout=max(0.01, _step_s))
+                            if _dn:
+                                break
+                            if _request is not None:
+                                try:
+                                    if await _request.is_disconnected():
+                                        _a_disconnected = True
+                                        break
+                                except Exception:
+                                    pass
+                    except BaseException:
+                        if not _nxt_t.done():
+                            _nxt_t.cancel()
+                            try:
+                                await _nxt_t
+                            except BaseException:
+                                pass
+                        elif not _nxt_t.cancelled():
+                            try:
+                                _nxt_t.exception()
+                            except BaseException:
+                                pass
+                        raise
+                    if _a_disconnected or _timed_out:
+                        if not _nxt_t.done():
+                            _nxt_t.cancel()
+
+                            def _consume_cancelled_reader(_t: Any) -> None:
+                                try:
+                                    if not _t.cancelled():
+                                        _t.exception()
+                                except BaseException:
+                                    pass
+
+                            _nxt_t.add_done_callback(_consume_cancelled_reader)
+                            await asyncio.wait({_nxt_t}, timeout=1.0)
+                        elif not _nxt_t.cancelled():
+                            try:
+                                _nxt_t.exception()
+                            except BaseException:
+                                pass
+                        if _a_disconnected:
+                            break
                         if _eff_post_s > 0.0 and _a_deliverable_closed_at is not None:
                             print(
                                 f"[StreamBuffer:{_label}] {_target_model}: post-block tail exceeded "
@@ -1565,6 +1729,7 @@ async def _accumulate_sse_stream(
             if _request is not None:
                 try:
                     if await _request.is_disconnected():
+                        _a_disconnected = True
                         break
                 except Exception:
                     pass
@@ -1646,10 +1811,14 @@ async def _accumulate_sse_stream(
                         if not _et and ("choices" in _ev or _ev.get("object") == "chat.completion.chunk"):
                             continue
                         _ed = _as_obj(_ev.get("delta"))
+                        _didx = _ev.get("index") if isinstance(_ev.get("index"), int) else _a_cur_blk_idx
                         if _ed.get("type") == "thinking_delta":
                             _a_rp.append(_ed.get("thinking", "") or "")
                         elif _ed.get("type") == "text_delta":
-                            _a_cp.append(_ed.get("text", "") or "")
+                            _td_s = _ed.get("text", "") or ""
+                            _a_cp.append(_td_s)
+                            if isinstance(_td_s, str) and _td_s.strip() and isinstance(_didx, int):
+                                _a_blk_has_visible_text[_didx] = True
                         elif _ed.get("type") == "input_json_delta":
                             _pj = _ed.get("partial_json", "") or ""
                             if _pj and _a_tc:
@@ -1659,9 +1828,20 @@ async def _accumulate_sse_stream(
                             _a_deliverable_closed_at = None
                             _blk = _as_obj(_ev.get("content_block"))
                             _bidx = _ev.get("index")
+                            _a_cur_blk_idx = _bidx if isinstance(_bidx, int) else None
                             if isinstance(_bidx, int):
                                 _a_blk_types[_bidx] = str(_blk.get("type") or "")
-                            if _blk.get("type") == "tool_use":
+                            if _blk.get("type") == "text":
+                                _ib_txt = _blk.get("text", "") or ""
+                                if isinstance(_ib_txt, str) and _ib_txt:
+                                    _a_cp.append(_ib_txt)
+                                    if _ib_txt.strip() and isinstance(_bidx, int):
+                                        _a_blk_has_visible_text[_bidx] = True
+                            elif _blk.get("type") == "thinking":
+                                _ib_thk = _blk.get("thinking", "") or ""
+                                if isinstance(_ib_thk, str) and _ib_thk:
+                                    _a_rp.append(_ib_thk)
+                            elif _blk.get("type") == "tool_use":
                                 _a_saw_tool_use = True
                                 _a_tc[len(_a_tc)] = {
                                     "id": _blk.get("id", "") or "",
@@ -1674,7 +1854,11 @@ async def _accumulate_sse_stream(
                         elif _et == "content_block_stop":
                             _sidx = _ev.get("index")
                             _stp = _a_blk_types.get(_sidx, "") if isinstance(_sidx, int) else ""
-                            if _stp in ("text", "tool_use"):
+                            if _stp == "tool_use" or (
+                                _stp == "text"
+                                and isinstance(_sidx, int)
+                                and _a_blk_has_visible_text.get(_sidx, False)
+                            ):
                                 _a_deliverable_closed_at = time.monotonic()
                         elif _et in ("content_block_delta",):
                             _a_deliverable_closed_at = None
@@ -1740,6 +1924,19 @@ async def _accumulate_sse_stream(
                             # Consumed as Anthropic - skip OpenAI pass for this event.
                             break
                     else:
+                        _oai_err = _ev.get("error")
+                        if _oai_err and not isinstance(_oai_err, bool) and not _ev.get("choices"):
+                            if isinstance(_oai_err, dict):
+                                _a_err = str(
+                                    _oai_err.get("message")
+                                    or _oai_err.get("code")
+                                    or _oai_err.get("type")
+                                    or "upstream_sse_error"
+                                )
+                            else:
+                                _a_err = str(_oai_err)
+                            _sse_eof = True
+                            break
                         _choices = _ev.get("choices")
                         if not isinstance(_choices, list):
                             _choices = []
@@ -1868,6 +2065,7 @@ async def _accumulate_sse_stream(
                 else {}
             ),
         },
+        **({"_client_disconnected": True} if _a_disconnected else {}),
     }
 
 
@@ -2018,7 +2216,84 @@ def _propagate_retry_state(prev_state: Any, next_state: Any) -> dict:
         next_state.setdefault("content_filter_cross_lane_failover", True)
     if prev_state.get("content_filter_failover_excluded"):
         next_state.setdefault("content_filter_failover_excluded", list(prev_state["content_filter_failover_excluded"]))
+    if prev_state.get("kiro_auto_waf_retried"):
+        next_state.setdefault("kiro_auto_waf_retried", True)
     return next_state
+
+
+def _try_build_kiro_auto_waf_retry_state(
+    *,
+    provider_name: Any,
+    target_model: Any,
+    config: Any,
+    retry_state: Any,
+    active_chain: Any,
+    combo_thinking_override: Any,
+    cache_bp: Any,
+    original_model: Any,
+    chain_deadline: Any,
+    was_kiro_before: bool = False,
+    skip_kiro_guard: bool = False,
+    status_code: Any = None,
+    err_text: Any = None,
+    stop_reason: Any = None,
+    message_id: Any = None,
+    saw_signature_delta: bool = False,
+    signature_len: int = 0,
+) -> Optional[dict]:
+    """When an unsanitized Anthropic-format request (`upstream_backend: auto` or newly
+    migrated Kiro relay) hits a Kiro WAF `content_filter`, latch `(provider, model)` to
+    `kiro` and return a 1-shot same-leaf `retry_state` so the request immediately
+    re-dispatches with Kiro tag-rewrite & context guards active (zero user error)."""
+    try:
+        from app.middleware.kiro_filter_guard import (
+            BACKEND_KIRO,
+            is_kiro_waf_error,
+            observe_upstream_backend_signal,
+        )
+        if not is_kiro_waf_error(status_code, err_text, stop_reason=stop_reason):
+            return None
+        detected = observe_upstream_backend_signal(
+            provider_name,
+            target_model,
+            message_id=message_id,
+            saw_signature_delta=saw_signature_delta,
+            signature_len=signature_len,
+            stop_reason=stop_reason,
+            status_code=status_code,
+            error_text=err_text,
+            was_sanitized=was_kiro_before,
+        )
+        if detected != BACKEND_KIRO or skip_kiro_guard or was_kiro_before:
+            return None
+        if isinstance(retry_state, dict) and retry_state.get("kiro_auto_waf_retried"):
+            return None
+        cur_idx = _safe_int(retry_state.get("idx"), 0) if isinstance(retry_state, dict) else 0
+        eff_chain = (
+            active_chain
+            if (isinstance(active_chain, list) and active_chain)
+            else [(target_model, provider_name, combo_thinking_override)]
+        )
+        if cur_idx < 0 or cur_idx >= len(eff_chain):
+            cur_idx = 0
+        print(
+            f"[BackendAutoDetect] {provider_name}/{target_model} hit Kiro WAF while unsanitized "
+            f"— switched backend to 'kiro' and triggering 1-shot guarded retry",
+            flush=True,
+        )
+        return _propagate_retry_state(
+            retry_state,
+            {
+                "chain": eff_chain,
+                "idx": cur_idx,
+                "cache_bp": cache_bp,
+                "original_model": original_model,
+                "deadline": chain_deadline,
+                "kiro_auto_waf_retried": True,
+            },
+        )
+    except Exception:
+        return None
 
 
 def _build_next_retry_state(
@@ -2824,6 +3099,78 @@ def _flag_post_content_explicit_sse_failure(stats: dict, _emit) -> None:
     should_splice_continuation's transport-death branch gate.
     """
     stats[TRANSPORT_DIED_PARTIAL_FLAG] = True
+    stats["stream_completed"] = False
+
+
+def _split_post_content_explicit_error_chunk(chunk: bytes) -> tuple[bytes, list[bytes]]:
+    """Strip explicit SSE failure frames (``{"error": ...}`` / ``response.failed``)
+    and any trailing ``data: [DONE]`` from a post-content chunk so premature error
+    banners are withheld until AntiStop continuation has a chance to recover.
+
+    Preserves any valid content/delta SSE lines that arrived earlier in the same
+    TCP read buffer. Returns ``(clean_non_error_bytes, extracted_error_frames)``.
+    """
+    if not chunk:
+        return b"", []
+    pending_event_ln: Optional[bytes] = None
+    kept_lines: list[bytes] = []
+    err_frames: list[bytes] = []
+    saw_err = False
+    for raw_ln in bytes(chunk).splitlines(keepends=True):
+        s = raw_ln.strip()
+        if s.startswith(b"event:"):
+            if pending_event_ln is not None:
+                kept_lines.append(pending_event_ln)
+            pending_event_ln = raw_ln
+            continue
+        if s == b"data: [DONE]":
+            if pending_event_ln is not None:
+                kept_lines.append(pending_event_ln)
+                pending_event_ln = None
+            if not saw_err:
+                kept_lines.append(raw_ln)
+            continue
+        if s.startswith(b"data:"):
+            payload_b = s[5:].lstrip()
+            is_expl_err = False
+            if payload_b:
+                try:
+                    dj = json.loads(payload_b.decode("utf-8", errors="replace"))
+                    is_expl_err = _explicit_sse_failure_event(dj) is not None
+                except Exception:
+                    is_expl_err = False
+            if is_expl_err:
+                saw_err = True
+                prefix = pending_event_ln or b""
+                pending_event_ln = None
+                err_frames.append(prefix + raw_ln.rstrip(b"\r\n") + b"\n\n")
+                continue
+            if pending_event_ln is not None:
+                kept_lines.append(pending_event_ln)
+                pending_event_ln = None
+            kept_lines.append(raw_ln)
+            continue
+        if not s:
+            if pending_event_ln is not None:
+                kept_lines.append(pending_event_ln)
+                pending_event_ln = None
+            if kept_lines and kept_lines[-1].strip():
+                kept_lines.append(raw_ln)
+            continue
+        if pending_event_ln is not None:
+            kept_lines.append(pending_event_ln)
+            pending_event_ln = None
+        kept_lines.append(raw_ln)
+    if pending_event_ln is not None:
+        kept_lines.append(pending_event_ln)
+    if not saw_err:
+        return bytes(chunk), []
+    clean_b = b"".join(kept_lines)
+    if not clean_b.strip():
+        return b"", err_frames
+    if not clean_b.endswith(b"\n\n"):
+        clean_b = clean_b.rstrip(b"\r\n") + b"\n\n"
+    return clean_b, err_frames
 
 
 def _detect_inline_upstream_error_from_sse_event(ev: Any) -> Optional[tuple[int, str]]:
@@ -4054,6 +4401,66 @@ async def _sleep_or_disconnect(seconds: float, request: Request | None, poll_s: 
         await asyncio.sleep(min(poll_s, left))
         if await _is_request_disconnected(request):
             return True
+
+
+class _ClientDisconnectedDuringSend(Exception):
+    """Raised when the downstream client disconnects while awaiting upstream headers/body."""
+
+
+async def _send_with_disconnect_watch(
+    client: Any,
+    req: Any,
+    *,
+    stream: bool = False,
+    timeout_s: float,
+    request: Request | None = None,
+    poll_s: float = 0.5,
+) -> Any:
+    """Await ``client.send(req, stream=stream)`` with bounded timeout while
+    polling ``request.is_disconnected()`` so dropped non-stream or pre-probe
+    clients cancel in-flight upstream requests within ``<= poll_s`` instead of
+    burning upstream accounts/tokens as zombies until upstream timeout."""
+    time = _hook("time")
+    eff_timeout = max(0.05, float(timeout_s))
+    if request is None or not hasattr(request, "is_disconnected"):
+        return await asyncio.wait_for(client.send(req, stream=stream), timeout=eff_timeout)
+    if await _is_request_disconnected(request):
+        raise _ClientDisconnectedDuringSend("client_disconnected_pre_send")
+    send_task = asyncio.ensure_future(client.send(req, stream=stream))
+    deadline = time.monotonic() + eff_timeout
+    step_cap = max(0.05, float(poll_s))
+    try:
+        while not send_task.done():
+            rem = deadline - time.monotonic()
+            if rem <= 0.0:
+                raise asyncio.TimeoutError()
+            done, _ = await asyncio.wait({send_task}, timeout=min(rem, step_cap))
+            if done:
+                break
+            if await _is_request_disconnected(request):
+                raise _ClientDisconnectedDuringSend("client_disconnected_during_send")
+        return send_task.result()
+    except BaseException:
+        if not send_task.done():
+            send_task.cancel()
+            send_task.add_done_callback(_consume_abandoned_task_exc)
+            try:
+                await asyncio.wait({send_task}, timeout=1.0)
+            except BaseException:
+                pass
+        if send_task.done() and not send_task.cancelled():
+            try:
+                _exc = send_task.exception()
+            except BaseException:
+                _exc = None
+            if _exc is None:
+                try:
+                    _raced = send_task.result()
+                    if _raced is not None and hasattr(_raced, "aclose"):
+                        await _close_agen_shielded(_raced, timeout=DRAIN_CLEANUP_TIMEOUT_S)
+                except BaseException:
+                    pass
+        raise
 
 
 def _is_direct_single_leaf_non_combo(model: str, active_chain: list | None, config: dict | None) -> bool:

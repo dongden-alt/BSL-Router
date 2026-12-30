@@ -323,12 +323,28 @@ def _validate_provider_model(
     model_id: str,
 ) -> bool:
     """Check that a provider has the given model enabled with active connections."""
-    prov_data = config.get("providers", {}).get(provider, {})
+    # Guard: providers / provider entry / models / connections may hold a
+    # malformed shape (bare string, None, non-dict entries). Treat anything
+    # unusable as "no match" instead of raising AttributeError mid-resolution.
+    providers = config.get("providers", {}) or {}
+    prov_data = providers.get(provider, {}) if isinstance(providers, dict) else {}
+    if not isinstance(prov_data, dict):
+        return False
+    models = prov_data.get("models", []) or []
     matching_model = next(
-        (m for m in prov_data.get("models", []) if m.get("id") == model_id and m.get("enabled", True)),
+        (
+            m
+            for m in (models if isinstance(models, list) else [])
+            if isinstance(m, dict) and m.get("id") == model_id and m.get("enabled", True)
+        ),
         None,
     )
-    active_c = [c for c in prov_data.get("connections", []) if c.get("enabled", True)]
+    conns = prov_data.get("connections", []) or []
+    active_c = [
+        c
+        for c in (conns if isinstance(conns, list) else [])
+        if isinstance(c, dict) and c.get("enabled", True)
+    ]
     return bool(matching_model and active_c)
 
 
@@ -371,10 +387,22 @@ def _expand_nested_combo(
             results.append((cm_target, cm_provider, effective_thinking))
         return results
 
-    for prov_id, prov_data in config.get("providers", {}).items():
-        for m in prov_data.get("models", []):
+    # Guard: providers / provider entry / models / connections may hold
+    # malformed shapes (None, bare string, non-dict rows). Skip unusable rows.
+    _providers = config.get("providers", {}) or {}
+    for prov_id, prov_data in (_providers.items() if isinstance(_providers, dict) else []):
+        if not isinstance(prov_data, dict):
+            continue
+        _models = prov_data.get("models", []) or []
+        for m in (_models if isinstance(_models, list) else []):
+            if not isinstance(m, dict):
+                continue
             if m.get("id") == chain_model and m.get("enabled", True):
-                active_c = [c for c in prov_data.get("connections", []) if c.get("enabled", True)]
+                _conns = prov_data.get("connections", []) or []
+                active_c = [
+                    c for c in (_conns if isinstance(_conns, list) else [])
+                    if isinstance(c, dict) and c.get("enabled", True)
+                ]
                 if active_c:
                     cm_provider = prov_id
                     break
@@ -468,10 +496,21 @@ def resolve_combo(
                 continue
 
             # Backward compatibility for old bare model IDs.
-            for prov_id, prov_data in config.get("providers", {}).items():
-                for m in prov_data.get("models", []):
+            # Guard: tolerate malformed providers/models/connections shapes.
+            _providers = config.get("providers", {}) or {}
+            for prov_id, prov_data in (_providers.items() if isinstance(_providers, dict) else []):
+                if not isinstance(prov_data, dict):
+                    continue
+                _models = prov_data.get("models", []) or []
+                for m in (_models if isinstance(_models, list) else []):
+                    if not isinstance(m, dict):
+                        continue
                     if m.get("id") == chain_model and m.get("enabled", True):
-                        active_c = [c for c in prov_data.get("connections", []) if c.get("enabled", True)]
+                        _conns = prov_data.get("connections", []) or []
+                        active_c = [
+                            c for c in (_conns if isinstance(_conns, list) else [])
+                            if isinstance(c, dict) and c.get("enabled", True)
+                        ]
                         if active_c:
                             cm_provider = prov_id
                             break
@@ -519,6 +558,35 @@ def resolve_combo(
                 )
         except Exception as _epf_err:
             print(f"[Combo] ban pre-filter failed (non-blocking): {_epf_err}")
+
+        # Pre-filter 2: skip leaves whose EVERY eligible connection is currently
+        # OPEN in CircuitBreaker (e.g. HTTP 530 Cloudflare Tunnel down or 1-key
+        # rate-limited provider), as long as at least one healthy leaf remains.
+        # If every leaf in the combo is OPEN, preserve active_chain so
+        # deadlock-avoidance (least-recently-failed) still runs.
+        try:
+            from app.circuit_breaker import get_breaker as _get_cb
+            _cb = _get_cb()
+            if _cb is not None and _cb.enabled and len(active_chain) > 1:
+                _cb_filtered = []
+                _cb_drops = []
+                for cm_t, cm_p, cm_th in active_chain:
+                    _all_open, _rem_s = _cb.are_all_eligible_connections_open(config, cm_p, cm_t)
+                    if not _all_open:
+                        _cb_filtered.append((cm_t, cm_p, cm_th))
+                    else:
+                        _rem_lbl = f" ({_rem_s:.0f}s left)" if isinstance(_rem_s, (int, float)) else ""
+                        _cb_drops.append(f"{cm_p}/{cm_t}{_rem_lbl}")
+                if _cb_filtered:
+                    active_chain = _cb_filtered
+                    if _cb_drops:
+                        print(
+                            f"[Combo] {model}: circuit-breaker pre-filter skipped {len(_cb_drops)} "
+                            f"open leaf{'ves' if len(_cb_drops) != 1 else ''} -> " + "; ".join(_cb_drops),
+                            flush=True,
+                        )
+        except Exception as _cbf_err:
+            print(f"[Combo] circuit-breaker pre-filter failed (non-blocking): {_cbf_err}")
         # FEL v7.0 invariant: never demote or filter out a primary leaf due to a
         # prior classifier refusal (refusals recover on the SAME model).
 
@@ -616,6 +684,11 @@ def advance_combo_retry(
             return RetryAdvance(exhausted=True, active_chain=stable_chain)
 
     import app.error_prevention as _ep
+    try:
+        from app.circuit_breaker import get_breaker as _get_cb_retry
+        _cb_retry = _get_cb_retry()
+    except Exception:
+        _cb_retry = None
     _live_allowed = _resolve_configured_combo_pairs(combo_alias, config)
     while idx < len(stable_chain):
         cand_model, cand_provider, _cand_think = stable_chain[idx]
@@ -630,6 +703,28 @@ def advance_combo_retry(
         # FEL v7.0 invariant: never skip a leaf in advance_combo_retry due to a
         # refusal bench; classifier refusals recover on the SAME model.
         if not banned:
+            if _cb_retry is not None and _cb_retry.enabled and idx + 1 < len(stable_chain):
+                try:
+                    _cand_open, _cand_rem = _cb_retry.are_all_eligible_connections_open(
+                        config, cand_provider, cand_model
+                    )
+                    if _cand_open:
+                        _later_healthy = any(
+                            not _ep.check_ban(config, _lp, _lm)[0]
+                            and not _cb_retry.are_all_eligible_connections_open(config, _lp, _lm)[0]
+                            for _lm, _lp, _ in stable_chain[idx + 1:]
+                        )
+                        if _later_healthy:
+                            _rem_tag = f" ({_cand_rem:.0f}s left)" if isinstance(_cand_rem, (int, float)) else ""
+                            print(
+                                f"[Combo] {combo_alias} > skipping circuit-open leaf "
+                                f"{cand_provider}/{cand_model}{_rem_tag} [{idx+1}/{len(stable_chain)}]",
+                                flush=True,
+                            )
+                            idx += 1
+                            continue
+                except Exception:
+                    pass
             break
         # KEY FAILOVER FIX (2026-08-27): the leaf-level ban is keyed
         # provider+model, but the failure that triggered it usually describes
@@ -694,10 +789,22 @@ def resolve_alias(
 # ---------------------------------------------------------------------------
 
 def find_provider_for_model(model: str, config: dict) -> Optional[str]:
-    """Scan all providers' model lists for a match. Returns provider_id or None."""
-    for prov_id, prov_data in config.get("providers", {}).items():
-        for m in prov_data.get("models", []):
-            if m.get("id") == model:
+    """Scan all providers' model lists for a match. Returns provider_id or None.
+
+    A bare `providers:` or `models:` key in YAML parses to None, not to an empty
+    container, so `.get(key, default)` still yields None. Every hop is therefore
+    type-checked: a hand-edited config must resolve to "not found" (404), never
+    raise AttributeError/TypeError and surface as a 500.
+    """
+    providers = config.get("providers") if isinstance(config, dict) else None
+    if not isinstance(providers, dict):
+        return None
+    for prov_id, prov_data in providers.items():
+        models = prov_data.get("models") if isinstance(prov_data, dict) else None
+        if not isinstance(models, list):
+            continue
+        for m in models:
+            if isinstance(m, dict) and m.get("id") == model:
                 return prov_id
     return None
 
@@ -707,11 +814,20 @@ def find_providers_for_model(model: str, config: dict) -> list:
     `model`. A bare (unqualified) id that resolves to >1 provider is a
     BROADCAST footgun: the router would fan it out across all of them, burning
     quota on every lane (the 2026-10-06 kiro/xpiki flood). The caller uses this
-    to reject such ambiguous bare ids instead of silently broadcasting."""
+    to reject such ambiguous bare ids instead of silently broadcasting.
+
+    Null-safe like find_provider_for_model: bare YAML keys parse to None, so
+    every hop is type-checked instead of trusting .get(key, default)."""
     out = []
-    for prov_id, prov_data in config.get("providers", {}).items():
-        for m in prov_data.get("models", []):
-            if m.get("id") == model:
+    providers = config.get("providers") if isinstance(config, dict) else None
+    if not isinstance(providers, dict):
+        return out
+    for prov_id, prov_data in providers.items():
+        models = prov_data.get("models") if isinstance(prov_data, dict) else None
+        if not isinstance(models, list):
+            continue
+        for m in models:
+            if isinstance(m, dict) and m.get("id") == model:
                 out.append(prov_id)
     return out
 
@@ -721,14 +837,26 @@ def find_providers_for_model(model: str, config: dict) -> list:
 # ---------------------------------------------------------------------------
 
 def build_not_found_error(model: str, config: dict) -> JSONResponse:
-    """Construct the 'Model not found' error response with known models list."""
-    known_models = [
-        m.get("id")
-        for pv in config.get("providers", {}).values()
-        for m in pv.get("models", [])
-    ]
-    alias_ids = list(config.get("aliases", {}).keys())
-    combo_ids = [c.get("alias") for c in config.get("combos", [])]
+    """Construct the 'Model not found' error response with known models list.
+
+    Null-safe: a config with bare `providers:`/`aliases:`/`combos:` keys must
+    still produce a helpful 404, never crash while assembling the error body."""
+    cfg = config if isinstance(config, dict) else {}
+    providers = cfg.get("providers")
+    providers = providers if isinstance(providers, dict) else {}
+    known_models = []
+    for pv in providers.values():
+        models = pv.get("models") if isinstance(pv, dict) else None
+        if not isinstance(models, list):
+            continue
+        known_models.extend(m.get("id") for m in models if isinstance(m, dict))
+    aliases = cfg.get("aliases")
+    alias_ids = list(aliases.keys()) if isinstance(aliases, dict) else []
+    combos = cfg.get("combos")
+    combo_ids = (
+        [c.get("alias") for c in combos if isinstance(c, dict)]
+        if isinstance(combos, list) else []
+    )
     return JSONResponse(
         {
             "error": f"Model '{model}' not found. "

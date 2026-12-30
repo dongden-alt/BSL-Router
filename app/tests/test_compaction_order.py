@@ -413,3 +413,129 @@ def test_summary_prompt_hardened():
     import inspect
     src = inspect.getsource(C._call_compaction_model)
     assert "Preserve the user's original goal and all explicit user decisions/constraints word-for-word" in src
+
+
+def test_numesai_free_ceiling_pass1_list_and_pass3_converges_preserving_tool_ids_and_first_user():
+    """NumesAI `:free` >64k ceiling compacts list-content stale tool outputs (Pass 1) and
+    giant recent tool dumps (Pass 3) <=64k while preserving tool_call_id & first user prompt."""
+    from app.models import ChatCompletionRequest, Message
+
+    first_user_spec = "PRIMARY SPEC: " + ("requirement-detail " * 400)  # ~7,600 chars (<16k cap)
+    # 1. Non-numesai & paid numesai are strict zero-mutation no-ops
+    huge_msgs = [
+        Message(role="system", content="You are an engineer."),
+        Message(role="user", content=first_user_spec),
+        Message(role="assistant", content="", tool_calls=[{"id": "call_old", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]),
+        Message(role="tool", tool_call_id="call_old", content=[{"type": "text", "text": "OLD_LOG " * 25000}]),
+        Message(role="assistant", content="Reviewed old log."),
+        Message(role="user", content="Continue inspecting."),
+        Message(role="assistant", content="", tool_calls=[{"id": "call_recent_1", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]),
+        Message(role="tool", tool_call_id="call_recent_1", content="RECENT_DUMP_A " * 15000),
+        Message(role="assistant", content="", tool_calls=[{"id": "call_recent_2", "type": "function", "function": {"name": "read_file", "arguments": "{}"}}]),
+        Message(role="tool", tool_call_id="call_recent_2", content="RECENT_DUMP_B " * 15000),
+    ]
+
+    req_other = ChatCompletionRequest(model="openai/gpt-5", messages=list(huge_msgs))
+    C.compact_for_numesai_free_ceiling(req_other, provider_name="openai", target_model="gpt-5")
+    assert req_other.messages == huge_msgs
+
+    req_paid = ChatCompletionRequest(model="numesai/kimi-k3-pro", messages=list(huge_msgs))
+    C.compact_for_numesai_free_ceiling(req_paid, provider_name="numesai", target_model="kimi-k3-pro")
+    assert req_paid.messages == huge_msgs
+
+    # 2. numesai/*:free >64k converges <=64k via Pass 1 + Pass 3, keeping tool_call_ids & first_user intact
+    req_free = ChatCompletionRequest(
+        model="uniboshi/kimi-k3-abliterated-v1:free",
+        messages=[m.model_copy(deep=True) for m in huge_msgs],
+    )
+    before = C._calibrated_count_tokens(req_free.messages, req_free.model)
+    assert before > C.NUMESAI_FREE_CONTEXT_CEILING_TOKENS
+
+    C.compact_for_numesai_free_ceiling(
+        req_free,
+        provider_name="numesai",
+        target_model="uniboshi/kimi-k3-abliterated-v1:free",
+    )
+    after = C._calibrated_count_tokens(req_free.messages, req_free.model)
+    assert after <= C.NUMESAI_FREE_CONTEXT_CEILING_TOKENS
+
+    # All tool_call_ids remain intact
+    tool_ids = [m.tool_call_id for m in req_free.messages if m.role == "tool"]
+    assert tool_ids == ["call_old", "call_recent_1", "call_recent_2"]
+    # First user specification (~7.6k chars < 16k recent cap) survived verbatim without 2.4k truncation
+    first_user_after = next(m for m in req_free.messages if m.role == "user")
+    assert first_user_after.content == first_user_spec
+
+
+# ─── 32K Uncensored / Small-Window Ceiling Guard ─────────────────────────────
+
+def test_is_32k_uncensored_or_small_window_model_detection():
+    """Verify 32K uncensored/free lanes match while >=70B/frontier & >177K Particle-1 models do not."""
+    assert C.is_32k_uncensored_or_small_window_model("crowllm", "laguna-xs-2.1-uncensored:free")
+    assert C.is_32k_uncensored_or_small_window_model("oneaiapikey", "qwen3.8-27b-uncensored:free")
+    assert C.is_32k_uncensored_or_small_window_model("openrouter", "cognitivecomputations/dolphin-mistral-24b-venice-edition:free")
+    # Large frontier / 64k+ / >177k Particle-1 models must NOT match 32K small-window guard
+    assert not C.is_32k_uncensored_or_small_window_model("crowllm", "particle-1-uncensored:free")
+    assert not C.is_32k_uncensored_or_small_window_model("numesai", "uniboshi/kimi-k3-abliterated-v1:free")
+    assert not C.is_32k_uncensored_or_small_window_model("openai", "gpt-5.6-codex")
+    assert not C.is_32k_uncensored_or_small_window_model("openrouter", "qwen/qwen3-235b-a22b-abliterated:free")
+    # Inferway self-hosts qwen3.8-27b-uncensored at 262k context (not 32K)
+    assert not C.is_32k_uncensored_or_small_window_model("bslforge", "inferway-free/inferway/qwen3.8-27b-uncensored")
+    assert not C.is_32k_uncensored_or_small_window_model("inferway", "inferway/qwen3.8-27b-uncensored")
+
+
+def test_32k_uncensored_ceiling_drops_completed_old_tool_pairs_and_preserves_invariants():
+    """Verify laguna-xs-2.1-uncensored:free & qwen3.8-27b-uncensored:free converge <=22k tokens
+    even when dominated by historical completed tool chains, while keeping system, first user,
+    recent tool pairs, unresolved trailing tool_use, and message ordering intact."""
+    from app.models import ChatCompletionRequest
+
+    first_user = _user("ORIGINAL UNCENSORED TASK: build mint lane verification harness")
+    msgs: List[Message] = [_sys("System prompt " + ("s" * 2000)), first_user]
+    # 20 historical completed tool-call chains + prose (~160k+ chars -> Pass 1 alone stays >22k so Pass 2 fires)
+    for i in range(20):
+        msgs.append(_user(f"step {i} instruction " + ("u" * 1800)))
+        msgs.append(_asst(f"running step {i}", tool_calls=[_tc(f"old_call_{i}", "run_command")]))
+        msgs.append(_tool(f"old_call_{i}", f"OLD_TOOL_DUMP_{i} " + ("d" * 8000)))
+        msgs.append(_asst(f"step {i} finished " + ("a" * 1800)))
+
+    # Recent active turns + trailing unresolved tool_use
+    msgs += [
+        _user("recent check"),
+        _asst("checking file", tool_calls=[_tc("recent_call_1", "read_file")]),
+        _tool("recent_call_1", "RECENT_FILE_BODY " + ("r" * 3000)),
+        _asst("patching file", tool_calls=[_tc("inflight_call_2", "edit_file")]),
+    ]
+
+    req = ChatCompletionRequest(
+        model="crowllm/laguna-xs-2.1-uncensored:free",
+        messages=[m.model_copy(deep=True) for m in msgs],
+    )
+    before = C._calibrated_count_tokens(req.messages, req.model)
+    assert before > C.UNCENSORED_32K_CONTEXT_CEILING_TOKENS
+
+    C.compact_for_32k_uncensored_ceiling(
+        req,
+        provider_name="crowllm",
+        target_model="laguna-xs-2.1-uncensored:free",
+    )
+    after = C._calibrated_count_tokens(req.messages, req.model)
+    assert after <= C.UNCENSORED_32K_CONTEXT_CEILING_TOKENS
+
+    # 1. System + first user preserved in exact order
+    assert req.messages[0].role == "system"
+    first_non_sys = next(m for m in req.messages if m.role != "system")
+    assert first_non_sys.role == "user"
+    assert "ORIGINAL UNCENSORED TASK" in C._msg_text(first_non_sys)
+
+    # 2. Old completed tool pairs were atomically dropped (zero orphan tool_use or tool_result)
+    kept_use_ids = C._tool_use_ids(req.messages)
+    kept_res_ids = C._tool_result_ids(req.messages)
+    assert "old_call_0" not in kept_use_ids and "old_call_0" not in kept_res_ids
+    # Recent paired call + trailing in-flight call both survived intact
+    assert "recent_call_1" in kept_use_ids and "recent_call_1" in kept_res_ids
+    assert "inflight_call_2" in kept_use_ids
+    # Every tool_result has its matching tool_use, and every resolved tool_use has its result
+    assert kept_res_ids.issubset(kept_use_ids)
+    assert kept_use_ids - kept_res_ids == {"inflight_call_2"}
+
